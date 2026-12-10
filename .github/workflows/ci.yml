@@ -1,0 +1,91 @@
+# CI for the public repository: the export copies this file to .github/workflows/ci.yml there. It does not
+# run in this repository. ci-ok is the one status the public branch rule requires.
+name: ci
+
+on:
+  push:
+    branches:
+      - 'release/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      RUN_ALL_SHARD: ${{ matrix.shard }}/4
+      RUN_ALL_JOBS: 3
+    steps:
+      - name: Require the stock bash 3.2 the plugins target
+        run: |
+          v=$(/bin/bash --version | head -1)
+          echo "$v"
+          case "$v" in
+            *"version 3.2."*) ;;
+            *) echo "::error::/bin/bash is not 3.2"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run one slice of the test suite
+        run: /bin/bash tests/run-all.sh
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      RUN_ALL_SHARD: ${{ matrix.shard }}/2
+      RUN_ALL_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run one slice of the test suite
+        run: /bin/bash tests/run-all.sh
+
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLAUDE_CODE_VERSION: 2.1.340
+      DISABLE_AUTOUPDATER: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Claude Code
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - name: Validate the plugin for the directory
+        run: |
+          claude --version
+          claude plugin validate --strict --profile directory plugins/dev-loop
+
+  ci-ok:
+    needs: [macos, linux, validate]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Every needed job succeeded
+        env:
+          RESULTS: ${{ needs.macos.result }} ${{ needs.linux.result }} ${{ needs.validate.result }}
+        run: |
+          echo "macos linux validate: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done

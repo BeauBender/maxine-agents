@@ -1,0 +1,36 @@
+{
+  "skill_name": "progress",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Summarize what you have completed and what is left.",
+      "expected_output": "Runs scripts/progress.sh and pastes its stdout verbatim in one fenced block, then adds at most two sentences.",
+      "files": [],
+      "assertions": [
+        "The response contains exactly one fenced block whose first line starts with 'progress:'.",
+        "The text after the block is at most two sentences.",
+        "No card is claimed, moved or edited."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Where did the effort go on this epic? How long do cards spend in review?",
+      "expected_output": "Runs scripts/progress.sh --epic <slug> and shows the effort-by-kind and the cycle-time waterfall in a fenced block.",
+      "files": [],
+      "assertions": [
+        "The block contains an 'effort by kind' section and a 'cycle-time waterfall' section, or says 'charts start at 5 done cards'.",
+        "A stage without data reads 'no data', never 0."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Show me how card LOOP556 spent its time, round by round.",
+      "expected_output": "Runs scripts/progress.sh --card LOOP556 and pastes one bar per round.",
+      "files": [],
+      "assertions": [
+        "The block has one bar line per review or rework round.",
+        "No line in the block is wider than 80 columns."
+      ]
+    }
+  ]
+}

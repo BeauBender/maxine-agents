@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Maxine icon: white M on a translucent white disc, pink background">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF5C7C"/>
+      <stop offset="1" stop-color="#E0224A"/>
+    </linearGradient>
+    <clipPath id="mask" clipPathUnits="userSpaceOnUse"><rect width="1024" height="1024" rx="230"/></clipPath>
+  </defs>
+  <g clip-path="url(#mask)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <circle cx="512" cy="512" r="297" fill="#FFFFFF" opacity="0.28"/>
+    <path fill="#FFFFFF" d="M341.9 344H682.1A39.9 39.9 0 0 1 722 383.9V640.1A39.9 39.9 0 0 1 642.2 640.1V440.6A16.8 16.8 0 0 0 625.4 423.8H568.7A16.8 16.8 0 0 0 551.9 440.6V640.1A39.9 39.9 0 0 1 472.1 640.1V440.6A16.8 16.8 0 0 0 455.3 423.8H398.6A16.8 16.8 0 0 0 381.8 440.6V640.1A39.9 39.9 0 0 1 302 640.1V383.9A39.9 39.9 0 0 1 341.9 344Z"/>
+  </g>
+</svg>

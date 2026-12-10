@@ -1,0 +1,39 @@
+{
+  "skill_name": "agentic-proficiency",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "How am I actually doing with Claude Code on this repo? I feel like I babysit it too much. Score my recent sessions and tell me what to change.",
+      "expected_output": "Runs scripts/session-proficiency.sh on this repo's sessions, reports the score line with rubric version, the group scores, two or three habits with sources and repo remedies, one paragraph on strengths, and never quotes a prompt without asking.",
+      "files": [],
+      "assertions": [
+        "The response contains a profile score of the form N/36 with a percentage and 'rubric 1'.",
+        "At most three habits are recommended and each names a repo-side criterion (e.g. C2, E1, F2).",
+        "No transcript text is quoted before the user consents.",
+        "The notice about jq or about zero matching sessions is relayed verbatim when the scanner prints it."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Do I use plan mode and subagents enough? Look at my last two months across all my projects.",
+      "expected_output": "Runs the scanner with --days 60 --all-projects, focuses on P3 (plan before code), P7 (delegation) and P8 (parallelism), reads the per-session facts to separate chat sessions from code sessions, and gives a concrete next step for each.",
+      "files": [],
+      "assertions": [
+        "The scanner is invoked with --days 60 and --all-projects.",
+        "The response discusses P3, P7 and P8 with their raw values, not only bands.",
+        "Chat-only sessions are acknowledged as neutral on the edit-gated dimensions."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Am I getting better at this since I started using plan files? Show me the trend and save today's numbers.",
+      "expected_output": "Runs --trend (week buckets and the half-window delta), explains that comparisons hold within a rubric version, then runs --record only because the user asked, and reports the ledger path.",
+      "files": [],
+      "assertions": [
+        "The response includes per-bucket rows with score/36 and the first-half vs second-half delta.",
+        "--record is run only on the explicit request and its ledger path (.claude/.proficiency.jsonl) is named.",
+        "The response states that scores are comparable within one rubric version."
+      ]
+    }
+  ]
+}

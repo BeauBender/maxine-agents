@@ -1,0 +1,351 @@
+{
+  "cardPrefixes": [
+    "FIX"
+  ],
+  "topTier": "opus",
+  "kanban": {
+    "source": "issues"
+  },
+  "tracker": {
+    "remote": "origin"
+  },
+  "worktree": {
+    "required": false,
+    "root": ".claude/worktrees",
+    "reaper": "plugin"
+  },
+  "guards": {
+    "protectedBranches": [
+      "main"
+    ],
+    "agentBackground": false,
+    "stashInWorktrees": false
+  },
+  "agentSafety": {
+    "scratchVars": [
+      "T",
+      "TMPDIR",
+      "tmp",
+      "S"
+    ]
+  },
+  "contextGuard": {
+    "mode": "advisory",
+    "readMaxKB": 64,
+    "rangeMaxLines": 500,
+    "sessionBudgetKB": 2048,
+    "adviceStepKB": 1024,
+    "logGlobs": [
+      "*.log",
+      "*.jsonl",
+      "*.ndjson",
+      "*/tasks/*.output",
+      "*/transcripts/*"
+    ]
+  },
+  "branchPush": {
+    "intervalSeconds": 0,
+    "remote": "origin",
+    "timeoutSeconds": 60,
+    "hookTimeoutSeconds": 900,
+    "idleExitMinutes": 120,
+    "maxTipAgeDays": 3,
+    "noVerify": false,
+    "localOnly": []
+  },
+  "branchPrune": {
+    "afterMerge": true
+  },
+  "memory": {
+    "shared": false
+  },
+  "redact": {
+    "enabled": false,
+    "owners": [],
+    "terms": [],
+    "cardPrefixes": []
+  },
+  "gh": {
+    "transport": "auto"
+  },
+  "access": {
+    "lockConversations": false,
+    "interactionLimit": "off",
+    "interactionLimitRenewDays": 30
+  },
+  "minPluginVersion": "",
+  "pluginVersion": {
+    "marketplace": "maxine-agents"
+  },
+  "pullMode": {
+    "default": "off",
+    "waitSentinel": ".claude/.iteration-blocked",
+    "maxRefusalsPerTurn": 30,
+    "maxIdleNudges": 3
+  },
+  "gate": {
+    "merge": "",
+    "fastChecks": [],
+    "stampCommands": [],
+    "prRequires": [
+      "tests-green",
+      "review-clean"
+    ],
+    "docOnlyGlobs": [
+      "docs/*",
+      "*.md",
+      ".gitignore",
+      ".gitattributes"
+    ],
+    "docOnlyExclude": [
+      "plugins/*/agents/*",
+      "plugins/*/commands/*",
+      "plugins/*/skills/*",
+      ".claude/agents/*",
+      ".claude/commands/*",
+      ".claude/skills/*",
+      "CLAUDE.md",
+      "*/CLAUDE.md",
+      "AGENTS.md",
+      "*/AGENTS.md"
+    ],
+    "coverage": {
+      "command": "",
+      "floor": 0,
+      "ratchet": true,
+      "ratchetStep": 1,
+      "scope": [],
+      "reason": ""
+    }
+  },
+  "probes": {
+    "stillActionable": [],
+    "buildProcess": "",
+    "apiThrottle": true,
+    "apiThrottleMinutes": 15,
+    "apiThrottleCap": 2
+  },
+  "promotion": {
+    "prefix": "FIX"
+  },
+  "vsm": {
+    "enabled": true,
+    "durable": false,
+    "pricing": []
+  },
+  "team": {
+    "cardStaleDays": 30
+  },
+  "swarm": {
+    "overlapExempt": [],
+    "maxAgents": 3,
+    "agentStaleMinutes": 30,
+    "throttledMaxAgents": 1,
+    "loadThreshold": 0,
+    "stallSoftMinutes": 15,
+    "stallHardMinutes": 45,
+    "watchdogFirstMinutes": 10,
+    "watchdogCapMinutes": 240,
+    "watchdogPollSeconds": 30,
+    "watchdogIdleGraceSeconds": 300,
+    "watchdogEnforce": "advise",
+    "reworkRounds": 2,
+    "engine": "prose"
+  },
+  "review": {
+    "maxRounds": 3,
+    "onCap": "escalate"
+  },
+  "prs": {
+    "stacking": "auto"
+  },
+  "risk": {
+    "gate": "advisory",
+    "autoMergeCap": "M",
+    "unattendedCap": "M",
+    "sampleRate": {
+      "L": 5,
+      "M": 20,
+      "H": 0
+    },
+    "sampleOwner": "",
+    "largeDiffLines": 400,
+    "highPaths": [
+      ".claude/dev-loop.json",
+      ".gitmodules",
+      "*/.gitmodules",
+      "defaults.json",
+      "*/defaults.json",
+      "CLAUDE.md",
+      "*/CLAUDE.md",
+      "AGENTS.md",
+      "*/AGENTS.md",
+      ".claude/settings.json",
+      ".claude/settings.local.json",
+      ".claude",
+      ".claude/.pull-mode",
+      "*/.claude/.pull-mode",
+      ".github/workflows/*",
+      "hooks/*",
+      "*/hooks/*",
+      ".githooks/*",
+      "*/auth/*",
+      "*auth.*",
+      "*/authn/*",
+      "*/authz/*",
+      "*/secrets/*",
+      "*secret*.*",
+      "*credential*",
+      "*password*",
+      "*/payments/*",
+      "*payment*.*",
+      "*/billing/*",
+      "*/crypto/*",
+      "*crypto*.*",
+      "*/security/*",
+      "*/permissions/*",
+      "*permission*.*",
+      "*/migrations/*",
+      "*/migration/*",
+      "infra/*",
+      "*/infra/*",
+      "*/terraform/*",
+      "*.tf",
+      "*/k8s/*",
+      "*/kubernetes/*",
+      "*/helm/*",
+      "Dockerfile*",
+      "*/Dockerfile*",
+      "docker-compose*",
+      "*.pem",
+      "*.key",
+      "*.p12",
+      "*.jks",
+      ".env",
+      ".env.*",
+      "*/.env",
+      "*/.env.*"
+    ],
+    "mediumPaths": [
+      "scripts/*",
+      "*/scripts/*",
+      "*.sh",
+      "bin/*",
+      "*/bin/*",
+      "Makefile",
+      "justfile",
+      "Taskfile*",
+      "package.json",
+      "*.lock",
+      "*lock.json",
+      "Package.swift",
+      "Package.resolved",
+      "Cargo.toml",
+      "pyproject.toml",
+      "requirements*.txt",
+      "go.mod",
+      "go.sum",
+      "Gemfile*",
+      "*/api/*",
+      "*schema*",
+      "*.sql",
+      "*.proto",
+      "*.graphql",
+      "*/lib/*"
+    ],
+    "invariantPaths": [
+      "tests/check-*.sh",
+      "*/tests/check-*.sh",
+      "*invariant*",
+      "*/tests/invariants/*",
+      "*fitness*"
+    ],
+    "secretPatterns": [
+      "AKIA[0-9A-Z]{16}",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "ghp_[A-Za-z0-9]{36}",
+      "github_pat_[A-Za-z0-9_]{22,}",
+      "gh[ousr]_[A-Za-z0-9]{36}",
+      "sk-[A-Za-z0-9_-]{20,}",
+      "xox[baprs]-[A-Za-z0-9-]{10,}",
+      "AIza[0-9A-Za-z_-]{35}",
+      "(api[_-]?key|secret|token|passwd|password)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9_/+=-]{12,}"
+    ],
+    "secretAllowPaths": [
+      "tests/*",
+      "*/tests/*",
+      "*/fixtures/*",
+      "*/testdata/*",
+      "*.md",
+      "*.lock",
+      "*lock.json"
+    ]
+  },
+  "merge": {
+    "requires": [
+      "main-current",
+      "merge-gate",
+      "head-pinned"
+    ],
+    "postMerge": "",
+    "allowedDrift": [
+      ".claude/memory/*"
+    ],
+    "ciChecks": "wait",
+    "ciTimeoutMinutes": 0,
+    "ciPollSeconds": 30,
+    "ciGraceSeconds": 90
+  },
+  "readiness": {
+    "floor": 0,
+    "require": [],
+    "legacyFormat": "auto"
+  },
+  "instructions": {
+    "agentsMd": "claude-only"
+  },
+  "docs": {
+    "lint": "advisory",
+    "rules": [
+      "max-lines",
+      "single-h1",
+      "skeleton",
+      "dup-headings",
+      "dead-links",
+      "orphans",
+      "stale-markers"
+    ],
+    "maxLines": 400,
+    "staleCommitThreshold": 5,
+    "staleMarkers": [
+      "(pending)",
+      "TBD"
+    ]
+  },
+  "cadence": {
+    "lockStaleMinutes": 240,
+    "reflect": {
+      "merges": 10,
+      "maxAgeHours": 24,
+      "mode": "auto"
+    },
+    "groom": {
+      "mode": "auto",
+      "merges": 15,
+      "maxAgeHours": 168,
+      "loc": 0
+    },
+    "archReview": {
+      "mode": "auto",
+      "merges": 25,
+      "maxAgeHours": 0,
+      "loc": 3000
+    },
+    "harvest": {
+      "mode": "auto",
+      "merges": 10,
+      "maxAgeHours": 72,
+      "loc": 0
+    }
+  }
+}

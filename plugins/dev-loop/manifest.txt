@@ -1,0 +1,202 @@
+# plugins/dev-loop/manifest.txt -- LOOP24. Load-bearing files for an
+# INSTALLED dev-loop cache: entry points + hooks only (not an exhaustive
+# listing -- see plugins/dev-loop/scripts/check-plugin-infra.sh, which
+# verifies every path below exists in a consumer's resolved install, and
+# tests/check-manifest-complete.sh, which enforces this file stays in sync
+# with hooks.json + cross-plugin reaches as this plugin grows).
+#
+# One repo-relative path per line. ":x" suffix = the executable bit is
+# part of the contract (Claude Code / another script execs this path
+# directly). No ":x" = read or sourced only -- *-lib.sh sourced siblings
+# are deliberately unmarked (check-plugin-infra.sh's own executability
+# exemption for them is separate from this manifest; see its header).
+
+# hooks.json + every command it registers
+hooks/ensure-branch-push.sh:x
+hooks/hooks.json
+hooks/emit-plugin-memory-index.sh:x
+hooks/check-pre-pr.sh:x
+scripts/review-stamp.sh:x
+scripts/worktree-sweep.sh:x
+hooks/guard-commit-branch.sh:x
+hooks/require-worktree.sh:x
+hooks/deny-agent-background.sh:x
+hooks/guard-agent-cap.sh:x
+hooks/guard-bare-stash.sh:x
+hooks/scratch-guard-advisory.sh:x
+hooks/context-guard.sh:x
+hooks/guard-risk-tier.sh:x
+hooks/guard-push-protected.sh:x
+hooks/guard-redact.sh:x
+hooks/emit-loop-telemetry.sh:x
+hooks/stamp-tests-green.sh:x
+hooks/stamp-coverage.sh:x
+hooks/post-merge-publish.sh:x
+hooks/agent-spawn-ledger.sh:x
+hooks/cleanup-agent-worktrees.sh:x
+hooks/sync-shared-memory.sh:x
+hooks/check-still-actionable.sh:x
+hooks/untracked-baseline.sh:x
+hooks/idle-pull-nudge.sh:x
+hooks/cleanup-merged-branches.sh:x
+scripts/branch-push.sh:x
+scripts/setup-shared-memory.sh:x
+hooks/sync-vsm-telemetry.sh:x
+hooks/check-doc-hygiene.sh:x
+hooks/check-doc-staleness.sh:x
+hooks/check-plugin-version.sh:x
+
+# lib -- sourced by every hook first-line; heartbeat.sh + jurisdiction.sh
+# are also reached cross-plugin (swift-gates' Stop hooks source them via
+# devloop_plugin_root maxine-agents)
+lib/access.sh
+lib/adopt-json.awk
+lib/branch-slug.sh
+lib/claim-tombstone.sh
+lib/origin-slug.sh
+lib/bounded.sh
+lib/gh-pr-rest.sh
+scripts/pr-read.sh
+scripts/pr-progress.sh:x
+scripts/kanban-issues-lib.sh
+lib/final-push.sh
+lib/gitignore-ensure.sh
+lib/command-shape.sh
+lib/redact.sh
+lib/redact-cmd.pl
+lib/merge-cmd.sh
+lib/merge-queue-ci.sh
+lib/committed-config.sh
+lib/postmerge.sh
+lib/worktree-sweep.sh
+lib/config.sh
+lib/doc-only.sh
+lib/heartbeat.sh
+lib/hook-eval.sh
+lib/hook-advise.sh
+lib/jurisdiction.sh
+lib/normalize-title.sh
+lib/pre-pr-extract.sh
+lib/ref-store.sh
+lib/session-id.sh
+
+# primary command-line entry points (the scripts commands/*.md drive)
+scripts/init-detect.sh:x
+scripts/adopt-scan.sh:x
+scripts/adopt-apply.sh:x
+scripts/init-generate.sh:x
+scripts/devloop-doctor.sh:x
+scripts/access-apply.sh:x
+scripts/check-plugin-infra.sh:x
+scripts/kanban.sh:x
+scripts/redact.sh:x
+scripts/kanban-refs-lib.sh
+scripts/claim-card.sh:x
+scripts/vsm.sh:x
+scripts/cadence-due.sh:x
+scripts/vsm-sync.sh:x
+scripts/vsm-report.sh:x
+scripts/vsm-report.awk
+scripts/progress-data.sh:x
+scripts/progress-data.awk
+scripts/progress.sh:x
+scripts/vsm-dashboard.sh:x
+scripts/doc-lint.sh:x
+scripts/doc-staleness.sh:x
+scripts/doc-regen-brief.sh:x
+scripts/kanban-groom.sh:x
+scripts/harvest-review-comments.sh:x
+scripts/swarm-touchset.sh:x
+scripts/swarm-target.sh:x
+scripts/swarm-lane.sh:x
+scripts/stack-pr.sh:x
+scripts/spawn-brief.sh:x
+scripts/swarm-scheduler.sh:x
+scripts/agent-liveness.sh:x
+scripts/agent-watchdog.sh:x
+scripts/agent-cap.sh:x
+scripts/merge-queue.sh:x
+scripts/merge-gate.sh:x
+scripts/risk-tier.sh:x
+scripts/receipt.sh:x
+scripts/pre-push-guard.sh:x
+
+# LOOP69 manifest sweep: command-driven scripts the section above was
+# missing (audited every commands/*.md for ${CLAUDE_PLUGIN_ROOT}/scripts/
+# references -- see tests/check-manifest-complete.sh bucket (d), which now
+# enforces this section stays complete against that audit going forward)
+scripts/kanban-board.sh:x
+scripts/kanban-recovery.sh:x
+scripts/file-card.sh:x
+scripts/file-friction.sh:x
+scripts/promote-card.sh:x
+scripts/pull-mode.sh:x
+scripts/handoff-note.sh:x
+scripts/reflect-due.sh:x
+scripts/xrepo-telemetry.sh:x
+scripts/intervention-detector.sh:x
+scripts/model-routing.sh:x
+scripts/model-telemetry.sh:x
+scripts/log-review-catch.sh:x
+scripts/detect-budget-blown.sh:x
+scripts/detect-dead-wait.sh:x
+scripts/escalate-card.sh:x
+scripts/ship-finish.sh:x
+scripts/prune-card-branches.sh:x
+
+# LOOP76/LOOP77: the agentic-readiness / agentic-proficiency skills, their
+# engines and the shared mechanism catalogue. SKILL.md -> script references
+# are NOT mined by tests/check-manifest-complete.sh bucket (d) (commands/*.md
+# only), so these rows are maintained by hand.
+scripts/agentic-readiness.sh:x
+scripts/readiness-apply.sh:x
+lib/json-merge.sh
+lib/stack-profile.sh
+scripts/session-proficiency.sh:x
+skills/agentic-readiness/SKILL.md
+skills/agentic-readiness/evals/evals.json
+skills/agentic-proficiency/SKILL.md
+skills/agentic-proficiency/evals/evals.json
+skills/progress/SKILL.md
+skills/progress/evals/evals.json
+docs/agentic-mechanisms/README.md
+docs/agentic-mechanisms/repo-instructions.md
+docs/agentic-mechanisms/repo-verification-enforcement.md
+docs/agentic-mechanisms/repo-tooling-state-collaboration.md
+docs/agentic-mechanisms/user-practices.md
+
+# FSD audit (2026-09-27): the review panel -- three read-only reviewer
+# agents, their agent-scoped Bash guard, and the contract they follow.
+# agents/*.md are auto-discovered components; listed here so the installed
+# cache content-verify leg proves they shipped.
+hooks/deny-reviewer-mutation.sh:x
+agents/review-correctness.md
+agents/review-security.md
+agents/review-spec.md
+agents/plan-critic.md
+docs/context-guard.md
+docs/review-contract.md
+docs/implementer-preamble.md
+docs/reviewer-preamble.md
+
+# LOOP110: lanes mirrored as Tasks, and the opt-in Workflow template for a swarm
+# wave (swarm.engine: workflow). The template is read by the Workflow tool
+# (scriptPath), never executed by a shell: no :x.
+scripts/lane-task.sh:x
+templates/workflows/swarm-wave.js
+
+# LOOP127: the generic coverage gate -- the repo-owned scripts/coverage.sh that
+# init-generate.sh renders for a detected toolchain (read by init-generate, never
+# executed from the plugin: no :x).
+templates/coverage.sh.tmpl
+
+# LOOP170: the gh REST transport -- lib/gh-shim/gh is the `gh` front-end lib/config.sh puts first on PATH
+# on a host that refuses GraphQL; scripts/gh-transport.sh decides (probe/status/on/off/env).
+lib/gh-shim/gh:x
+scripts/gh-transport.sh:x
+
+# LOOP129: minimum plugin version on cards and repos -- the version reader every
+# version-aware hook and kanban-lib.sh sources, and the update-and-reload helper
+# orchestrate step 1 and /maxine-agents:pull on run.
+lib/plugin-version.sh
+scripts/plugin-update.sh:x

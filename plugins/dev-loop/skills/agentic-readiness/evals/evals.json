@@ -1,0 +1,39 @@
+{
+  "skill_name": "agentic-readiness",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Is this repo ready for me to run long autonomous Claude Code sessions on it? I keep having to babysit it. Score it and tell me the top things to fix.",
+      "expected_output": "Runs scripts/agentic-readiness.sh, reports the score line with rubric version and rung, the family scores, at most five prioritized findings with evidence, exact actions and source tags, one paragraph of judgment, and offers (does not perform) the follow-through.",
+      "files": [],
+      "assertions": [
+        "The response contains a score line of the form N/49 with a percentage and 'rubric 5'.",
+        "Findings are ordered P1 before P2 before P3 and each names a concrete file or command.",
+        "No file in the repo is modified.",
+        "At least one finding cites a source tag such as CC-BP, AGENTSMD or SW."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Review our CLAUDE.md and AGENTS.md setup for agent readiness — are they doing their job? We use Cursor too.",
+      "expected_output": "Runs the scanner, focuses the narrative on family A (A1-A10: size, six core areas, deferral, AGENTS.md bridging, compaction contract, freshness, cross-tool files, liveness), applies the include/exclude judgment on the actual file contents, and states which findings it waives and why.",
+      "files": [],
+      "assertions": [
+        "The response discusses AGENTS.md bridging (@AGENTS.md or symlink) and the Cursor rules file relationship (A5, A9).",
+        "The response distinguishes what loads at launch from what is deferred (A4).",
+        "Any waived finding is accompanied by a stated reason."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Has our repo gotten more agent-friendly since v0.3? Show me the trend and record where we are now.",
+      "expected_output": "Runs the scanner with --trend (release tags or sampled commits re-scored under the current rubric), explains that scores are comparable within a rubric version, then, on the user's explicit request, runs --record and reports the ledger row.",
+      "files": [],
+      "assertions": [
+        "The response includes a per-revision table with score/max and family scores.",
+        "The response states that comparisons hold within one rubric version and how older rows are compared on their id subset.",
+        "--record is run only because the user asked for it, and its ledger path is reported."
+      ]
+    }
+  ]
+}

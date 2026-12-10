@@ -1,0 +1,913 @@
+#!/bin/bash
+# devloop-gh-translator
+# lib/gh-shim/gh -- the dev-loop's `gh` REST front-end. Hosts that refuse every GitHub GraphQL call (Claude Code
+# cloud sessions) kill `gh issue|pr|label|repo ...`; this file stands in for `gh` on PATH (lib/config.sh puts
+# lib/gh-shim first when the transport is `rest`; scripts/gh-transport.sh decides) and translates that surface
+# into REST calls through the REAL gh. bash 3.2, no process substitution, no system jq (jq runs in `gh api --jq`).
+# Real gh: the first executable `gh` on $PATH outside this directory that is not a translator (line-2 marker);
+# none: `gh-rest: no real gh on PATH`, exit 127. Translates when DEVLOOP_GH_TRANSPORT=rest; never when =native;
+# unset/auto: only when gh.transport or the transport marker says rest, else a plain exec of the real gh.
+# Surface (anything else and every --help execs the real gh): issue list|view|create|edit|close|reopen|comment;
+# pr list|view|create|edit|comment|checks|merge|diff; label list|create; repo view|set-default. A flag outside a
+# command's list: `gh-rest: unsupported flag ...`, exit 2. Repo: -R/--repo, GH_REPO, else devloop_origin_slug;
+# github.com only (a host-prefixed slug: exit 2). Selftest: tests/check-gh-rest.sh
+set -u
+
+_self="$0"
+case "$_self" in /*) ;; *) _self="$PWD/$_self" ;; esac
+_self_dir=$(cd "$(dirname "$_self")" 2>/dev/null && pwd -P)
+_plugin_dir=$(cd "$_self_dir/../.." 2>/dev/null && pwd -P)
+
+# ---- projections: one case, one object kind per arm ------------------------------------------
+_AUTH='author: {login: (.user.login // "")}'
+_LBL='labels: [(.labels // [])[] | {name: .name, color: .color, description: (.description // "")}]'
+_proj() {
+    case "$1" in
+        issue)
+            printf '%s' '{number: .number, title: .title, body: (.body // ""), state: (if .state == "open" then "OPEN" else "CLOSED" end), url: .html_url, createdAt: .created_at, updatedAt: .updated_at, closedAt: .closed_at, '"$_AUTH"', '"$_LBL"'}' ;;
+        pr)
+            printf '%s' '{number: .number, title: .title, body: (.body // ""), state: (if .merged_at != null then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end), url: .html_url, isDraft: (.draft // false), headRefName: .head.ref, headRefOid: .head.sha, baseRefName: .base.ref, mergedAt: .merged_at, createdAt: .created_at, updatedAt: .updated_at, closedAt: .closed_at, '"$_AUTH"', '"$_LBL"'}' ;;
+        search)
+            printf '%s' '{number: .number, title: .title, body: (.body // ""), state: (if (.pull_request.merged_at // null) != null then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end), url: .html_url, isDraft: (.draft // false), mergedAt: (.pull_request.merged_at // null), createdAt: .created_at, updatedAt: .updated_at, closedAt: .closed_at, '"$_AUTH"', '"$_LBL"'}' ;;
+        label)
+            printf '%s' '{name: .name, color: .color, description: (.description // ""), id: .node_id}' ;;
+        check)
+            printf '%s' '{name: .name, bucket: (if .status != "completed" then "pending" elif .conclusion == "success" then "pass" elif (.conclusion == "neutral" or .conclusion == "skipped") then "skipping" elif .conclusion == "cancelled" then "cancel" else "fail" end), state: ((.conclusion // .status) | ascii_upcase), link: (.html_url // ""), startedAt: .started_at, completedAt: .completed_at, workflow: (.app.name // "")}' ;;
+        status)
+            printf '%s' '{name: .context, bucket: (if .state == "success" then "pass" elif .state == "pending" then "pending" else "fail" end), state: (.state | ascii_upcase), link: (.target_url // ""), startedAt: .created_at, completedAt: .updated_at, workflow: ""}' ;;
+        repo)
+            printf '%s' '{name: .name, nameWithOwner: .full_name, owner: {login: .owner.login}, description: (.description // ""), url: .html_url, isPrivate: .private, isFork: .fork, isArchived: .archived, hasIssuesEnabled: .has_issues, hasWikiEnabled: .has_wiki, defaultBranchRef: {name: .default_branch}}' ;;
+    esac
+}
+
+# ---- small helpers ---------------------------------------------------------------------------
+_die2() { echo "gh-rest: $*" >&2; exit 2; }
+
+_is_translator() {
+    local l1="" l2=""
+    { IFS= read -r l1; IFS= read -r l2; } < "$1" 2>/dev/null
+    [ "$l2" = "# devloop-gh-translator" ]
+}
+
+REAL=""
+_find_real() {
+    [ -n "$REAL" ] && return 0
+    local d dd cand
+    local IFS=:
+    for d in $PATH; do
+        [ -n "$d" ] || d=.
+        cand="$d/gh"
+        { [ -f "$cand" ] && [ -x "$cand" ]; } || continue
+        dd=$(cd "$d" 2>/dev/null && pwd -P) || continue
+        [ "$dd" = "$_self_dir" ] && continue
+        _is_translator "$cand" && continue
+        REAL="$cand"
+        return 0
+    done
+    echo "gh-rest: no real gh on PATH" >&2
+    exit 127
+}
+
+_passthrough() { _find_real; exec "$REAL" "$@"; }
+
+# _expr <projection> <user expr> -- `<projection> | <user expr>` (the user's --jq, appended)
+_expr() {
+    if [ -n "$2" ]; then printf '%s | %s' "$1" "$2"; else printf '%s' "$1"; fi
+}
+
+# _argv: the `gh api` argument vector under construction (never empty: it starts with `api`). Fields go through -f/-F,
+# never a hand-built query string.
+_argv=()
+_push() { local a; for a in "$@"; do _argv[${#_argv[@]}]="$a"; done; }
+
+# _push_labels <csv> -- one `-f labels[]=<name>` per name
+_push_labels() {
+    local rest="$1" l
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *,*) l="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) l="$rest"; rest="" ;;
+        esac
+        [ -n "$l" ] && _push -f "labels[]=$l"
+    done
+    return 0
+}
+
+# _check_segments <path> -- refuse a "." or ".." component
+_check_segments() {
+    local rest="$1" seg
+    while :; do
+        case "$rest" in
+            */*) seg="${rest%%/*}"; rest="${rest#*/}" ;;
+            *) seg="$rest"; rest="" ;;
+        esac
+        case "$seg" in .|..) _die2 "bad path segment '$seg'" ;; esac
+        [ -n "$rest" ] || break
+    done
+}
+
+# _urlenc [-p] <string> -- percent-encode a path segment (":" stays; -p also keeps "/"); a segment
+# of exactly "." or ".." is refused (exit 2)
+_urlenc() {
+    local keep_slash=0 s bad
+    if [ "${1:-}" = "-p" ]; then keep_slash=1; shift; fi
+    s="$1"
+    # a segment of exactly "." or ".." is a path operator on the server (labels/. is the whole
+    # collection, and so is labels/%2E: the host canonicalizes the encoded form too) -- encoding
+    # does not help, so it is REFUSED. With -p every "/"-separated component is checked. _urlenc
+    # runs in $( ): callers say `x=$(_urlenc ...) || exit $?` so the refusal ends the command.
+    if [ "$keep_slash" -eq 1 ]; then
+        _check_segments "$s"
+    else
+        case "$s" in .|..) _die2 "bad path segment '$s'" ;; esac
+    fi
+    if [ "$keep_slash" -eq 1 ]; then bad='*[!A-Za-z0-9._~:/-]*'; else bad='*[!A-Za-z0-9._~:-]*'; fi
+    case "$s" in
+        $bad)
+            s=$(printf '%s' "$s" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/#/%23/g' -e 's/?/%3F/g' \
+                -e 's/&/%26/g' -e 's/+/%2B/g' -e 's/"/%22/g' -e 's/</%3C/g' -e 's/>/%3E/g' \
+                -e 's/\\/%5C/g' -e 's/\^/%5E/g' -e 's/{/%7B/g' -e 's/|/%7C/g' \
+                -e 's/}/%7D/g' -e 's/\[/%5B/g' -e 's/\]/%5D/g' -e 's/;/%3B/g' -e 's/=/%3D/g' \
+                -e 's/,/%2C/g' -e 's/@/%40/g')
+            [ "$keep_slash" -eq 1 ] || s=$(printf '%s' "$s" | sed -e 's|/|%2F|g')
+            ;;
+    esac
+    printf '%s' "$s"
+}
+
+_errf=""
+_outf=""
+_accf=""
+_cleanup() {
+    [ -z "$_errf" ] || rm -f "$_errf"
+    [ -z "$_outf" ] || rm -f "$_outf"
+    [ -z "$_accf" ] || rm -f "$_accf"
+    return 0
+}
+_nl='
+'
+trap _cleanup EXIT
+
+# _cap <gh api args...> -- run the real `gh api`, stdout discarded, stderr kept in $_errf; _rc set
+_cap() {
+    [ -n "$_errf" ] || _errf=$(mktemp "${TMPDIR:-/tmp}/gh-rest-err.XXXXXX")
+    "$REAL" api "$@" >/dev/null 2>"$_errf"
+    _rc=$?
+}
+# Errors: `gh api`'s exit status and stderr pass through; the shim adds a line only for its own refusals.
+_cap_fail() { cat "$_errf" >&2; exit "$_rc"; }
+_http_is() { grep -q "HTTP $1" "$_errf" 2>/dev/null; }
+# _label_gone -- the last _cap was GitHub's "this label is not on the issue" 404 (its message is
+# "Label does not exist"); any other 404 (a vanished issue, an invisible repository) is a failure
+_label_gone() { _http_is 404 && grep -q 'Label does not exist' "$_errf" 2>/dev/null; }
+
+# ---- flag parser -----------------------------------------------------------------------------
+_FLAGNAMES="repo json jq label limit state search head base title body body_file add_label remove_label draft squash merge rebase delete_branch match_head_commit subject color description force view unset"
+for _n in $_FLAGNAMES; do
+    printf -v "f_$_n" '%s' ''
+    printf -v "s_$_n" '%s' ''
+done
+pos1=""; pos2=""
+
+# _long_of <cmdkey> <-x> -- the long name of a short flag (gh reuses letters per command)
+_long_of() {
+    case "$2" in
+        -R) echo --repo ;;
+        -q) echo --jq ;;
+        -l) echo --label ;;
+        -L) echo --limit ;;
+        -S) echo --search ;;
+        -H) echo --head ;;
+        -B) echo --base ;;
+        -F) echo --body-file ;;
+        -f) echo --force ;;
+        -t) case "$1" in pr-merge) echo --subject ;; *) echo --title ;; esac ;;
+        -b) case "$1" in repo-view) echo --branch ;; *) echo --body ;; esac ;;
+        -s) case "$1" in pr-merge) echo --squash ;; *) echo --state ;; esac ;;
+        -m) case "$1" in pr-merge) echo --merge ;; *) echo --milestone ;; esac ;;
+        -r) case "$1" in pr-merge) echo --rebase ;; *) echo --reviewer ;; esac ;;
+        -d) case "$1" in pr-merge) echo --delete-branch ;; label-create) echo --description ;; *) echo --draft ;; esac ;;
+        -c) case "$1" in label-create) echo --color ;; *) echo --comments ;; esac ;;
+        *) echo "$2" ;;
+    esac
+}
+
+_is_valued() {
+    case " --repo --json --jq --label --limit --state --search --head --base --title --body --body-file --add-label --remove-label --match-head-commit --subject --color --description --branch " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# _parse <cmdkey> <allowed long flags, space-delimited with outer spaces> args... -- sets f_<name>
+# (the value), s_<name> (1 when the flag was given) and pos1/pos2. Its own flags are never passed on.
+_parse() {
+    local key="$1" allow="$2" a long val hasval name v
+    shift 2
+    pos1=""; pos2=""
+    while [ $# -gt 0 ]; do
+        a="$1"; shift
+        val=""; hasval=0
+        case "$a" in
+            --)
+                while [ $# -gt 0 ]; do
+                    if [ -z "$pos1" ]; then pos1="$1"; else pos2="$1"; fi
+                    shift
+                done
+                break ;;
+            --*=*) long="${a%%=*}"; val="${a#*=}"; hasval=1 ;;
+            --*) long="$a" ;;
+            -?) long=$(_long_of "$key" "$a") ;;
+            -[A-Za-z]*) long=$(_long_of "$key" "${a:0:2}"); val="${a:2}"; hasval=1 ;;
+            *)
+                if [ -z "$pos1" ]; then pos1="$a"; else pos2="$a"; fi
+                continue ;;
+        esac
+        case "$long" in
+            --*)
+                # the NAME is letters and dashes: "--state --limit" in ONE argv word is not a flag
+                case "${long#--}" in
+                    ''|*[!A-Za-z-]*) _die2 "unsupported flag $a for 'gh $key'" ;;
+                esac ;;
+        esac
+        # a flag a command does not list is refused; --template is in no list
+        case "$allow" in
+            *" $long "*) ;;
+            *) _die2 "unsupported flag $a for 'gh $key'" ;;
+        esac
+        name="${long#--}"; name="${name//-/_}"
+        if _is_valued "$long"; then
+            if [ "$hasval" -eq 0 ]; then
+                [ $# -gt 0 ] || _die2 "flag $a needs a value"
+                val="$1"; shift
+            fi
+            case "$long" in
+                --label|--add-label|--remove-label)
+                    eval "v=\${f_$name}"
+                    [ -n "$v" ] && val="$v,$val" ;;
+            esac
+            printf -v "f_$name" '%s' "$val"
+        else
+            printf -v "f_$name" '%s' 1
+        fi
+        printf -v "s_$name" '%s' 1
+    done
+    return 0
+}
+
+# ---- repository and number resolution --------------------------------------------------------
+SLUG=""
+_set_slug() {
+    local s="$1"
+    if [ -z "$s" ]; then
+        # shellcheck source=/dev/null
+        . "$_plugin_dir/lib/origin-slug.sh"
+        s=$(devloop_origin_slug 2>/dev/null) || s=""
+    fi
+    [ -n "$s" ] || _die2 "cannot resolve the repository (pass -R OWNER/REPO, or run inside a clone with an origin remote)"
+    case "$s" in
+        *://*)
+            # shellcheck source=/dev/null
+            . "$_plugin_dir/lib/origin-slug.sh"
+            s=$(devloop_origin_slug_parse "$s" 2>/dev/null) || s=""
+            [ -n "$s" ] || _die2 "cannot read a repository from that URL" ;;
+    esac
+    case "$s" in
+        */*/*) _die2 "only github.com repositories are supported (got '$s')" ;;
+        */*) ;;
+        *) _die2 "bad repository '$s' (want OWNER/REPO)" ;;
+    esac
+    # the slug becomes part of every endpoint path: nothing that could rewrite the path
+    # ("o/r?per_page=1", "o/r#x", "o/../x") gets through
+    case "$s" in
+        *[!A-Za-z0-9._/-]*) _die2 "bad repository '$s' (OWNER/REPO uses letters, digits, '.', '_' and '-')" ;;
+    esac
+    case "$s" in
+        /*|*/|*/..|../*|./*|*/.|.|..) _die2 "bad repository '$s' (want OWNER/REPO)" ;;
+    esac
+    SLUG="$s"
+}
+_slug() {
+    local s="$f_repo"
+    [ -n "$s" ] || s="${GH_REPO:-}"
+    _set_slug "$s"
+}
+
+# _parse_ref <ref> -- REF_NUM from a bare number (a leading hash allowed) or a URL github.com/<o>/<r>/pull/12[/files...]
+# (".../issues/12" too); a URL also sets REF_SLUG (<o>/<r>), which replaces -R. Both empty when
+# the ref is neither (a branch name). A URL on another host is refused.
+REF_NUM=""; REF_SLUG=""
+_parse_ref() {
+    local r="$1" u host path owner rest repo tail n
+    REF_NUM=""; REF_SLUG=""
+    r="${r#\#}"
+    case "$r" in
+        ''|*[!0-9]*) ;;
+        *) REF_NUM="$r"; return 0 ;;
+    esac
+    case "$r" in
+        http://*|https://*) ;;
+        *) return 0 ;;
+    esac
+    u="${r#*://}"
+    host="${u%%/*}"
+    case "$u" in */*) path="${u#*/}" ;; *) return 0 ;; esac
+    owner="${path%%/*}"
+    case "$path" in */*) rest="${path#*/}" ;; *) return 0 ;; esac
+    repo="${rest%%/*}"
+    case "$rest" in */*) tail="${rest#*/}" ;; *) return 0 ;; esac
+    case "$tail" in
+        pull/[0-9]*|issues/[0-9]*)
+            case "$host" in
+                github.com|www.github.com) ;;
+                *) _die2 "only github.com repositories are supported (got '$host')" ;;
+            esac
+            n="${tail#*/}"
+            n="${n%%[!0-9]*}"
+            REF_NUM="$n"
+            REF_SLUG="$owner/$repo" ;;
+    esac
+    return 0
+}
+
+# _need_issue_num <ref> -- ISSUE_N (and SLUG, when the ref is a URL), or a refusal
+ISSUE_N=""
+_need_issue_num() {
+    _parse_ref "$1"
+    ISSUE_N="$REF_NUM"
+    [ -n "$ISSUE_N" ] || _die2 "an issue number is required (got '${1:-}')"
+    [ -z "$REF_SLUG" ] || _set_slug "$REF_SLUG"
+}
+
+# _resolve_pr <ref> -- PRN from a number, a URL, or a branch name (empty: the current branch).
+# A branch is looked up open first, then in any state; none: `no pull requests found for branch`.
+PRN=""
+_resolve_pr() {
+    local ref="$1" st out owner headq
+    _parse_ref "$ref"
+    PRN="$REF_NUM"
+    if [ -n "$PRN" ]; then
+        [ -z "$REF_SLUG" ] || _set_slug "$REF_SLUG"
+        return 0
+    fi
+    if [ -z "$ref" ]; then
+        ref=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || ref=""
+        { [ -n "$ref" ] && [ "$ref" != HEAD ]; } || _die2 "could not determine the current branch; name a pull request"
+    fi
+    # a branch name resolves in this repository only (head=<owner>:<branch>), so a fork's PR is not found by branch
+    owner="${SLUG%%/*}"
+    case "$ref" in *:*) headq="$ref" ;; *) headq="$owner:$ref" ;; esac
+    for st in open all; do
+        out=$("$REAL" api "repos/$SLUG/pulls" -X GET -f "head=$headq" -f "state=$st" -F per_page=1 --jq '.[0].number // empty') || exit $?
+        if [ -n "$out" ]; then PRN="$out"; return 0; fi
+    done
+    echo "no pull requests found for branch \"$ref\"" >&2
+    exit 1
+}
+
+# _body_args -- push the body flags of the parsed command (-f body= / -F body=@file)
+_body_args() {
+    if [ -n "$s_body_file" ]; then
+        _push -F "body=@$f_body_file"
+    elif [ -n "$s_body" ]; then
+        # a literal body starting with "@" stays a raw -f body=@... string field, never read as a file
+        _push -f "body=$f_body"
+    fi
+}
+
+# _check_state <value> -- open|closed|all (|merged when $2 is "merged")
+_state_ok() {
+    case "$1" in
+        open|closed|all) return 0 ;;
+        merged) [ "${2:-}" = merged ] && return 0 ;;
+    esac
+    _die2 "invalid state '$1'"
+}
+
+# _limit_ok -- LIMIT from --limit (default 30), a positive integer
+LIMIT=30
+_limit_ok() {
+    LIMIT="${f_limit:-30}"
+    case "$LIMIT" in
+        ''|*[!0-9]*|0) _die2 "invalid limit '$LIMIT'" ;;
+    esac
+}
+
+# _page_read <raw array expr> <projected array expr> <limit> -- a list read, one `gh api` per page
+# over the argv built so far (`api <endpoint> -X GET <fields>`). Never gh's --paginate (the cloud proxy refuses its
+# numeric-ID Link URLs); a sentinel line "<raw rows> <projected rows>" leads each page, and the walk stops at a short
+# page, at --limit (default 30, counting PROJECTED rows) or at the 100-page cap. An aggregate --jq runs per page, so
+# callers use a streaming `.[] | ...` form. Every
+# page's rows are buffered and printed ONCE after the walk, so a walk that fails on page 2 or later
+# prints nothing on stdout (the failing call's stderr has gone through and its status is returned
+# as ours), as the native gh does; the 100-page cap fails the same way. 100 raw rows a page.
+_page_read() {
+    local raw="$1" arr="$2" limit="$3" page=1 total=0 remaining first rawn projn take prog rc body acc=""
+    [ -n "$_outf" ] || _outf=$(mktemp "${TMPDIR:-/tmp}/gh-rest-out.XXXXXX")
+    [ -n "$_accf" ] || _accf=$(mktemp "${TMPDIR:-/tmp}/gh-rest-acc.XXXXXX")
+    : > "$_accf"
+    while :; do
+        remaining=$((limit - total))
+        # the user's expression ends its own line, so a trailing "# comment" in it cannot swallow
+        # the closing parenthesis
+        prog="$arr as \$p | ([($raw | length), (\$p | length)] | map(tostring) | join(\" \")), (\$p | .[0:$remaining]"
+        [ -z "$f_jq" ] || prog="$prog | $f_jq"
+        prog="$prog$_nl)"
+        "$REAL" "${_argv[@]}" -F per_page=100 -F "page=$page" --jq "$prog" > "$_outf" < /dev/null
+        rc=$?
+        [ "$rc" -eq 0 ] || exit "$rc"
+        first=""
+        IFS= read -r first < "$_outf" || true
+        case "$first" in
+            [0-9]*" "[0-9]*) ;;
+            *) _die2 "unexpected page header '$first' from gh api" ;;
+        esac
+        rawn="${first%% *}"
+        projn="${first##* }"
+        if [ -n "$f_jq" ]; then
+            sed '1d' "$_outf" >> "$_accf"
+        else
+            # no --jq: each page printed its projected array; the arrays are joined into ONE
+            body=$(sed '1d' "$_outf")
+            body="${body#[}"
+            body="${body%]}"
+            [ -z "$body" ] || acc="${acc:+$acc,}$body"
+        fi
+        take="$projn"
+        [ "$take" -gt "$remaining" ] && take="$remaining"
+        total=$((total + take))
+        [ "$total" -ge "$limit" ] && break
+        [ "$rawn" -lt 100 ] && break
+        page=$((page + 1))
+        if [ "$page" -gt 100 ]; then
+            echo "gh-rest: stopped after 100 pages (10000 rows) with the list unfinished: narrow the query (a label, a state, --limit)" >&2
+            exit 1
+        fi
+    done
+    if [ -n "$f_jq" ]; then cat "$_accf"; else printf '[%s]\n' "$acc"; fi
+    return 0
+}
+
+# _finish_list <raw array expr> <projected array expr> -- _page_read with --limit, then exit
+_finish_list() {
+    _page_read "$1" "$2" "$LIMIT"
+    exit 0
+}
+
+# ---- issue ------------------------------------------------------------------------------------
+_cmd_issue_list() {
+    local state
+    _parse issue-list " --repo --json --jq --label --state --limit " "$@"
+    _slug
+    state="${f_state:-open}"; _state_ok "$state"
+    _limit_ok
+    _argv=(api "repos/$SLUG/issues" -X GET)
+    [ -n "$f_label" ] && _push -f "labels=$f_label"
+    _push -f "state=$state"
+    _finish_list . "[.[] | select(.pull_request == null) | $(_proj issue)]"
+}
+
+_cmd_issue_view() {
+    _parse issue-view " --repo --json --jq " "$@"
+    _slug
+    _need_issue_num "$pos1"
+    "$REAL" api "repos/$SLUG/issues/$ISSUE_N" --jq "$(_expr "$(_proj issue)" "$f_jq")"
+    exit $?
+}
+
+_cmd_issue_create() {
+    local out
+    _parse issue-create " --repo --title --body --body-file --label " "$@"
+    _slug
+    [ -n "$s_title" ] || _die2 "issue create: --title is required (this front-end never prompts)"
+    _argv=(api "repos/$SLUG/issues" -X POST -f "title=$f_title")
+    _body_args
+    _push_labels "$f_label"
+    _push --jq .html_url
+    "$REAL" "${_argv[@]}"
+    exit $?
+}
+
+_cmd_issue_edit() {
+    local l rest enc
+    _parse issue-edit " --repo --title --body --body-file --add-label --remove-label " "$@"
+    _slug
+    _need_issue_num "$pos1"
+    if [ -n "$s_title" ] || [ -n "$s_body" ] || [ -n "$s_body_file" ]; then
+        _argv=(api "repos/$SLUG/issues/$ISSUE_N" -X PATCH)
+        [ -n "$s_title" ] && _push -f "title=$f_title"
+        _body_args
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+    fi
+    if [ -n "$f_add_label" ]; then
+        _argv=(api "repos/$SLUG/issues/$ISSUE_N/labels" -X POST)
+        _push_labels "$f_add_label"
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+    fi
+    rest="$f_remove_label"
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *,*) l="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) l="$rest"; rest="" ;;
+        esac
+        [ -n "$l" ] || continue
+        enc=$(_urlenc "$l") || exit $?
+        _cap "repos/$SLUG/issues/$ISSUE_N/labels/$enc" -X DELETE
+        if [ "$_rc" -ne 0 ] && ! _label_gone; then _cap_fail; fi
+    done
+    printf 'https://github.com/%s/issues/%s\n' "$SLUG" "$ISSUE_N"
+    exit 0
+}
+
+# _issue_state <closed|open> <cmd> -- close/reopen
+_issue_set_state() {
+    _parse "issue-$2" " --repo " "${@:3}"
+    _slug
+    _need_issue_num "$pos1"
+    _cap "repos/$SLUG/issues/$ISSUE_N" -X PATCH -f "state=$1"
+    [ "$_rc" -eq 0 ] || _cap_fail
+    exit 0
+}
+
+_cmd_issue_comment() {
+    _parse issue-comment " --repo --body --body-file " "$@"
+    _slug
+    _need_issue_num "$pos1"
+    [ -n "$s_body" ] || [ -n "$s_body_file" ] || _die2 "issue comment: --body or --body-file is required"
+    _argv=(api "repos/$SLUG/issues/$ISSUE_N/comments" -X POST)
+    _body_args
+    _cap "${_argv[@]:1}"
+    [ "$_rc" -eq 0 ] || _cap_fail
+    exit 0
+}
+
+# ---- label ------------------------------------------------------------------------------------
+_cmd_label_create() {
+    local color enc
+    _parse label-create " --repo --color --description --force " "$@"
+    _slug
+    [ -n "$pos1" ] || _die2 "label create: a label name is required"
+    color="${f_color#\#}"
+    _argv=(api "repos/$SLUG/labels" -X POST -f "name=$pos1")
+    [ -n "$color" ] && _push -f "color=$color"
+    [ -n "$s_description" ] && _push -f "description=$f_description"
+    _cap "${_argv[@]:1}"
+    [ "$_rc" -eq 0 ] && exit 0
+    if [ -n "$f_force" ] && _http_is 422; then
+        enc=$(_urlenc "$pos1") || exit $?
+        _argv=(api "repos/$SLUG/labels/$enc" -X PATCH)
+        [ -n "$color" ] && _push -f "color=$color"
+        [ -n "$s_description" ] && _push -f "description=$f_description"
+        # nothing to change: the label exists, which is what --force asked for
+        if [ ${#_argv[@]} -le 4 ]; then exit 0; fi
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+        exit 0
+    fi
+    _cap_fail
+}
+
+_cmd_label_list() {
+    _parse label-list " --repo --json --jq --limit " "$@"
+    _slug
+    _limit_ok
+    _argv=(api "repos/$SLUG/labels" -X GET)
+    _finish_list . "[.[] | $(_proj label)]"
+}
+
+# ---- pr ---------------------------------------------------------------------------------------
+_cmd_pr_create() {
+    local base head out url num
+    _parse pr-create " --repo --title --body --body-file --head --base --draft --label " "$@"
+    _slug
+    [ -n "$s_title" ] || _die2 "pr create: --title is required (this front-end never prompts)"
+    head="$f_head"
+    if [ -z "$head" ]; then
+        head=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || head=""
+        { [ -n "$head" ] && [ "$head" != HEAD ]; } || _die2 "pr create: could not determine the current branch; pass --head"
+    fi
+    base="$f_base"
+    if [ -z "$base" ]; then
+        base=$("$REAL" api "repos/$SLUG" --jq .default_branch) || exit $?
+        [ -n "$base" ] || _die2 "pr create: could not read the default branch; pass --base"
+    fi
+    _argv=(api "repos/$SLUG/pulls" -X POST -f "title=$f_title")
+    _body_args
+    _push -f "head=$head" -f "base=$base"
+    [ -n "$f_draft" ] && _push -F draft=true
+    _push --jq '.html_url, .number'
+    out=$("$REAL" "${_argv[@]}") || exit $?
+    url=$(printf '%s\n' "$out" | sed -n '1p')
+    num=$(printf '%s\n' "$out" | sed -n '2p')
+    printf '%s\n' "$url"
+    if [ -n "$f_label" ]; then
+        [ -n "$num" ] || _die2 "pr create: the new pull request has no number in the response"
+        _argv=(api "repos/$SLUG/issues/$num/labels" -X POST)
+        _push_labels "$f_label"
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+    fi
+    exit 0
+}
+
+_cmd_pr_view() {
+    _parse pr-view " --repo --json --jq " "$@"
+    _slug
+    _resolve_pr "$pos1"
+    "$REAL" api "repos/$SLUG/pulls/$PRN" --jq "$(_expr "$(_proj pr)" "$f_jq")"
+    exit $?
+}
+
+# _jq_esc <text> -- text for inside a jq string literal (backslash and double quote escaped)
+_jq_esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+# _search_split <search string> -- SEARCH_TEXT (the qualifier-free words), SEARCH_MERGED (DATE of a
+# `merged:>=YYYY-MM-DD` word) and SEARCH_OTHER (1 when any other `token:value` word is there)
+SEARCH_TEXT=""; SEARCH_MERGED=""; SEARCH_OTHER=""
+_search_split() {
+    local w q
+    SEARCH_TEXT=""; SEARCH_MERGED=""; SEARCH_OTHER=""
+    # GitHub's quoted-phrase form: a search that is ONE pair of double quotes around plain text is
+    # that text (a colon inside it is not a qualifier). A quote anywhere else stays in the text.
+    case "$1" in
+        \"?*\")
+            q="${1#\"}"
+            q="${q%\"}"
+            case "$q" in
+                *\"*) ;;
+                *) SEARCH_TEXT="$q"; return 0 ;;
+            esac ;;
+    esac
+    set -f
+    for w in $1; do
+        case "$w" in
+            "merged:>="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) SEARCH_MERGED="${w#merged:>=}" ;;
+            *:*) SEARCH_OTHER=1 ;;
+            *) SEARCH_TEXT="${SEARCH_TEXT:+$SEARCH_TEXT }$w" ;;
+        esac
+    done
+    set +f
+    return 0
+}
+
+# _cmd_pr_list: `--search` of qualifier-free words is served from repos/<o>/<r>/pulls (substring filter on title, body
+# and head ref); `merged:>=DATE` with --state merged|all is state=closed with merged_at >= DATE; anything else goes
+# through search/issues, which a cloud session's proxy refuses.
+_cmd_pr_list() {
+    local state q pre st filt text rest l
+    _parse pr-list " --repo --json --jq --label --state --limit --search --head --base " "$@"
+    _slug
+    state="${f_state:-open}"; _state_ok "$state" merged
+    _limit_ok
+    _search_split "$f_search"
+    # search/issues only for what the pulls list cannot say (the target host refuses it anyway)
+    if [ -n "$SEARCH_OTHER" ] || { [ -n "$SEARCH_MERGED" ] && [ "$state" != merged ] && [ "$state" != all ]; }; then
+        q="repo:$SLUG is:pr"
+        case "$state" in
+            open) q="$q is:open" ;;
+            closed) q="$q is:closed is:unmerged" ;;
+            merged) q="$q is:merged" ;;
+        esac
+        pre="$f_label"
+        while [ -n "$pre" ]; do
+            case "$pre" in
+                *,*) q="$q label:\"${pre%%,*}\""; pre="${pre#*,}" ;;
+                *) q="$q label:\"$pre\""; pre="" ;;
+            esac
+        done
+        [ -n "$f_head" ] && q="$q head:$f_head"
+        [ -n "$f_base" ] && q="$q base:$f_base"
+        [ -n "$f_search" ] && q="$q $f_search"
+        _argv=(api search/issues -X GET -f "q=$q")
+        _finish_list .items "[.items[] | $(_proj search)]"
+    fi
+    # the pulls list: the state, then jq filters for what it has no parameter for
+    st="$state"
+    filt=""
+    case "$state" in
+        merged) st=closed; filt='select(.merged_at != null) | ' ;;
+        closed) filt='select(.merged_at == null) | ' ;;
+    esac
+    if [ -n "$SEARCH_MERGED" ]; then
+        st=closed
+        filt='select(.merged_at != null and .merged_at >= "'"$SEARCH_MERGED"'") | '
+    fi
+    if [ -n "$SEARCH_TEXT" ]; then
+        text=$(printf '%s' "$SEARCH_TEXT" | tr '[:upper:]' '[:lower:]')
+        text=$(_jq_esc "$text")
+        filt="${filt}"'select(((.title + " " + (.body // "") + " " + .head.ref) | ascii_downcase) | contains("'"$text"'")) | '
+    fi
+    rest="$f_label"
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *,*) l="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) l="$rest"; rest="" ;;
+        esac
+        [ -n "$l" ] || continue
+        filt="${filt}"'select([(.labels // [])[].name] | index("'"$(_jq_esc "$l")"'") != null) | '
+    done
+    _argv=(api "repos/$SLUG/pulls" -X GET -f "state=$st")
+    if [ -n "$f_head" ]; then
+        case "$f_head" in *:*) _push -f "head=$f_head" ;; *) _push -f "head=${SLUG%%/*}:$f_head" ;; esac
+    fi
+    [ -n "$f_base" ] && _push -f "base=$f_base"
+    _finish_list . "[.[] | ${filt}$(_proj pr)]"
+}
+
+_cmd_pr_checks() {
+    local sha rc1
+    _parse pr-checks " --repo --json --jq " "$@"
+    _slug
+    _resolve_pr "$pos1"
+    sha=$("$REAL" api "repos/$SLUG/pulls/$PRN" --jq .head.sha) || exit $?
+    [ -n "$sha" ] || _die2 "pr checks: pull request #$PRN has no head commit"
+    _argv=(api "repos/$SLUG/commits/$sha/check-runs" -X GET)
+    _page_read .check_runs "[.check_runs[] | $(_proj check)]" 1000000
+    _argv=(api "repos/$SLUG/commits/$sha/status" -X GET)
+    _page_read .statuses "[.statuses[] | $(_proj status)]" 1000000
+    exit 0
+}
+
+_cmd_pr_merge() {
+    local method info head base hrepo cur enc
+    _parse pr-merge " --repo --squash --merge --rebase --match-head-commit --delete-branch --subject --body --body-file " "$@"
+    _slug
+    method=""
+    [ -n "$f_squash" ] && method="${method:+$method }squash"
+    [ -n "$f_merge" ] && method="${method:+$method }merge"
+    [ -n "$f_rebase" ] && method="${method:+$method }rebase"
+    case "$method" in
+        squash|merge|rebase) ;;
+        '') _die2 "pr merge: one of --squash, --merge or --rebase is required (this front-end never prompts)" ;;
+        *) _die2 "pr merge: only one of --squash, --merge, --rebase may be given" ;;
+    esac
+    _resolve_pr "$pos1"
+    _argv=(api "repos/$SLUG/pulls/$PRN/merge" -X PUT -f "merge_method=$method")
+    [ -n "$f_match_head_commit" ] && _push -f "sha=$f_match_head_commit"
+    [ -n "$s_subject" ] && _push -f "commit_title=$f_subject"
+    if [ -n "$s_body_file" ]; then _push -F "commit_message=@$f_body_file"
+    elif [ -n "$s_body" ]; then _push -f "commit_message=$f_body"; fi
+    _cap "${_argv[@]:1}"
+    [ "$_rc" -eq 0 ] || _cap_fail
+    [ -n "$f_delete_branch" ] || exit 0
+    # merged: the branch cleanup. Past this point a problem is a warning, not a failed merge.
+    info=$("$REAL" api "repos/$SLUG/pulls/$PRN" --jq '.head.ref, .base.ref, (.head.repo.full_name // "")') || {
+        echo "gh-rest: merged #$PRN, but could not read its branches to delete them" >&2; exit 0; }
+    {
+        IFS= read -r head
+        IFS= read -r base
+        IFS= read -r hrepo
+    } <<EOF
+$info
+EOF
+    [ -n "$head" ] || exit 0
+    # a forged head ref ("a/../../x") must never reach a refs path or a local branch command
+    enc=$(_urlenc -p "$head") || exit $?
+    if git show-ref --verify --quiet "refs/heads/$head" 2>/dev/null; then
+        cur=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || cur=""
+        if [ "$cur" = "$head" ]; then
+            git checkout -q "$base" >/dev/null 2>&1 \
+                || echo "gh-rest: could not check out $base to delete the local branch $head" >&2
+        fi
+        cur=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || cur=""
+        if [ "$cur" != "$head" ]; then
+            git branch -D "$head" >/dev/null 2>&1 \
+                || echo "gh-rest: could not delete the local branch $head" >&2
+        fi
+    fi
+    if [ -z "$hrepo" ] || [ "$hrepo" = "$SLUG" ]; then
+        _cap "repos/$SLUG/git/refs/heads/$enc" -X DELETE
+        if [ "$_rc" -ne 0 ] && ! _http_is 422 && ! _http_is 404; then _cap_fail; fi
+    fi
+    exit 0
+}
+
+_cmd_pr_edit() {
+    local l rest enc
+    _parse pr-edit " --repo --title --body --body-file --base --add-label --remove-label " "$@"
+    _slug
+    _resolve_pr "$pos1"
+    if [ -n "$s_title" ] || [ -n "$s_body" ] || [ -n "$s_body_file" ] || [ -n "$s_base" ]; then
+        _argv=(api "repos/$SLUG/pulls/$PRN" -X PATCH)
+        [ -n "$s_title" ] && _push -f "title=$f_title"
+        _body_args
+        [ -n "$s_base" ] && _push -f "base=$f_base"
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+    fi
+    if [ -n "$f_add_label" ]; then
+        _argv=(api "repos/$SLUG/issues/$PRN/labels" -X POST)
+        _push_labels "$f_add_label"
+        _cap "${_argv[@]:1}"
+        [ "$_rc" -eq 0 ] || _cap_fail
+    fi
+    rest="$f_remove_label"
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *,*) l="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) l="$rest"; rest="" ;;
+        esac
+        [ -n "$l" ] || continue
+        enc=$(_urlenc "$l") || exit $?
+        _cap "repos/$SLUG/issues/$PRN/labels/$enc" -X DELETE
+        if [ "$_rc" -ne 0 ] && ! _label_gone; then _cap_fail; fi
+    done
+    printf 'https://github.com/%s/pull/%s\n' "$SLUG" "$PRN"
+    exit 0
+}
+
+_cmd_pr_comment() {
+    _parse pr-comment " --repo --body --body-file " "$@"
+    _slug
+    _resolve_pr "$pos1"
+    [ -n "$s_body" ] || [ -n "$s_body_file" ] || _die2 "pr comment: --body or --body-file is required"
+    _argv=(api "repos/$SLUG/issues/$PRN/comments" -X POST)
+    _body_args
+    _cap "${_argv[@]:1}"
+    [ "$_rc" -eq 0 ] || _cap_fail
+    exit 0
+}
+
+_cmd_pr_diff() {
+    _parse pr-diff " --repo " "$@"
+    _slug
+    _resolve_pr "$pos1"
+    "$REAL" api "repos/$SLUG/pulls/$PRN" -H 'Accept: application/vnd.github.diff'
+    exit $?
+}
+
+# ---- repo -------------------------------------------------------------------------------------
+_cmd_repo_view() {
+    _parse repo-view " --json --jq " "$@"
+    _set_slug "$pos1"
+    "$REAL" api "repos/$SLUG" --jq "$(_expr "$(_proj repo)" "$f_jq")"
+    exit $?
+}
+
+_cmd_repo_set_default() {
+    local v
+    _parse repo-set-default " --view --unset " "$@"
+    if [ -n "$f_view" ]; then
+        v=$(git config --get remote.origin.gh-resolved 2>/dev/null) || v=""
+        case "$v" in
+            '')
+                echo 'no default repository has been set; use `gh repo set-default` to select one' >&2
+                exit 0 ;;
+            base)
+                # shellcheck source=/dev/null
+                . "$_plugin_dir/lib/origin-slug.sh"
+                v=$(devloop_origin_slug 2>/dev/null) || v="" ;;
+        esac
+        [ -n "$v" ] && printf '%s\n' "$v"
+        exit 0
+    fi
+    if [ -n "$f_unset" ]; then
+        git config --unset remote.origin.gh-resolved 2>/dev/null
+        exit 0
+    fi
+    [ -n "$pos1" ] || _die2 "repo set-default: a repository (OWNER/REPO) is required (this front-end never prompts)"
+    _set_slug "$pos1"
+    git config remote.origin.gh-resolved "$SLUG" || exit $?
+    exit 0
+}
+
+# ---- dispatch ---------------------------------------------------------------------------------
+_t="${DEVLOOP_GH_TRANSPORT:-}"
+if [ "$_t" != rest ]; then
+    [ "$_t" = native ] && _passthrough "$@"
+    # unset/auto: the decision lib/config.sh makes (the repo config, then the marker). Not rest:
+    # the real gh, untouched -- so a bin/ that reached PATH some other way never takes over a gh
+    # that works.
+    # shellcheck source=/dev/null
+    . "$_plugin_dir/lib/config.sh"
+    [ "${_DEVLOOP_GH_TRANSPORT_NOW:-native}" = rest ] || _passthrough "$@"
+fi
+for _a in "$@"; do
+    case "$_a" in --help|-h) _passthrough "$@" ;; esac
+done
+_find_real
+
+case "${1:-} ${2:-}" in
+    "issue list")    shift 2; _cmd_issue_list "$@" ;;
+    "issue view")    shift 2; _cmd_issue_view "$@" ;;
+    "issue create")  shift 2; _cmd_issue_create "$@" ;;
+    "issue edit")    shift 2; _cmd_issue_edit "$@" ;;
+    "issue close")   shift 2; _issue_set_state closed close "$@" ;;
+    "issue reopen")  shift 2; _issue_set_state open reopen "$@" ;;
+    "issue comment") shift 2; _cmd_issue_comment "$@" ;;
+    "label create")  shift 2; _cmd_label_create "$@" ;;
+    "label list")    shift 2; _cmd_label_list "$@" ;;
+    "pr create")     shift 2; _cmd_pr_create "$@" ;;
+    "pr view")       shift 2; _cmd_pr_view "$@" ;;
+    "pr list")       shift 2; _cmd_pr_list "$@" ;;
+    "pr checks")     shift 2; _cmd_pr_checks "$@" ;;
+    "pr merge")      shift 2; _cmd_pr_merge "$@" ;;
+    "pr edit")       shift 2; _cmd_pr_edit "$@" ;;
+    "pr comment")    shift 2; _cmd_pr_comment "$@" ;;
+    "pr diff")       shift 2; _cmd_pr_diff "$@" ;;
+    "repo view")     shift 2; _cmd_repo_view "$@" ;;
+    "repo set-default") shift 2; _cmd_repo_set_default "$@" ;;
+    *) _passthrough "$@" ;;
+esac

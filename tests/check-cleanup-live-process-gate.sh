@@ -1,0 +1,333 @@
+#!/bin/bash
+# tests/check-cleanup-live-process-gate.sh -- selftest for the live-process
+# gate and the worktree.reaper switch of
+# plugins/dev-loop/hooks/cleanup-agent-worktrees.sh (LOOP143).
+#
+# A reaper must prove no live process is inside a worktree before removing
+# it; an unanswerable liveness check means KEEP. The live cases use REAL
+# processes (`(cd "$wt" && exec sleep 60) &`), never a mocked lsof. They SKIP
+# (with a printed reason) when this host has no usable lsof; the "could not
+# tell = keep" cases point the hook at a missing/hanging/useless snapshot
+# command through REAP_SNAPSHOT_CMD, so they run everywhere.
+#
+# bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
+# no ${var^^}. `set -u` only.
+set -u
+
+script_dir=$(cd "$(dirname "$0")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+plugin_root="$repo_root/plugins/dev-loop"
+hook="$plugin_root/hooks/cleanup-agent-worktrees.sh"
+. "$script_dir/lib/fixture-repo.sh"
+. "$script_dir/lib/hermetic-git.sh"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-cleanup-gate-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
+tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
+sleeper_pids=""
+cleanup() {
+    for p in $sleeper_pids; do kill "$p" 2>/dev/null; done
+    rm -rf "${tmp:?}"
+}
+trap cleanup EXIT
+
+fail=0
+report() {
+    if [ "$2" -eq 0 ]; then
+        echo "ok - $1"
+    else
+        fail=$((fail + 1))
+        echo "FAIL - $1" >&2
+    fi
+}
+skip() { echo "SKIP - $1 ($2)"; }
+
+[ -x "$hook" ] || report "cleanup-agent-worktrees.sh is executable" 1
+
+# --- helpers ---------------------------------------------------------------
+# new_repo <dir> [config-json]: fixture repo with dev-loop enabled.
+new_repo() {
+    if [ "$#" -ge 2 ]; then
+        make_fixture_repo "$1" "$2"
+    else
+        make_fixture_repo "$1" '{"enabled": true}'
+    fi
+}
+# add_wt <repo> <id>: registered agent worktree; prints nothing.
+add_wt() {
+    mkdir -p "$1/.claude/worktrees"
+    git -C "$1" worktree add -q -b "worktree-agent-$2" "$1/.claude/worktrees/agent-$2" >/dev/null 2>&1
+}
+# start_sleeper <dir>: a real, non-ancestor process whose cwd is <dir>.
+sleeper_pid=""
+start_sleeper() {
+    (cd "$1" && exec sleep 60) &
+    sleeper_pid=$!
+    sleeper_pids="$sleeper_pids $sleeper_pid"
+    n=0
+    while [ "$n" -lt 40 ]; do
+        [ "$(ps -o comm= -p "$sleeper_pid" 2>/dev/null | tr -d ' ')" = "sleep" ] && break
+        sleep 0.05
+        n=$((n + 1))
+    done
+}
+stop_sleeper() {
+    kill "$sleeper_pid" 2>/dev/null
+    wait "$sleeper_pid" 2>/dev/null
+}
+# run_hook <hook-path> <repo-or-link> <payload> [VAR=val ...]
+run_hook() {
+    h="$1"; r="$2"; payload="$3"; shift 3
+    printf '%s' "$payload" | (cd "$r" && env "$@" "$h" 2>&1)
+}
+auditlog() { cat "$1/.claude/.subagentstop.log" 2>/dev/null; }
+
+have_lsof=1
+command -v lsof >/dev/null 2>&1 || have_lsof=0
+live_ok=$have_lsof
+live_reason="lsof not found on PATH"
+if [ "$have_lsof" -eq 1 ]; then
+    # Probe: can this host's lsof actually see a sleeper's cwd?
+    probe="$tmp/probe"
+    mkdir -p "$probe"
+    start_sleeper "$probe"
+    if lsof -d cwd -F pcn 2>/dev/null | grep -q "^n$probe\$"; then
+        live_ok=1
+    else
+        live_ok=0
+        live_reason="lsof cannot see a child process's cwd here"
+    fi
+    stop_sleeper
+fi
+
+# ===========================================================================
+# 1. Scoped teardown keeps a worktree a live process is inside; removes it
+#    once the process is gone.
+# ===========================================================================
+if [ "$live_ok" -eq 1 ]; then
+    w1="$tmp/w1"
+    new_repo "$w1"
+    add_wt "$w1" g1
+    wt1="$w1/.claude/worktrees/agent-g1"
+    start_sleeper "$wt1"
+    out=$(run_hook "$hook" "$w1" '{"agent_id":"g1"}')
+    report "live sleep inside the worktree: scoped teardown KEEPS it" "$([ -d "$wt1" ] && echo 0 || echo 1)"
+    auditlog "$w1" | grep -q "keep:.*agent-g1.*pid=$sleeper_pid"
+    report "live sleep inside the worktree: audit line names the pid" "$?"
+    git -C "$w1" worktree list --porcelain | grep -q "agent-g1"
+    report "live sleep inside the worktree: still registered" "$?"
+    stop_sleeper
+    out=$(run_hook "$hook" "$w1" '{"agent_id":"g1"}')
+    report "after the sleep is killed: scoped teardown REMOVES it" "$([ ! -d "$wt1" ] && echo 0 || echo 1)"
+else
+    skip "live sleep keeps the scoped worktree" "$live_reason"
+fi
+
+# ===========================================================================
+# 2. The hook's own ancestry is not "another process": a parent shell whose
+#    cwd is inside the worktree does not block removal.
+# ===========================================================================
+if [ "$live_ok" -eq 1 ]; then
+    w2="$tmp/w2"
+    new_repo "$w2"
+    add_wt "$w2" g2
+    wt2="$w2/.claude/worktrees/agent-g2"
+    printf '{"agent_id":"g2"}' | (cd "$wt2" && "$hook" >/dev/null 2>&1; exit $?)
+    report "ancestor shell with cwd inside the worktree is excluded (removed)" "$([ ! -d "$wt2" ] && echo 0 || echo 1)"
+else
+    skip "ancestry exclusion" "$live_reason"
+fi
+
+# ===========================================================================
+# 3. Symlinked spelling: the hook reached through a symlink to the repo
+#    (so its orphan sweep sees the worktree under the link's spelling, while
+#    lsof reports the physical path) still keeps it.
+# ===========================================================================
+if [ "$live_ok" -eq 1 ]; then
+    mkdir -p "$tmp/w3"
+    new_repo "$tmp/w3/real"
+    ln -s "$tmp/w3/real" "$tmp/w3/link"
+    add_wt "$tmp/w3/real" g3
+    wt3="$tmp/w3/real/.claude/worktrees/agent-g3"
+    start_sleeper "$tmp/w3/link/.claude/worktrees/agent-g3"
+    out=$(run_hook "$hook" "$tmp/w3/link" '{"agent_id":"g3"}')
+    report "symlinked path, live sleep inside: worktree KEPT" "$([ -d "$wt3" ] && echo 0 || echo 1)"
+    stop_sleeper
+else
+    skip "symlinked-path case" "$live_reason"
+fi
+
+# ===========================================================================
+# 4. No-id stale sweep and the orphan-directory sweep go through the gate.
+# ===========================================================================
+if [ "$live_ok" -eq 1 ]; then
+    w4="$tmp/w4"
+    new_repo "$w4"
+    add_wt "$w4" g4
+    wt4="$w4/.claude/worktrees/agent-g4"
+    start_sleeper "$wt4"
+    out=$(run_hook "$hook" "$w4" '{}' REAP_STALE_HOURS=0)
+    report "no-id stale sweep: live sleep inside -> KEPT" "$([ -d "$wt4" ] && echo 0 || echo 1)"
+    stop_sleeper
+    out=$(run_hook "$hook" "$w4" '{}' REAP_STALE_HOURS=0)
+    report "no-id stale sweep: sleep gone -> removed" "$([ ! -d "$wt4" ] && echo 0 || echo 1)"
+
+    w4b="$tmp/w4b"
+    new_repo "$w4b"
+    orph="$w4b/.claude/worktrees/agent-orph"
+    mkdir -p "$orph"
+    echo data > "$orph/file.txt"
+    start_sleeper "$orph"
+    out=$(run_hook "$hook" "$w4b" '{"agent_id":"nobody"}')
+    report "orphan-directory sweep: live sleep inside -> KEPT" "$([ -d "$orph" ] && echo 0 || echo 1)"
+    stop_sleeper
+    out=$(run_hook "$hook" "$w4b" '{"agent_id":"nobody"}')
+    report "orphan-directory sweep: sleep gone -> removed" "$([ ! -d "$orph" ] && echo 0 || echo 1)"
+else
+    skip "no-id and orphan sweeps keep a live-process worktree" "$live_reason"
+fi
+
+# ===========================================================================
+# 5. "Could not tell" = keep, with one audit line: the snapshot command is
+#    missing, produces nothing useful, or hangs past the bound.
+# ===========================================================================
+w5="$tmp/w5"
+new_repo "$w5"
+add_wt "$w5" g5
+wt5="$w5/.claude/worktrees/agent-g5"
+out=$(run_hook "$hook" "$w5" '{"agent_id":"g5"}' REAP_SNAPSHOT_CMD=/nonexistent/lsof-for-test)
+report "missing lsof: worktree KEPT" "$([ -d "$wt5" ] && echo 0 || echo 1)"
+n=$(auditlog "$w5" | grep -c "could not tell")
+report "missing lsof: exactly one 'could not tell' audit line" "$([ "$n" -eq 1 ] && echo 0 || echo 1)"
+
+out=$(run_hook "$hook" "$w5" '{"agent_id":"g5"}' REAP_SNAPSHOT_CMD=true)
+report "snapshot that omits the hook's own pid: worktree KEPT" "$([ -d "$wt5" ] && echo 0 || echo 1)"
+
+t0=$(date +%s)
+out=$(run_hook "$hook" "$w5" '{"agent_id":"g5"}' REAP_SNAPSHOT_CMD="sleep 30" REAP_SNAPSHOT_TIMEOUT=1)
+t1=$(date +%s)
+report "hung snapshot: worktree KEPT" "$([ -d "$wt5" ] && echo 0 || echo 1)"
+report "hung snapshot: returned within the bound (took $((t1 - t0))s)" "$([ $((t1 - t0)) -le 8 ] && echo 0 || echo 1)"
+auditlog "$w5" | grep -q "could not tell.*timed out"
+report "hung snapshot: audit line says it timed out" "$?"
+ls "$w5/.claude/worktrees" | grep -q agent-g5
+report "could-not-tell cases never removed anything" "$?"
+
+# ===========================================================================
+# 6. worktree.reaper: consumer -> the hook removes nothing, one log line.
+# ===========================================================================
+w6="$tmp/w6"
+new_repo "$w6" '{"enabled": true, "worktree": {"reaper": "consumer"}}'
+add_wt "$w6" g6
+wt6="$w6/.claude/worktrees/agent-g6"
+orph6="$w6/.claude/worktrees/agent-orph6"
+mkdir -p "$orph6"
+out=$(run_hook "$hook" "$w6" '{"agent_id":"g6"}')
+report "worktree.reaper=consumer: scoped teardown removes nothing" "$([ -d "$wt6" ] && echo 0 || echo 1)"
+report "worktree.reaper=consumer: orphan sweep removes nothing" "$([ -d "$orph6" ] && echo 0 || echo 1)"
+out=$(run_hook "$hook" "$w6" '{}' REAP_STALE_HOURS=0)
+report "worktree.reaper=consumer: no-id stale sweep removes nothing" "$([ -d "$wt6" ] && echo 0 || echo 1)"
+n=$(auditlog "$w6" | grep -c "consumer")
+report "worktree.reaper=consumer: one log line per run (2 runs -> $n)" "$([ "$n" -eq 2 ] && echo 0 || echo 1)"
+auditlog "$w6" | grep -q "removed"
+report "worktree.reaper=consumer: no 'removed' line" "$([ $? -ne 0 ] && echo 0 || echo 1)"
+[ -z "$(git -C "$w6" log -1 --format=%s worktree-agent-g6 | grep auto-snapshot)" ]
+report "worktree.reaper=consumer: no snapshot commit either" "$?"
+
+# default is "plugin": an explicit value of "plugin" removes as before.
+w6b="$tmp/w6b"
+new_repo "$w6b" '{"enabled": true, "worktree": {"reaper": "plugin"}}'
+add_wt "$w6b" g6b
+out=$(run_hook "$hook" "$w6b" '{"agent_id":"g6b"}')
+report "worktree.reaper=plugin: removes as before" "$([ ! -d "$w6b/.claude/worktrees/agent-g6b" ] && echo 0 || echo 1)"
+
+# ===========================================================================
+# 8. Symlinked repo spelling, NO process inside (#248): the hook resolves its
+#    repo root as the caller spelled it (`/tmp/..` vs `/private/tmp/..` on
+#    macOS) while `git worktree list` reports physical paths. A registered
+#    worktree must still be recognised as registered: left registered when
+#    another agent stops, removed via `git worktree remove` (no dangling
+#    registration) when its own agent stops; a true orphan is still reaped.
+#    REAP_SNAPSHOT_CMD is a stub that lists only the hook's own pid, so the
+#    gate sees "no process inside" without needing lsof.
+# ===========================================================================
+snapstub="$tmp/snapshot-stub.sh"
+cat > "$snapstub" <<'STUB'
+#!/bin/bash
+# The hook runs this as a direct child, so $PPID is the hook's own pid.
+printf 'p%s\ncstub\nn/\n' "$PPID"
+STUB
+chmod +x "$snapstub"
+registered() { git -C "$1" worktree list --porcelain | grep -q "^worktree .*/agent-$2\$"; }
+
+mkdir -p "$tmp/w8"
+new_repo "$tmp/w8/real"
+ln -s "$tmp/w8/real" "$tmp/w8/link"
+add_wt "$tmp/w8/real" o8
+wt8="$tmp/w8/real/.claude/worktrees/agent-o8"
+out=$(run_hook "$hook" "$tmp/w8/link" '{"agent_id":"someone-else"}' REAP_SNAPSHOT_CMD="$snapstub")
+report "symlinked spelling, other agent stops: registered worktree dir KEPT" "$([ -d "$wt8" ] && echo 0 || echo 1)"
+registered "$tmp/w8/real" o8
+report "symlinked spelling, other agent stops: worktree still registered" "$?"
+auditlog "$tmp/w8/real" | grep -q "reaped orphan"
+report "symlinked spelling, other agent stops: not treated as an orphan" "$([ $? -ne 0 ] && echo 0 || echo 1)"
+
+out=$(run_hook "$hook" "$tmp/w8/link" '{"agent_id":"o8"}' REAP_SNAPSHOT_CMD="$snapstub")
+report "symlinked spelling, its own agent stops: worktree dir removed" "$([ ! -d "$wt8" ] && echo 0 || echo 1)"
+registered "$tmp/w8/real" o8
+report "symlinked spelling, its own agent stops: registration gone (not dangling)" "$([ $? -ne 0 ] && echo 0 || echo 1)"
+auditlog "$tmp/w8/real" | grep -q "removed: .*agent-o8"
+report "symlinked spelling, its own agent stops: removed by the scoped teardown" "$?"
+
+mkdir -p "$tmp/w8b"
+new_repo "$tmp/w8b/real"
+ln -s "$tmp/w8b/real" "$tmp/w8b/link"
+orph8="$tmp/w8b/real/.claude/worktrees/agent-orph8"
+mkdir -p "$orph8"
+echo data > "$orph8/file.txt"
+out=$(run_hook "$hook" "$tmp/w8b/link" '{"agent_id":"nobody"}' REAP_SNAPSHOT_CMD="$snapstub")
+report "symlinked spelling: a true orphan directory is still reaped" "$([ ! -d "$orph8" ] && echo 0 || echo 1)"
+
+# ===========================================================================
+# 7. Mutation probe: a copy of the plugin with the gate neutralized turns the
+#    kept cases red (removed instead of kept).
+# ===========================================================================
+if [ "$live_ok" -eq 1 ]; then
+    mut="$tmp/mut-plugin"
+    cp -R "$plugin_root" "$mut"
+    mhook="$mut/hooks/cleanup-agent-worktrees.sh"
+    # the gate lives in the sweep lib the hook sources
+    glib="$plugin_root/lib/worktree-sweep.sh"
+    sed 's/^reap_proc_gate() {$/reap_proc_gate() { return 0/' "$glib" > "$mut/lib/worktree-sweep.sh"
+    if cmp -s "$glib" "$mut/lib/worktree-sweep.sh"; then
+        report "mutation probe: gate function found and neutralized" 1
+    else
+        report "mutation probe: gate function found and neutralized" 0
+        w7="$tmp/w7"
+        new_repo "$w7"
+        add_wt "$w7" g7
+        wt7="$w7/.claude/worktrees/agent-g7"
+        start_sleeper "$wt7"
+        out=$(run_hook "$mhook" "$w7" '{"agent_id":"g7"}')
+        report "mutation probe: with the gate off, the live worktree is REMOVED (case 1 goes red)" "$([ ! -d "$wt7" ] && echo 0 || echo 1)"
+        stop_sleeper
+
+        mkdir -p "$tmp/w7b"
+        new_repo "$tmp/w7b/real"
+        ln -s "$tmp/w7b/real" "$tmp/w7b/link"
+        add_wt "$tmp/w7b/real" g7b
+        wt7b="$tmp/w7b/real/.claude/worktrees/agent-g7b"
+        start_sleeper "$tmp/w7b/link/.claude/worktrees/agent-g7b"
+        out=$(run_hook "$mhook" "$tmp/w7b/link" '{"agent_id":"g7b"}')
+        report "mutation probe: with the gate off, the symlinked case is removed too (case 3 goes red)" "$([ ! -d "$wt7b" ] && echo 0 || echo 1)"
+        stop_sleeper
+    fi
+else
+    skip "mutation probe" "$live_reason"
+fi
+
+if [ "$fail" -eq 0 ]; then
+    echo "check-cleanup-live-process-gate: ok"
+    exit 0
+fi
+echo "check-cleanup-live-process-gate: $fail check(s) FAILED" >&2
+exit 1

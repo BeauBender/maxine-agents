@@ -1,0 +1,718 @@
+#!/bin/bash
+# scripts/merge-queue.sh -- the serial integration queue. Integration is INHERENTLY serial (rebase onto the moving mainline, re-run the gate on the
+# rebased head, merge), but it must never serialize the SWARM: implementers keep implementing and reviews keep pipelining while this queue drains
+# one branch at a time under a lock. The exit codes are the orchestrator's dispatch table; this script never decides policy.
+#
+#   add <card> <branch>   enqueue (dedup by card); lane -> queued; vsm merge_queued.
+#   status                queue contents + lock holder.
+#   process-one           under the lock: pop head -> fetch origin main -> if behind, rebase the branch onto origin/main in a DEDICATED mq-<card>
+#     worktree (never the main checkout, never a lane's own worktree), created DETACHED at the branch's tip sha (never a second checkout of the
+#     branch NAME), so a lane's own worktree may still have the branch checked out -> run merge-gate.sh on that head FOREGROUND (the one full gate
+#     per head: a clean detached worktree at the sha; a stamp for that sha and committed config is reused, never a second run in mq-<card>) -> tier
+#     the change (risk-tier.sh, exit 16 above the cap once the PR exists) -> push the detached HEAD to the branch ref with --force-with-lease -> gh pr
+#     create (if none yet) + gh pr merge --squash (never --delete-branch here: $wt is a LIVE worktree and that strands/fails it; a failed merge is
+#     REST-confirmed before it is trusted, since a GraphQL secondary rate limit can fail the call AFTER the squash-merge lands) -> remote branch
+#     deleted separately, best-effort, only once the merge is confirmed -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged,
+#     branch marker cleaned.
+#
+#   exit 0   merged (ship-finish completed)
+#   exit 2   CALLER ERROR, before any queue state is touched: unknown or missing subcommand, `add` without <card> <branch> or with a card id that is not a plain id,
+#            not a git repo, unresolvable git dir, unwritable queue dir (`die`). The orchestrator fixes the invocation; nothing was consumed.
+#   exit 10  REBASE CONFLICT -- branch left intact on its pre-rebase tip, entry consumed: the orchestrator resolves (SendMessage the lane's
+#            implementer with a conflict brief, or inline for trivia) and re-`add`s.
+#   exit 11  GATE RED on the rebased head -- entry consumed, lane -> rework. ONLY the gate: this code means "the code is wrong", so an orchestrator
+#            can safely route it back to the lane's implementer. The gate's output is kept in <git-common-dir>/devloop/swarm/gate-<card>.log, named
+#            in the message. Infrastructure failures use 14 instead: conflating them would re-brief an implementer for a dead network or an
+#            unconfigured gate.
+#   exit 12  queue empty.
+#   exit 13  lock held by a LIVE process (stale locks -- >30 min AND the recorded pid dead -- are stolen).
+#   exit 14  INFRASTRUCTURE/CONFIG failure, nothing to do with the lane's code: branch unresolvable (does not exist), worktree creation failed
+#            (path collision, disk/permission error -- NOT because the branch is checked out in another worktree: the integration worktree is created
+#            detached at the branch's tip sha, so a second checkout never happens), no gate configured, merge-gate.sh could not run (its
+#            reserved code 64), a TRANSIENT merge refusal (main moved, fetch failed, CI pending: lane queued), push rejected, ship-finish failed. A failing
+#            `gh pr merge` is NOT trusted blindly: a REST lookup (`gh api .../pulls/<n> --jq .merged`, a call a GraphQL-limit failure doesn't share)
+#            confirms the true state first -- merged=false still lands here with lane -> queued (safe: the orchestrator fixes the environment and
+#            re-`add`s). The REST check itself failing, or answering anything but a literal true/false, ALSO lands here but with lane -> failed (never
+#            queued: blindly re-adding a PR of unknown true state risks a double-merge / duplicate-PR attempt) and a distinct "merge state
+#            unverifiable" message: that case needs a human to check GitHub before the card moves again. merged=true (the PR went through; only the
+#            CLI call failed, e.g. a post-merge GraphQL secondary rate limit) is NOT this exit -- it continues on to ship-finish as for a clean merge.
+#            Either way `gh pr merge`'s own stdout+stderr are captured (never discarded) and folded into the message, so the reason is visible: a
+#            discarded reason leaves a recovery pass unable to tell a real failure from a confirmed-merged race, and it could open+merge a second,
+#            empty duplicate PR for the same card. It must NOT send the implementer back to rework.
+#   exit 15  PUSHED BUT NOT MERGED -- `gh` is absent, so there is no PR plane: the branch is pushed and the lane is left `pushed`, and the caller
+#            finishes per the repo's PR-less convention. Deliberately NOT exit 0: "merged" must never be reported for work that was only pushed.
+#   exit 16  HELD FOR A HUMAN -- the gate is green and the PR is open (pushed, created, labelled risk:<T>), but either the change's risk tier
+#            (scripts/risk-tier.sh) is above the effective cap (risk.autoMergeCap / risk.unattendedCap) and risk.gate is "block" (opt-in), or -- in
+#            every mode but "off", the default "advisory" included -- the change adds a secret-shaped line (secret-hold) or its verdict is unreadable:
+#            the queue does NOT merge it. Lane -> human-gate, entry consumed. The orchestrator moves on; a person merges on GitHub, and a later pass
+#            runs ship-finish.sh once verify-merged.sh sees MERGED. Never re-`add` it, never merge it yourself. risk.gate=advisory (default) prints an
+#            above-cap tier and merges it unless it is a secret-hold or unreadable; risk.gate=off skips the classification. Also held, in every mode
+#            (off included), when the queue's own probe of the committed config (.claude/dev-loop.json or, with the plugin root inside the repo,
+#            defaults.json), made before its first merge-time knob read, fails after merge-gate.sh passed -- on the ci-wait fast path too (tier H,
+#            labelled risk:H). A STEADY fault never gets here on the full path: merge-gate.sh probes first and exits 64, which is exit 14 with the
+#            lane queued (re-add later; nothing merged).
+#   exit 17  CI PENDING -- the gate is green, the PR is open (and labelled when tiered), but the PR head's own checks (REST check-runs + status) had
+#            not all finished within merge.ciTimeoutMinutes (0 = look once), or merge.ciChecks is "require" and the PR reports no checks at all yet.
+#            NOTHING merged. Lane -> ci-wait (pr=, src=, head=, base= recorded), entry consumed: re-`add` on a later pass. Re-entry is CHEAP: when the
+#            lane's local tip, the pushed head and origin/main are all unchanged, the re-run skips rebase, gate, push, PR lookup and receipt and goes
+#            straight to the checks read (vsm ci_reentry); anything moved takes the full path. Under the default "wait", "no checks reported" past
+#            merge.ciGraceSeconds is NOT this exit: a repo without CI merges on the local gate alone (with a notice). Never `gh pr merge` a ci-wait
+#            lane yourself: that is exactly the merge this exit exists to stop.
+#   exit 18  CI RED -- a check on the PR head reports fail/cancel (the names are in the message). NOTHING merged; lane -> rework, entry consumed.
+#            Usually the lane's code (route like 11); the named checks let an orchestrator tell a stack-wide outage (a check the diff cannot have
+#            touched -> fix or re-run it, then re-`add`) from a real failure. The local gate is not re-run: it was already green on this exact head.
+#   exit 19  MERGE REFUSED -- the same legs guard-risk-tier.sh applies to a hand-run `gh pr merge` (review stamp, main-current, merge-gate stamp,
+#            head-pinned) were run against the tested head and one refused; the reason is in the message and the lane's progress. NOTHING merged; lane
+#            -> rework. The merge itself pins that head (`--match-head-commit`). Exception: a refusal whose reason is merge-behind-main,
+#            merge-fetch-failed or ci-pending is transient (main moved / network): lane -> queued, exit 14 like the push-failure path -- re-`add`
+#            after the fix.
+#   exit 129 KILLED by HUP (process-one): the integration worktree and the lock are removed on the way out; the popped entry is consumed,
+#            so the orchestrator re-`add`s the card.
+#   exit 130 KILLED by INT, the same as 129.
+#   exit 143 KILLED by TERM, the same as 129.
+# The gate (gate.merge, else gate.test) runs only through merge-gate.sh, from the default branch's committed config (fail-closed when unset: exit 14);
+# this script evals no config string itself. PR-less consumers: see swarm-pull.md's fallback (push + move review); this script is the PR-full path.
+# bash-3.2-safe.
+set -u
+
+_mq_dir=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$_mq_dir/kanban-lib.sh"
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/branch-slug.sh"
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/origin-slug.sh"
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/doc-only.sh"          # devloop_default_base (committed-config's branch)
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/committed-config.sh"  # devloop_committed_config
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/access.sh"            # devloop_access_lock
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/merge-queue-ci.sh" || { echo "merge-queue: cannot load lib/merge-queue-ci.sh" >&2; exit 2; }     # devloop_mq_ci_* (the CI verdict as pure functions)
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/gh-pr-rest.sh"        # devloop_pr_rest_branch (the lane's PR number over REST)
+# shellcheck source=/dev/null
+. "$_mq_dir/../lib/worktree-sweep.sh"    # wts_mark
+
+die() { echo "merge-queue: $*" >&2; exit 2; }
+
+# _mq_pr_number <worktree> <branch> -- the number of the lane's PR (the newest open one for the branch, else
+# the newest of any state, as `gh pr view <branch>` picked) over REST (`gh pr view --json` is
+# GraphQL, refused in cloud sessions). Empty and non-zero when there is none or it cannot be read. With no
+# origin slug, gh's own {owner}/{repo} resolution in the worktree names the repository.
+_mq_pr_number() {
+    local slug="$mq_slug"
+    [ -n "$slug" ] || slug=$(cd "$1" 2>/dev/null && DEVLOOP_PR_TIMEOUT=30 devloop_pr_rest_slug .) || return 1
+    DEVLOOP_PR_TIMEOUT=30 devloop_pr_rest_branch "$slug" "$2" .number 2>/dev/null </dev/null
+}
+
+root=$(_kanban_repo_root) || die "not in a git repo"
+# every PR call below acts on the CODE repo (origin), which on a fork is
+# NOT what gh resolves on its own (the parent). Empty -> no -R, gh's default.
+mq_slug=$(devloop_origin_slug "$root" 2>/dev/null || true)
+gc=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+[ -n "$gc" ] || die "cannot resolve the git dir"
+qdir="$gc/devloop/swarm"
+qfile="$qdir/merge-queue.txt"
+lock="$qdir/merge.lock"
+
+_mq_vsm() { # _mq_vsm <phase|mark> <card> <phase> [k=v...]
+    [ -f "$_mq_dir/vsm.sh" ] || return 0
+    # shellcheck source=/dev/null
+    . "$_mq_dir/vsm.sh" 2>/dev/null || return 0
+    local kind="$1"; shift
+    if [ "$kind" = "phase" ]; then vsm_phase "$@" 2>/dev/null || true
+    else vsm_mark "$@" 2>/dev/null || true; fi
+    return 0
+}
+
+_mq_lane() { "$_mq_dir/swarm-lane.sh" "$@" >/dev/null 2>&1 || true; }
+
+# _mq_progress <card> <pr> -- bring the PR body's progress block up to date. No PR number, no sync: the lookup that
+# found none is not repeated here. Best-effort: output discarded, the caller's exit code unchanged.
+_mq_progress() {
+    [ -x "$_mq_dir/pr-progress.sh" ] || return 0
+    [ -n "${2:-}" ] && [ "$2" != "0" ] || return 0
+    DEVLOOP_PR_REPO="${mq_slug:-${DEVLOOP_PR_REPO:-}}" "$_mq_dir/pr-progress.sh" sync "$1" "$2" >/dev/null 2>&1 </dev/null || true
+    return 0
+}
+
+# _mq_open_pr_number -- the open PR of the lane branch; empty when there is none or it cannot be read. The slug lookup
+# and the list share one 10 s deadline, so a slow host costs one wait, not two.
+_mq_open_pr_number() {
+    local slug="$mq_slug" t0 left
+    t0=$(date +%s)
+    [ -n "$slug" ] || slug=$(DEVLOOP_PR_TIMEOUT=10 devloop_pr_rest_slug "$root" 2>/dev/null) || return 0
+    left=$(( 10 - ($(date +%s) - t0) ))
+    [ "$left" -ge 1 ] || return 0
+    DEVLOOP_PR_TIMEOUT="$left" devloop_pr_rest_list "$slug" open "$branch" "" 1 .number 2>/dev/null </dev/null || true
+}
+
+# _mq_probe_committed -- probe the committed config ONCE, in this (parent) shell and directory, before the
+# first merge-time knob read (risk.gate on the full path, merge.ciChecks on the ci-wait fast path). The memo is reset
+# first (nothing inherited from the environment is served as a hit), then turned on, so every later
+# devloop_committed_config read in this run is served by this one answer. A git that cannot answer for layer 2 or
+# layer 3 (the committed defaults.json, when the plugin root is the checkout) sets $_mq_cfg_err: the caller HOLDS the
+# PR (exit 16) rather than let a plain read fall back to the on-disk defaults.json -- the branch's own copy.
+# The memo is keyed by $PWD: every committed read must run in this directory, never after a `cd` in this (parent)
+# shell -- a `cd` belongs in a ( ) subshell, as every one below is.
+_mq_cfg_probed=0; _mq_cfg_err=""
+_mq_probe_committed() {
+    [ "$_mq_cfg_probed" -eq 0 ] || return 0
+    _mq_cfg_probed=1
+    ! command -v devloop_committed_memo_reset >/dev/null 2>&1 || devloop_committed_memo_reset
+    _DL_COMMITTED_MEMO=1
+    _devloop_committed_json
+    if [ $? -eq 2 ]; then
+        _mq_cfg_err="the committed config could not be read (${DL_COMMITTED_ERR:-git did not answer})"
+        return 0
+    fi
+    devloop_committed_defaults_check \
+        || _mq_cfg_err="the committed defaults.json could not be read (${DL_COMMITTED_ERR:-git did not answer})"
+    return 0
+}
+# Remove the integration worktree if this run made one ($wt is empty on the
+# ci-wait fast path, which never creates it). Always rc 0.
+_mq_rm_wt() { [ -n "${wt:-}" ] && git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1; return 0; }
+
+cmd="${1:-}"
+case "$cmd" in
+add)
+    card="${2:-}"; branch="${3:-}"
+    [ -n "$card" ] && [ -n "$branch" ] || die "add requires <card> <branch>"
+    # the card id names the queue's worktree path, so it is one plain path segment
+    case "$card" in (-*|*[!A-Za-z0-9_-]*) die "add: <card> must be letters, digits, - and _ only, not starting with -" ;; esac
+    mkdir -p "$qdir" 2>/dev/null || die "cannot create $qdir"
+    touch "$qfile"
+    if awk -F'\t' -v c="$card" '$1 == c { found = 1 } END { exit !found }' "$qfile" 2>/dev/null; then
+        echo "merge-queue: $card already queued"
+        exit 0
+    fi
+    printf '%s\t%s\n' "$card" "$branch" >> "$qfile"
+    _mq_lane set "$card" state=queued "branch=$branch"
+    _mq_vsm phase "$card" merge_queued "branch=$branch" "via=merge-queue"
+    echo "queued $card ($branch) -- position $(grep -c . "$qfile")"
+    ;;
+status)
+    if [ -s "$qfile" ]; then
+        echo "queue (head first):"
+        sed 's/^/  /' "$qfile"
+    else
+        echo "queue empty"
+    fi
+    if [ -d "$lock" ]; then
+        echo "lock: held (pid $(cat "$lock/pid" 2>/dev/null || echo '?') since $(cat "$lock/ts" 2>/dev/null || echo '?'))"
+    else
+        echo "lock: free"
+    fi
+    exit 0
+    ;;
+process-one)
+    [ -s "$qfile" ] || { echo "merge-queue: empty"; exit 12; }
+
+    # --- lock (mkdir mutex; steal only proven-stale) -----------------------
+    # `mkdir "$lock"` is the atomic
+    # mutex-acquire, but the pid/ts writes below it are two SEPARATE
+    # syscalls after that mkdir returns -- an init window. A naive reader
+    # that finds the lock dir already existing but its `ts` file not yet
+    # written would fall back to `holder_ts=0`, compute `age` as ~epoch
+    # (always > 1800), see no readable `pid` either (so `alive=0`), and
+    # conclude "stale" -- stealing a mutex a live, just-arrived holder has
+    # not finished initializing yet, letting two `process-one` runs proceed
+    # concurrently. Fix (smaller diff than staging pid/ts in a temp dir and
+    # `mv`-ing it into place, which needs care of its own: a plain `mv` onto
+    # an EXISTING directory nests inside it rather than failing, so making
+    # that route safe would cost more lines than it saves): treat a missing
+    # pid OR ts as proof of nothing -- NEVER stealable, full stop. A missing
+    # field means either "mkdir just won, the writes haven't landed" (the
+    # window this closes) or "the holder crashed between mkdir and its
+    # writes" (an accepted tradeoff: that lock no longer self-heals via the
+    # age check and needs a manual `rm -rf` of $lock -- deliberately safer
+    # than the alternative of occasionally stealing a live holder's mutex).
+    if ! mkdir "$lock" 2>/dev/null; then
+        holder_pid=$(cat "$lock/pid" 2>/dev/null || echo "")
+        holder_ts=$(cat "$lock/ts" 2>/dev/null || echo "")
+        # pid/ts are digit-checked BEFORE any arithmetic or kill. Bash evaluates array
+        # subscripts inside $(( )), so a ts of a[$(cmd)] would RUN cmd, and a leading zero (09) aborts
+        # as invalid octal; a pid that is not plain digits (abc, -1) must never reach kill -0. Anything
+        # that is not plain decimal reads as a lock still being set up: never stealable, exit 13.
+        case "$holder_pid" in ''|*[!0-9]*|0?*) holder_pid="" ;; esac
+        case "$holder_ts" in ''|*[!0-9]*|0?*) holder_ts="" ;; esac
+        if [ -z "$holder_pid" ] || [ -z "$holder_ts" ]; then
+            echo "merge-queue: locked (holder mid-init, pid/ts not yet written)"
+            exit 13
+        fi
+        now=$(date -u +%s)
+        age=$(( now - holder_ts ))
+        alive=1
+        kill -0 "$holder_pid" 2>/dev/null || alive=0
+        if [ "$age" -gt 1800 ] && [ "$alive" -eq 0 ]; then
+            echo "merge-queue: stealing a stale lock (holder pid ${holder_pid:-?} dead, ${age}s old)" >&2
+            rm -rf "$lock"
+            mkdir "$lock" 2>/dev/null || { echo "merge-queue: lock contention"; exit 13; }
+        else
+            echo "merge-queue: locked (live holder pid ${holder_pid:-?})"
+            exit 13
+        fi
+    fi
+    printf '%s\n' "$$" > "$lock/pid"
+    date -u +%s > "$lock/ts"
+    # every way out, a signal included, removes this run's integration worktree and the lock; $wt starts empty
+    # so an inherited value can never name the worktree to remove
+    wt=""
+    trap '_mq_rm_wt; rm -rf "$lock"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    head_line=$(head -1 "$qfile")
+    card=$(printf '%s' "$head_line" | cut -f1)
+    branch=$(printf '%s' "$head_line" | cut -f2)
+    sed 1d "$qfile" > "$qfile.new" && mv "$qfile.new" "$qfile"
+    [ -n "$card" ] && [ -n "$branch" ] || { echo "merge-queue: malformed head entry dropped"; exit 12; }
+
+    branch_sha=$(git -C "$root" rev-parse --verify -q "$branch" 2>/dev/null) \
+        || { echo "merge-queue: branch '$branch' does not resolve -- entry dropped"; _mq_lane set "$card" state=failed; exit 14; }
+
+    # the default branch the guard classifies against, as an exact full ref: origin/HEAD's
+    # target, else refs/remotes/origin/main, else (no remote at all) refs/heads/main -- never a local
+    # branch or tag that is only named "origin/main"
+    # rc 1 (positively none) keeps the "main" guess; rc 2 (git or the remote could not answer, or remotes exist
+    # but none is origin and none is chosen) holds the lane -- exit 14, lane queued, re-add once the default branch resolves -- never a guess
+    mq_def=""; mq_rc=0; mq_pwd=$PWD
+    cd "$root" || { _mq_lane set "$card" state=queued; exit 14; }
+    _devloop_default_base_resolve || mq_rc=$?
+    cd "$mq_pwd" || true
+    if [ "$mq_rc" -eq 2 ]; then
+        echo "merge-queue: cannot resolve the default branch (${DL_DEFAULT_BASE_ERR:-git did not answer}) -- lane held, re-add once it resolves" >&2
+        _mq_lane set "$card" state=queued; exit 14
+    fi
+    # the default branch's remote -- origin, or the one non-origin remote the lookup chose (git clone -o upstream)
+    mq_rmt="${DL_DEFAULT_REMOTE:-origin}"
+    mq_def="${DL_DEFAULT_BASE#"$mq_rmt"/}"; [ -n "$mq_def" ] || mq_def=main
+    git -C "$root" fetch -q -- "$mq_rmt" "+refs/heads/$mq_def:refs/remotes/$mq_rmt/$mq_def" 2>/dev/null || true
+    # the lane's push remote: with origin as the default remote, origin; otherwise (e.g. a
+    # git clone -o upstream) branch.<lane>.pushRemote, else remote.pushDefault, else the default branch's remote.
+    # A name that starts with "-" is never handed to git (it would read as an option)
+    mq_push="$mq_rmt"
+    if [ "$mq_rmt" != "origin" ]; then
+        mq_push=$(git -C "$root" config --get "branch.$branch.pushRemote" 2>/dev/null) || mq_push=""
+        [ -n "$mq_push" ] || mq_push=$(git -C "$root" config --get remote.pushDefault 2>/dev/null) || mq_push=""
+        [ -n "$mq_push" ] || mq_push="$mq_rmt"
+    fi
+    case "$mq_push" in
+        -*) echo "merge-queue: the lane's push remote starts with '-' -- lane held" >&2; _mq_lane set "$card" state=queued; exit 14 ;;
+    esac
+    base=$(cd "$root" && devloop_default_base_ref)
+    if [ -z "$base" ]; then
+        echo "merge-queue: no default-branch ref resolves (set one: git remote set-head $mq_rmt -a) -- entry dropped"
+        _mq_lane set "$card" state=failed; exit 14
+    fi
+    base_tip=$(git -C "$root" rev-parse "$base" 2>/dev/null || echo "")
+
+    # --- cheap re-entry for a ci-wait lane ----------------------------------
+    # exit 17 records the exact trio it proved: the local tip it took (src),
+    # the rebased head it pushed and opened the PR on (head), and the base
+    # it rebased onto (base). When all three are unchanged on re-add, the PR
+    # head IS the tree the gate proved green: rebase, gate, push, PR lookup
+    # and receipt would only repeat themselves (and re-post the receipt), so
+    # the run goes straight to the checks read. Anything moved -- a new
+    # commit on the lane, a new origin/main, a lost PR number -- takes the
+    # full path. This is what makes merge.ciTimeoutMinutes=0 (the default:
+    # look once, exit 17, come back next pass) cost nothing per pass.
+    # The signal is the trio itself, not the lane state: `add` already moved
+    # the lane to queued before this runs. Only exit 17 writes hex shas
+    # there; the full path overwrites them with "-" the moment it starts, so
+    # a stale trio from an earlier hold can never match a later run.
+    fast=0; fast_pr=""; fast_head=""; fast_tier=""
+    lane_json=$("$_mq_dir/swarm-lane.sh" get "$card" 2>/dev/null || echo "")
+    l_src=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"src":"\([0-9a-f]*\)".*/\1/p')
+    l_head=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"head":"\([0-9a-f]*\)".*/\1/p')
+    l_base=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"base":"\([0-9a-f]*\)".*/\1/p')
+    l_pr=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"pr":\([0-9]*\).*/\1/p')
+    l_tier=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"tier":"\([LMH]\)".*/\1/p')
+    if [ -n "$l_src" ] && [ -n "$l_head" ] && [ -n "$l_base" ] && [ -n "$l_pr" ] && [ "$l_pr" != "0" ]; then
+        git -C "$root" fetch -q -- "$mq_push" "$branch" 2>/dev/null || true
+        remote_tip=$(git -C "$root" rev-parse --verify -q "refs/remotes/$mq_push/$branch" 2>/dev/null || echo "")   # full ref
+        if [ "$l_src" = "$branch_sha" ] && [ "$l_head" = "$remote_tip" ] && [ "$l_base" = "$base_tip" ]; then
+            fast=1; fast_pr="$l_pr"; fast_head="$l_head"; fast_tier="$l_tier"
+        fi
+    fi
+
+    wt=""                       # empty on the fast path: nothing to remove
+    gh_cwd="$root"              # where gh runs; the integration worktree on the full path
+    mq_head="$fast_head"; risk_tier="$fast_tier"; risk_merge=auto; risk_reasons=""; risk_gate=""
+    if [ "$fast" -eq 1 ]; then
+        _mq_lane set "$card" state=merging
+    else
+        _mq_lane set "$card" state=merging src=- head=- base=-
+    fi
+    if [ "$fast" -eq 0 ]; then
+    wt_root=$(devloop_config worktree.root ".claude/worktrees")
+    wt="$root/$wt_root/mq-$card"
+    gh_cwd="$wt"
+
+    # --- create the integration worktree, DETACHED at the branch's tip ----
+    # never `git worktree add "$wt" "$branch"` -- that is a second
+    # checkout of the branch NAME and git refuses it outright whenever the
+    # branch is already checked out elsewhere (e.g. the FINISHED
+    # implementer's own, still-locked, lane worktree). `--detach` at the
+    # already-resolved tip sha sidesteps that entirely: it is not "checking
+    # out" the branch at all, so a lane's own worktree may keep the branch
+    # checked out untouched, and unrelated to it, throughout.
+    mb=$(git -C "$root" merge-base "$base" "$branch" 2>/dev/null || echo "")
+    base_tip=$(git -C "$root" rev-parse "$base" 2>/dev/null || echo "")
+    _mq_rm_wt
+    git -C "$root" worktree add --detach "$wt" "$branch_sha" >/dev/null 2>&1 \
+        || { echo "merge-queue: cannot create the integration worktree"; _mq_lane set "$card" state=queued; exit 14; }
+    wts_mark "$wt" || true      # the sweep reclaims a marked worktree a SIGKILL left behind
+
+    # --- rebase in that dedicated worktree, if behind -----------------------
+    if [ -n "$mb" ] && [ "$mb" != "$base_tip" ]; then
+        _mq_vsm mark "$card" rebase "via=merge-queue"
+        _mq_lane set "$card" "queued_tip=$branch_sha"
+        if ! git -C "$wt" rebase "$base" >/dev/null 2>&1; then
+            files=$(git -C "$wt" diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')
+            git -C "$wt" rebase --abort >/dev/null 2>&1 || true
+            _mq_rm_wt
+            _mq_vsm mark "$card" conflict "via=merge-queue"
+            _mq_lane set "$card" state=rework
+            echo "conflict $card $branch $files"
+            exit 10
+        fi
+    fi
+
+    # --- the gate on the (possibly rebased) head, FOREGROUND ----------------
+    # the merge-gate stamp for mq_head comes from scripts/merge-gate.sh
+    # (the only writer): it runs gate.merge, else gate.test, from the committed
+    # config in a fresh detached worktree at exactly mq_head. It is the
+    # ONE full gate per head -- the queue does not also run gate.test in $wt
+    # (the same suite twice on the same sha), and merge-gate.sh reuses a stamp for
+    # exactly this head and committed config instead of running again. Red ->
+    # rework, its output kept in a file the message names; unconfigured/usage -> queued.
+    mq_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null || echo "$branch_sha")
+    _mq_vsm mark "$card" gate_start "via=merge-queue"
+    mq_mg_out=$("$_mq_dir/merge-gate.sh" "$mq_head" 2>&1); mq_mg_rc=$?
+    if [ "$mq_mg_rc" -ne 0 ]; then
+        _mq_rm_wt
+        if [ "$mq_mg_rc" -eq 64 ]; then
+            _mq_lane set "$card" state=queued
+            echo "merge-queue: merge-gate.sh could not run: $(printf '%s' "$mq_mg_out" | tail -1)" >&2
+            exit 14
+        fi
+        _mq_vsm mark "$card" gate_fail "via=merge-queue"
+        _mq_progress "$card" "$(_mq_open_pr_number)"
+        _mq_lane set "$card" state=rework
+        mq_gate_log="$qdir/gate-$(printf '%s' "$card" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_').log"
+        # owner-only (a failing suite's output can carry the environment); the braces make 2>/dev/null cover a
+        # failing redirect too, so no shell error line leaks
+        if (umask 077; { printf '%s\n' "$mq_mg_out" > "$mq_gate_log"; } 2>/dev/null); then
+            echo "gate-failed $card $branch (merge-gate) -- output: $mq_gate_log"
+        else
+            echo "gate-failed $card $branch (merge-gate) -- output not saved; last line: $(printf '%s' "$mq_mg_out" | tail -1)"
+        fi
+        exit 11
+    fi
+    _mq_vsm mark "$card" ci_pass "via=merge-queue"
+
+    # --- risk tier: computed on the rebased head ---------------------------
+    # Classified here, once, so the verdict names the exact tree the gate
+    # just proved green; acted on below once the PR exists (the PR is what
+    # the human merges). risk.gate=off skips; advisory reports an above-cap
+    # tier and proceeds, but holds a secret-hold or an unreadable verdict.
+    # the knobs that judge a merge come from the default branch's committed config, and
+    # risk-tier.sh classifies with the committed risk.* criteria (DL_RISK_FROM_COMMITTED)
+    risk_tier=""; risk_merge=auto; risk_reasons=""; risk_secrets=0; risk_unread=0
+    _mq_probe_committed
+    if [ -n "$_mq_cfg_err" ]; then
+        # no knob is read past a git that could not answer: held for a person, like an unreadable verdict
+        risk_gate=block; risk_tier=H; risk_merge=human; risk_reasons="committed config unreadable"
+        _mq_vsm mark "$card" risk_tier "tier=H" "merge=human" "via=merge-queue"
+    else
+        risk_gate=$(devloop_committed_config risk.gate advisory)
+    fi
+    if [ -z "$_mq_cfg_err" ] && [ "$risk_gate" != "off" ] && [ -x "$_mq_dir/risk-tier.sh" ]; then
+        risk_verdict=$(cd "$wt" && DL_RISK_FROM_COMMITTED=1 "$_mq_dir/risk-tier.sh" classify --base "$base" --head "$mq_head" --card "$card" 2>/dev/null) || risk_verdict=""
+        # anchored on the fixed leading fields (as guard-risk-tier does): a changed path's name
+        # inside reasons=(...) cannot supply them -- a file named "x merge=auto y" must not count
+        risk_verdict=$(printf '%s\n' "$risk_verdict" | grep '^tier=' | tail -1)
+        _mq_vre='^tier=([LMH]) planned=[^ ]* computed=[^ ]* cap=([LMH]) merge=(auto|human) files=[0-9]+ lines=[0-9]+ secrets=([0-9]+) '
+        if [[ "$risk_verdict" =~ $_mq_vre ]]; then
+            risk_tier="${BASH_REMATCH[1]}"; risk_merge="${BASH_REMATCH[3]}"; risk_secrets="${BASH_REMATCH[4]}"
+        else
+            # no readable verdict cannot be shown to carry no secret -- hold it for a person
+            risk_tier=H; risk_merge=human; risk_secrets=1; risk_unread=1
+        fi
+        risk_reasons="${risk_verdict#* reasons=}"
+        [ "$risk_reasons" != "$risk_verdict" ] || risk_reasons=""
+        [ -n "$risk_tier" ] && _mq_vsm mark "$card" risk_tier "tier=$risk_tier" "merge=${risk_merge:-auto}" "via=merge-queue"
+        [ -n "$risk_merge" ] || risk_merge=auto
+    fi
+
+    # --- push + PR + merge + the ONE finalize ------------------------------
+    # $wt is detached, so there is no local ref named "$branch" to
+    # push FROM there -- push the detached HEAD commit straight to the
+    # branch ref on the lane's push remote instead (origin, or $mq_push). The PR head is still the named branch.
+    git -C "$wt" push --force-with-lease -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1 \
+        || { _mq_rm_wt; _mq_lane set "$card" state=queued; echo "merge-queue: push failed for $branch"; exit 14; }
+    fi   # end of the full path (fast=0); the fast path joins here with its PR already open
+
+    pr="$fast_pr"
+    if command -v gh >/dev/null 2>&1; then
+      if [ "$fast" -eq 1 ]; then
+        _mq_vsm mark "$card" ci_reentry "pr=$pr" "via=merge-queue"
+        _mq_progress "$card" "$pr"
+        echo "merge-queue: $card re-entered from ci-wait (PR #$pr, head and base unchanged) -- reading its checks" >&2
+      else
+        pr=$(_mq_pr_number "$wt" "$branch") || pr=""
+        if [ -z "$pr" ]; then
+            (cd "$wt" && gh pr create ${mq_slug:+-R "$mq_slug"} --title "$card: swarm lane" --body "Automated swarm integration for $card (branch $branch)." --head "$branch") >/dev/null 2>&1 || true
+            pr=$(_mq_pr_number "$wt" "$branch") || pr=""
+            # lock the PR the queue just opened (no-op unless access.lockConversations);
+            # with no origin slug, gh's {owner}/{repo} placeholder names the worktree's repo
+            if [ -n "$pr" ]; then
+                _mq_lrepo="$mq_slug"; [ -n "$_mq_lrepo" ] || _mq_lrepo='{owner}/{repo}'
+                (cd "$wt" && devloop_access_lock "$_mq_lrepo" "$pr")
+            fi
+        fi
+        _mq_vsm mark "$card" pr_open "pr=${pr:-0}" "via=merge-queue"
+        _mq_progress "$card" "$pr"
+        if [ -n "$risk_tier" ]; then
+            (cd "$wt" && gh pr edit "${pr:-$branch}" ${mq_slug:+-R "$mq_slug"} --add-label "risk:$risk_tier") >/dev/null 2>&1 || true
+        fi
+        # The evidence receipt: built on the exact head the
+        # gate proved green and posted to the PR BEFORE the merge decision,
+        # so a held PR carries it for the human and a merged one carries it
+        # as the audit record. Best-effort: never gates the merge.
+        if [ -x "$_mq_dir/receipt.sh" ]; then
+            (cd "$wt" && "$_mq_dir/receipt.sh" build "$card" --pr "${pr:-0}" --branch "$branch" --base "$base" --head "$mq_head" --check "gate=pass" --check "via=merge-queue") >/dev/null 2>&1 || true
+            (cd "$wt" && "$_mq_dir/receipt.sh" attach "$card" "${pr:-0}") >/dev/null 2>&1 || true
+        fi
+        if [ "$risk_merge" = "human" ]; then
+            # a secret-shaped added line is held in every risk.gate mode but off
+            if [ "$risk_gate" = "block" ] || [ "${risk_secrets:-0}" -gt 0 ]; then
+                _mq_rm_wt
+                _mq_lane set "$card" state=human-gate "pr=${pr:-0}" "tier=$risk_tier"
+                _mq_why="above cap"; [ "${risk_secrets:-0}" -gt 0 ] && _mq_why="secret-hold: $risk_secrets secret-shaped line(s)"
+                [ "${risk_unread:-0}" -eq 1 ] && _mq_why="no readable risk-tier verdict (cannot rule out a secret)"
+                [ -n "$_mq_cfg_err" ] && _mq_why="$_mq_cfg_err"
+                echo "held $card $branch tier=$risk_tier $_mq_why -- PR #${pr:-?} is open for a HUMAN to merge ($risk_reasons); run ship-finish.sh ${pr:-<n>} $card once verify-merged.sh sees MERGED"
+                exit 16
+            fi
+            echo "merge-queue: notice -- $card is tier $risk_tier, above the cap ($risk_reasons); merging anyway (risk.gate=advisory)" >&2
+        fi
+      fi   # fast=0: push, PR, label, receipt, human-gate
+        # --- CI checks on the PR head: client-side "required checks" ---------
+        # A branch ruleset would refuse the merge while a required check is
+        # red or pending; on plans without rulesets (a private repo on a
+        # personal Free plan) nothing does, so the queue reads the head's checks over REST
+        # itself before `gh pr merge`. Buckets: pass / skipping -> fine;
+        # fail / cancel -> exit 18; pending -> exit 17 at once under the
+        # default merge.ciTimeoutMinutes=0 (look once; the next pass
+        # re-enters cheaply, see above), or after polling every
+        # merge.ciPollSeconds for that many minutes when it is raised.
+        # Raising it is a foreground wait inside the caller's one tool call
+        # (which has its own timeout), so keep it under that. "no checks
+        # reported" is ambiguous right after a push (GitHub takes seconds to
+        # create the check runs), so it counts as pending for
+        # merge.ciGraceSeconds; after that, "wait" merges on the local gate
+        # alone (notice) and "require" exits 17.
+        # the ci-wait fast path reads no knob before this one, so it probes here (a no-op on the full path,
+        # which probed above and has already held on a failure)
+        _mq_probe_committed
+        if [ -n "$_mq_cfg_err" ]; then
+            # held exactly as the full path holds it: tier H, the risk:H label, the risk_tier mark
+            risk_tier=H
+            _mq_vsm mark "$card" risk_tier "tier=H" "merge=human" "via=merge-queue"
+            (cd "$gh_cwd" && gh pr edit "${pr:-$branch}" ${mq_slug:+-R "$mq_slug"} --add-label "risk:H") >/dev/null 2>&1 || true
+            _mq_rm_wt
+            _mq_lane set "$card" state=human-gate "pr=${pr:-0}" "tier=H"
+            echo "held $card $branch tier=H $_mq_cfg_err -- PR #${pr:-?} is open for a HUMAN to merge (committed config unreadable); run ship-finish.sh ${pr:-<n>} $card once verify-merged.sh sees MERGED"
+            exit 16
+        fi
+        ci_mode=$(devloop_committed_config merge.ciChecks wait)
+        if [ "$ci_mode" != "off" ] && [ -n "$pr" ]; then
+            ci_timeout_min=$(devloop_committed_config merge.ciTimeoutMinutes 0)
+            ci_poll=$(devloop_committed_config merge.ciPollSeconds 30)
+            ci_grace=$(devloop_committed_config merge.ciGraceSeconds 90)
+            # decimal, capped (24 h / 1 h / 1 h), poll floored at 1 -- devloop_mq_ci_knob
+            ci_timeout_min=$(devloop_mq_ci_knob "$ci_timeout_min" 0 1440 0); ci_poll=$(devloop_mq_ci_knob "$ci_poll" 30 3600 1); ci_grace=$(devloop_mq_ci_knob "$ci_grace" 90 3600 0)
+            ci_start=$(date -u +%s)
+            ci_deadline=$(( ci_start + ci_timeout_min * 60 ))
+            ci_state=""; ci_failed=""; ci_detail=""
+            ci_repo="$mq_slug"
+            [ -n "$ci_repo" ] || ci_repo=$(devloop_pr_rest_slug "$gh_cwd" 2>/dev/null) || ci_repo=""
+            while :; do
+                # the checks of the head being merged, over REST (the GraphQL pr-checks read is not used); a failed,
+                # truncated or capped read is "unavailable", never "none". Rows read before a cut still count.
+                ci_rc=0; ci_out=""
+                if [ -z "$ci_repo" ]; then
+                    ci_rc=1; ci_out="cannot resolve the repository to read checks from"
+                else
+                    ci_out=$(devloop_pr_rest_checks "$ci_repo" "$mq_head") || ci_rc=$?
+                fi
+                ci_now=$(date -u +%s)
+                devloop_mq_ci_verdict "$ci_rc" "$ci_out" "$ci_repo"
+                ci_sleep=$(devloop_mq_ci_sleep "$ci_state" "$ci_mode" "$ci_now" "$ci_start" "$ci_deadline" "$ci_grace" "$ci_poll") || break
+                sleep "$ci_sleep"
+            done
+            _mq_vsm mark "$card" ci_checks "state=$ci_state" "pr=$pr" "via=merge-queue"
+            case "$(devloop_mq_ci_action "$ci_state" "$ci_mode")" in
+                merge) ;;
+                fail)
+                    _mq_rm_wt
+                    _mq_lane set "$card" state=rework "pr=$pr"
+                    echo "ci-failed $card $branch -- PR #$pr checks red: $ci_failed"
+                    exit 18
+                    ;;
+                pending)
+                    _mq_rm_wt
+                    _mq_lane set "$card" state=ci-wait "pr=$pr" "src=$branch_sha" "head=$mq_head" "base=$base_tip" "tier=$risk_tier"
+                    waited=""; [ "$ci_timeout_min" -gt 0 ] && waited=" after ${ci_timeout_min}m"
+                    echo "ci-pending $card $branch -- PR #$pr checks still running$waited; re-add on a later pass (re-entry skips straight to the checks while nothing moves)"
+                    exit 17
+                    ;;
+                hold)
+                    _mq_rm_wt
+                    _mq_lane set "$card" state=ci-wait "pr=$pr" "src=$branch_sha" "head=$mq_head" "base=$base_tip" "tier=$risk_tier"
+                    echo "ci-pending $card $branch -- PR #$pr reports no checks ($ci_state${ci_detail:+: $ci_detail}) and merge.ciChecks=require; re-add once CI reports"
+                    exit 17
+                    ;;
+                notice)
+                    echo "merge-queue: notice -- PR #$pr reports no CI checks ($ci_state${ci_detail:+: $ci_detail}); merging on the local gate alone (merge.ciChecks=wait)" >&2
+                    ;;
+                (*)
+                    die "unknown ci action for PR #$pr ($ci_state/$ci_mode); refusing to merge"
+                    ;;
+            esac
+        fi
+        # NEVER --delete-branch here (doctrine) -- $wt is a
+        # LIVE git worktree checked out at this branch's tip; deleting the
+        # branch out from under it strands/fails the worktree. The remote
+        # head branch is deleted separately below, best-effort, only after
+        # a CONFIRMED merge. stdout+stderr are captured (not >/dev/null --
+        # a discarded failure reason leaves a recovery pass unable
+        # to tell a real failure from a confirmed-merged race, see the
+        # exit-14 header) so a failure message can show gh's own
+        # diagnostic instead of a bare "failed".
+        # the PreToolUse hook never sees this inner `gh pr merge`, so
+        # run the SAME legs (review stamp, main-current, merge stamp,
+        # head-pinned) by feeding guard-risk-tier.sh a synthetic payload that
+        # names mq_head itself (a sha resolves as the head). CI is this
+        # script's own step above, so the hook's CI leg is off. A refusal is a
+        # lane state with its reason (rework, exit 19), never a silent skip.
+        if [ "$mq_head" != "$branch_sha" ] && ! "$_mq_dir/review-stamp.sh" show --head "$mq_head" >/dev/null 2>&1 \
+            && "$_mq_dir/review-stamp.sh" show --head "$branch_sha" >/dev/null 2>&1; then
+            (cd "$gh_cwd" && "$_mq_dir/review-stamp.sh" amend --rebased --from "$branch_sha" --head "$mq_head" --base "$base") >/dev/null 2>&1 || true
+        fi
+        mq_cmd="gh pr merge $mq_head --squash --match-head-commit $mq_head"
+        legs_rc=0; legs_out=""
+        case "$gh_cwd" in
+            *'
+'*|*'"'*|*'\'*|*'	'*) legs_rc=99; legs_out="[guard-risk-tier] BLOCKED: cannot build the merge-check payload for the working directory (quote, backslash or control character in the path) [reason=payload-unbuildable]" ;;
+            *)
+                legs_out=$(printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$mq_cmd" "$gh_cwd" \
+                    | (cd "$gh_cwd" && DEVLOOP_MERGE_CICHECKS=off "$_mq_dir/../hooks/guard-risk-tier.sh") 2>&1) || legs_rc=$?
+                ;;
+        esac
+        if [ "$legs_rc" -ne 0 ]; then
+            legs_why=$(printf '%s\n' "$legs_out" | grep -m1 'BLOCKED' | sed 's/^\[guard-risk-tier\] BLOCKED: //')
+            legs_tok=$(printf '%s\n' "$legs_out" | sed -n 's/.*\[reason=\([a-z-]*\)\].*/\1/p' | head -1)
+            _mq_rm_wt
+            case "$legs_tok" in
+                merge-behind-main|merge-fetch-failed|merge-ci-pending)
+                    # transient / main moved: back to the queue, re-add after the fix
+                    _mq_lane set "$card" state=queued "pr=${pr:-0}" "progress=merge deferred: ${legs_why:-$legs_tok}"
+                    echo "merge-deferred $card $branch -- ${legs_why:-$legs_tok}"
+                    printf '%s\n' "$legs_out" >&2
+                    exit 14
+                    ;;
+            esac
+            _mq_lane set "$card" state=rework "pr=${pr:-0}" "progress=merge refused: ${legs_why:-guard-risk-tier rc=$legs_rc}"
+            echo "merge-refused $card $branch -- ${legs_why:-guard-risk-tier rc=$legs_rc}"
+            printf '%s\n' "$legs_out" >&2
+            exit 19
+        fi
+        merge_out=$( (cd "$gh_cwd" && gh pr merge "$branch" ${mq_slug:+-R "$mq_slug"} --squash --match-head-commit "$mq_head") 2>&1 )
+        merge_rc=$?
+        if [ "$merge_rc" -ne 0 ]; then
+            merge_tail=$(printf '%s\n' "$merge_out" | tail -5)
+            [ -n "$merge_tail" ] || merge_tail="(gh produced no output)"
+            # `gh pr merge` can exit non-zero AFTER the squash-merge has
+            # already landed on GitHub (a GraphQL secondary rate limit
+            # tripping right after the merge mutation). Exiting 14
+            # unconditionally would re-queue an ALREADY-MERGED PR, so
+            # confirm the true server-side state via REST -- a separate
+            # code path from the `pr merge` GraphQL call, so it survives
+            # the same rate limit -- before deciding. See the exit-14
+            # header for the full disposition table.
+            if [ -n "$pr" ]; then
+                merged=$( (cd "$gh_cwd" && GH_REPO="${mq_slug:-${GH_REPO:-}}" gh api "repos/{owner}/{repo}/pulls/$pr" --jq .merged) 2>/dev/null )
+                merged_rc=$?
+                if [ "$merged_rc" -eq 0 ] && [ "$merged" = "true" ]; then
+                    echo "merge-queue: gh pr merge reported failure for $branch but PR #$pr is confirmed merged on GitHub -- continuing (gh said: $merge_tail)" >&2
+                elif [ "$merged_rc" -eq 0 ] && [ "$merged" = "false" ]; then
+                    _mq_rm_wt
+                    _mq_lane set "$card" state=queued
+                    echo "merge-queue: gh pr merge failed for $branch -- $merge_tail"
+                    exit 14
+                else
+                    _mq_rm_wt
+                    _mq_lane set "$card" state=failed
+                    echo "merge-queue: merge state unverifiable for PR #$pr -- check GitHub before re-queueing -- $merge_tail"
+                    exit 14
+                fi
+            else
+                _mq_rm_wt
+                _mq_lane set "$card" state=queued
+                echo "merge-queue: gh pr merge failed for $branch -- $merge_tail"
+                exit 14
+            fi
+        fi
+        # Best-effort remote branch cleanup -- NEVER via --delete-branch in
+        # the worktree (see above); non-fatal, so a stale remote ref can
+        # never block ship-finish (the merge is the source of truth, not
+        # the branch's continued existence).
+        git -C "$root" push --delete -- "$mq_push" "$branch" >/dev/null 2>&1 \
+            || echo "merge-queue: warning -- could not delete remote branch $branch (non-fatal)" >&2
+    fi
+
+    _mq_rm_wt
+
+    if [ -n "$pr" ]; then
+        (cd "$root" && "$_mq_dir/ship-finish.sh" "$pr" "$card") \
+            || { _mq_lane set "$card" state=failed; echo "merge-queue: ship-finish failed for $card (PR #$pr) -- investigate before anything else merges"; exit 14; }
+    else
+        # No PR plane: the branch is pushed but NOTHING merged it, so this
+        # must not fall through to the state=merged/exit 0 below -- that
+        # would report merged work that only exists on a branch.
+        branch_slug=$(devloop_branch_slug "$branch")
+        rm -f "$root/.claude/.pr-checks/branch-${branch_slug}-tests-green.json" 2>/dev/null || true
+        _mq_lane set "$card" state=pushed
+        echo "merge-queue: no PR plane (gh absent) -- $card's branch $branch is PUSHED, not merged; move the card + release the claim per the repo's PR-less convention" >&2
+        exit 15
+    fi
+
+    # Branch marker cleanup (F4 plane) + local branch tidy.
+    branch_slug=$(devloop_branch_slug "$branch")
+    rm -f "$root/.claude/.pr-checks/branch-${branch_slug}-tests-green.json" 2>/dev/null || true
+    git -C "$root" branch -D "$branch" >/dev/null 2>&1 || true
+
+    _mq_lane set "$card" state=merged "pr=${pr:-0}"
+    # Human-on-the-loop sampling: a platform-selected,
+    # risk-weighted sample of automated merges gets an owner-gated
+    # SAMPLE-<card> review card. Deterministic, best-effort, never gates.
+    if [ -x "$_mq_dir/receipt.sh" ] && [ -n "$risk_tier" ]; then
+        if (cd "$root" && "$_mq_dir/receipt.sh" sample "$card" --head "$mq_head" --tier "$risk_tier") >/dev/null 2>&1; then
+            (cd "$root" && "$_mq_dir/receipt.sh" file-sample "$card" "${pr:-0}") >/dev/null 2>&1 || true
+            echo "merge-queue: $card sampled for human review (SAMPLE-$card filed, owner-gated)"
+        fi
+    fi
+    echo "merged $card (PR #${pr:-?}, branch $branch)"
+    exit 0
+    ;;
+*)
+    die "usage: merge-queue.sh {add <card> <branch>|status|process-one}"
+    ;;
+esac

@@ -1,0 +1,9 @@
+# plugins/dev-loop/required-keys.txt -- devloop_config keys this plugin's
+# scripts call literally that are intentionally repo-required (no sane
+# universal default), per docs/config-spec.md "Undocumented-default
+# exemptions". One key per line.
+kanban.repo
+gate.lint
+gate.test
+promotion.repo
+pullMode.owner

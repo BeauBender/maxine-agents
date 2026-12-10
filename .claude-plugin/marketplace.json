@@ -1,0 +1,25 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "description": "The maxine-agents plugin for Claude Code.",
+  "name": "maxine-agents",
+  "owner": {
+    "name": "BeauBender"
+  },
+  "plugins": [
+    {
+      "description": "An Issues-backed kanban with git-ref claims, an orchestrator that routes work by model tier, a three-pass review panel and a gated merge, plus the agentic-readiness, agentic-proficiency and progress skills. The PR flow needs GitHub and an authenticated gh.",
+      "keywords": [
+        "workflow",
+        "kanban",
+        "orchestration",
+        "code-review",
+        "git",
+        "github-issues",
+        "telemetry"
+      ],
+      "license": "MIT",
+      "name": "maxine-agents",
+      "source": "./plugins/dev-loop"
+    }
+  ]
+}

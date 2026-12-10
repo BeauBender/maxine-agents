@@ -1,0 +1,8 @@
+# hooks/*.sh files that are NOT registered in hooks/hooks.json on purpose, one
+# basename per line (comments and blank lines ignored). check-orphan-infra.sh
+# consults this before flagging an unregistered hook script as rot.
+# Entry forms: "<basename>" (registered elsewhere, permanent) or
+# "<basename> not-yet-enabled not-after: YYYY-MM-DD" (shipped, not wired yet):
+# the check FAILS once the date passes and FAILS an entry with no date, so an
+# inert hook must carry an expiry or become permanent. Tests pin "today" with
+# DEVLOOP_TODAY. There are no not-yet-enabled entries today.
