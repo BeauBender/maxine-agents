@@ -57,7 +57,7 @@ _rs_valid_pass() { case "$1" in correctness|security|spec) return 0 ;; *) return
 # An unresolvable base or an unclassifiable diff is tier H (fail closed).
 _rs_compute_tier() {
     local b="$1" h="$2" c="$3"
-    local -a targs
+    local -a targs=()
     RS_TIER_NOTE=""
     if [ -z "$b" ] || ! git rev-parse --verify -q "$b^{commit}" >/dev/null 2>&1; then
         # no resolvable base = no diff to classify (risk-tier.sh would say L)
@@ -415,6 +415,7 @@ _rs_dtips() {
 
 _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <amended_from> <diffstat>
     local out="$1" head="$2" base="$3" card="$4" pf="$5" af="$6" from="$7" ds="$8"
+    # shellcheck disable=SC2034 # declared local and unread; the declaration keeps a callee's io out of the global scope
     local ver bo=0 rec io n a first p b
     ver=$(_devloop_getpath "$(cat "$_rs_dir/../.claude-plugin/plugin.json" 2>/dev/null)" version)
     [ -n "$ver" ] || ver="unknown"

@@ -60,6 +60,32 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is not on PATH (needed for
 llvm_lines_percent() {
     grep -o '"lines":{[^}]*}' "$1" 2>/dev/null | tail -n 1 | sed -n 's/.*"percent":\([0-9][0-9]*\(\.[0-9]*\)*\).*/\1/p'
 }
+# spm_sources_percent <llvm-cov export JSON> <package dir> -- lines percent over the files whose path
+# relative to the package starts with Sources/. The export's totals also count the tests and the
+# runner SwiftPM generates under .build/, which no test can cover; a dependency checked out under
+# .build/checkouts is not the package's source either. Reads "filename"/"lines" tokens, so the
+# export may be one long line. Prints nothing when no file is under Sources/.
+spm_sources_percent() {
+    p1=$(cd "$2" && pwd -P 2>/dev/null); p2=$(cd "$2" && pwd 2>/dev/null)
+    grep -o '"filename":"[^"]*"\|"lines":{[^}]*}' "$1" 2>/dev/null | awk -v p1="$p1/" -v p2="$p2/" '
+        /^"filename"/ {
+            f = substr($0, 13, length($0) - 13); cur = 0
+            if (index(f, p1) == 1) f = substr(f, length(p1) + 1)
+            else if (index(f, p2) == 1) f = substr(f, length(p2) + 1)
+            else f = ""
+            if (index(f, "Sources/") == 1) cur = 1
+            next
+        }
+        /^"lines"/ {
+            if (cur) {
+                n = $0; sub(/.*"count":/, "", n); sub(/[^0-9].*/, "", n)
+                c = $0; sub(/.*"covered":/, "", c); sub(/[^0-9].*/, "", c)
+                cnt += n; cov += c; seen = 1
+            }
+            cur = 0
+        }
+        END { if (seen && cnt > 0) printf "%.1f\n", cov * 100 / cnt }'
+}
 # llvm_tool <name> -- xcrun -f on Darwin (the toolchain's own copy), else the PATH copy.
 llvm_tool() {
     if [ "$(uname -s 2>/dev/null)" = "Darwin" ] && command -v xcrun >/dev/null 2>&1; then
@@ -176,7 +202,9 @@ swift-spm)
     (cd "$pkg" && swift test --enable-code-coverage) 1>&2 || die "swift test failed under coverage"
     json=$(cd "$pkg" && swift test --show-codecov-path 2>/dev/null) || die "swift test --show-codecov-path failed"
     [ -f "$json" ] || die "no codecov JSON at $json"
-    print_total "$(llvm_lines_percent "$json")"
+    total=$(spm_sources_percent "$json" "$pkg")
+    [ -n "$total" ] || die "no covered lines under the package's Sources/ in $json"
+    print_total "$total"
     ;;
 go)
     need go

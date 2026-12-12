@@ -196,12 +196,12 @@ binmode(STDOUT, ":utf8"); print $o, ($bad ? "B" : "G");'
 #   `;` `&` `|` or newline run becomes a ";" separator word. An unterminated
 #   quote sets DL_TOK_UNTERMINATED=1 (callers treat the command as unparsed:
 #   fail closed). Not a full shell parser -- enough to tell a real flag from
-#   quoted text.
+#   quoted text. _DL_TOKRS[k]: where word k's raw text starts in _DL_TOKSRC, the text read.
 _dml_ascii() { local LC_ALL=C; case "$1" in *[!$'\t\n'\ -~]*) return 1 ;; esac; return 0; }   # printable ASCII only
 devloop_shell_tokens() {
     local ascii=0 run
-    local cmd="$1" i=0 n ch q="" cur="" have=0 live=0 nx ab="" dec rd=0 prd=0
-    _DL_TOK=(); _DL_TOKPIPE=(); _DL_TOKLIVE=(); DL_TOK_UNTERMINATED=0; DL_TOK_AMBIG=0
+    local cmd="$1" i=0 n ch q="" cur="" have=0 live=0 nx ab="" dec rd=0 prd=0 ts=0
+    _DL_TOK=(); _DL_TOKPIPE=(); _DL_TOKLIVE=(); _DL_TOKRS=(); DL_TOK_UNTERMINATED=0; DL_TOK_AMBIG=0
     if command -v strip_data_heredocs >/dev/null 2>&1; then cmd=$(strip_data_heredocs "$cmd"); fi
     n=${#cmd}
     _dml_ascii "$cmd" && ascii=1
@@ -260,10 +260,10 @@ devloop_shell_tokens() {
             '\')
                 nx="${cmd:$i:1}"
                 if [ "$nx" = "
-" ]; then i=$((i + 1))          # backslash-newline: line continuation, removed
+" ]; then i=$((i + 1)); [ "$have" -eq 1 ] || ts=$i   # backslash-newline: line continuation, removed
                 else cur="$cur$nx"; i=$((i + 1)); have=1; live=1; fi ;;
             ' '|'	')
-                if [ "$have" -eq 1 ]; then _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; cur=""; have=0; live=0; fi ;;
+                if [ "$have" -eq 1 ]; then _DL_TOKRS[${#_DL_TOK[@]}]=$ts; _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; cur=""; have=0; live=0; fi; ts=$i ;;
             ';'|'&'|'|'|'
 ')
                 # `2>&1`, `>&2`, `<&3` and `&>file` are redirections, not separators;
@@ -271,7 +271,8 @@ devloop_shell_tokens() {
                 if [ "$ch" = "&" ] && { [ "$prd" -eq 1 ] || [ "${cmd:$i:1}" = ">" ]; }; then
                     cur="$cur$ch"; have=1; live=1; continue
                 fi
-                if [ "$have" -eq 1 ]; then _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; cur=""; have=0; live=0; fi
+                if [ "$have" -eq 1 ]; then _DL_TOKRS[${#_DL_TOK[@]}]=$ts; _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; cur=""; have=0; live=0; fi
+                ts=$i
                 if [ "${#_DL_TOK[@]}" -gt 0 ] && [ "${_DL_TOK[${#_DL_TOK[@]}-1]}" != ";" ]; then _DL_TOK[${#_DL_TOK[@]}]=";"; fi
                 # a LONE | (not ||) makes the separator a pipe: _DL_TOKPIPE[idx]=1
                 if [ "$ch" = "|" ] && [ "${cmd:$i:1}" != "|" ] && [ "${cmd:$((i - 2)):1}" != "|" ] \
@@ -293,7 +294,8 @@ devloop_shell_tokens() {
         esac
     done
     [ -z "$q" ] || DL_TOK_UNTERMINATED=1
-    if [ "$have" -eq 1 ]; then _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; fi
+    if [ "$have" -eq 1 ]; then _DL_TOKRS[${#_DL_TOK[@]}]=$ts; _DL_TOKLIVE[${#_DL_TOK[@]}]=$live; _DL_TOK[${#_DL_TOK[@]}]="$cur"; fi
+    _DL_TOKSRC="$cmd"
     return 0
 }
 
@@ -317,8 +319,9 @@ devloop_shell_tokens() {
 #     substitution (-F query=@file, --input, -f query="$(cat q)", a backquote). A
 #     query naming none of them, and a PR or issue body, commit message or comment that
 #     mentions the mutation in prose, stay free.
+#   - a merge whose command word is one plain variable ($GH, "${GH}"): _dml_cw_step
 # Out of scope (documented): writing the text to a file and running the file,
-# variables spelling the words (a GraphQL query held in a plain $Q included),
+# variables spelling any other word (a GraphQL query held in a plain $Q included),
 # any obfuscation beyond the decode rule above, and the mergeBranch mutation and REST
 # POST .../merges (branch merges, not PR merges).
 
@@ -462,7 +465,8 @@ _dml_seg_interp() {
             esac
             case "$t" in
                 -*)
-                    case "$(_dml_wrapper_opt "$w" "$t")" in
+                    _dml_wrapper_opt "$w" "$t"
+                    case "$_DML_WO" in
                         next) k=$((k + 1)) ;;
                         skip) ;;
                         *) return 0 ;;
@@ -491,51 +495,51 @@ _dml_seg_interp() {
     return 1
 }
 
-# _dml_wrapper_opt <wrapper> <option> -- how a wrapper's option is read: `skip` (no value, or
+# _dml_wrapper_opt <wrapper> <option> -- sets _DML_WO to how a wrapper's option is read: `skip` (no value, or
 # its value attached), `next` (its value is the next word), or `bad` (it runs a shell or a
-# string, or the guard does not know it, so the next word may not be the command).
+# string, or the guard does not know it, so the next word may not be the command). No fork: a scan calls it per option.
 _dml_wrapper_opt() {
     local w="$1" o="$2" letters
     case "$w:$o" in
-        *:--) echo skip; return ;;
+        *:--) _DML_WO=skip; return ;;
     esac
     case "$w" in
         env)
             case "$o" in
-                -u|-C) echo next ;;
-                -u?*|-C?*|--unset=*|--chdir=*|--ignore-environment|--null|--debug) echo skip ;;
-                --*) echo bad ;;
+                -u|-C) _DML_WO=next ;;
+                -u?*|-C?*|--unset=*|--chdir=*|--ignore-environment|--null|--debug) _DML_WO=skip ;;
+                --*) _DML_WO=bad ;;
                 *) letters="${o#-}"
-                   case "$letters" in *[!i0v]*) echo bad ;; *) echo skip ;; esac ;;
+                   case "$letters" in *[!i0v]*) _DML_WO=bad ;; *) _DML_WO=skip ;; esac ;;
             esac ;;
         sudo)
             case "$o" in
-                -u|-g|-h|-p|-C|-D|-r|-t|-U) echo next ;;
-                --user=*|--group=*|--host=*|--prompt=*|--close-from=*|--chdir=*|--role=*|--type=*|--other-user=*|--preserve-env|--preserve-env=*|--non-interactive|--set-home|--preserve-groups|--stdin|--background) echo skip ;;
-                --*) echo bad ;;
-                -[ughpCDrtU]?*) echo skip ;;
+                -u|-g|-h|-p|-C|-D|-r|-t|-U) _DML_WO=next ;;
+                --user=*|--group=*|--host=*|--prompt=*|--close-from=*|--chdir=*|--role=*|--type=*|--other-user=*|--preserve-env|--preserve-env=*|--non-interactive|--set-home|--preserve-groups|--stdin|--background) _DML_WO=skip ;;
+                --*) _DML_WO=bad ;;
+                -[ughpCDrtU]?*) _DML_WO=skip ;;
                 *) letters="${o#-}"
-                   case "$letters" in *[!EHnPSkAB]*) echo bad ;; *) echo skip ;; esac ;;
+                   case "$letters" in *[!EHnPSkAB]*) _DML_WO=bad ;; *) _DML_WO=skip ;; esac ;;
             esac ;;
         exec)
-            case "$o" in -a) echo next ;; -c|-l|-cl|-lc) echo skip ;; *) echo bad ;; esac ;;
+            case "$o" in -a) _DML_WO=next ;; -c|-l|-cl|-lc) _DML_WO=skip ;; *) _DML_WO=bad ;; esac ;;
         command|time)
-            case "$o" in -p) echo skip ;; *) echo bad ;; esac ;;
+            case "$o" in -p) _DML_WO=skip ;; *) _DML_WO=bad ;; esac ;;
         nice)
-            case "$o" in -n) echo next ;; -n?*|--adjustment=*|-[0-9]*) echo skip ;; *) echo bad ;; esac ;;
+            case "$o" in -n) _DML_WO=next ;; -n?*|--adjustment=*|-[0-9]*) _DML_WO=skip ;; *) _DML_WO=bad ;; esac ;;
         timeout)
             case "$o" in
-                -s|-k) echo next ;;
-                -s?*|-k?*|--signal=*|--kill-after=*|--foreground|--preserve-status|-v|--verbose) echo skip ;;
-                *) echo bad ;;
+                -s|-k) _DML_WO=next ;;
+                -s?*|-k?*|--signal=*|--kill-after=*|--foreground|--preserve-status|-v|--verbose) _DML_WO=skip ;;
+                *) _DML_WO=bad ;;
             esac ;;
         stdbuf)
             case "$o" in
-                -i|-o|-e) echo next ;;
-                -i?*|-o?*|-e?*|--input=*|--output=*|--error=*) echo skip ;;
-                *) echo bad ;;
+                -i|-o|-e) _DML_WO=next ;;
+                -i?*|-o?*|-e?*|--input=*|--output=*|--error=*) _DML_WO=skip ;;
+                *) _DML_WO=bad ;;
             esac ;;
-        *) echo bad ;;
+        *) _DML_WO=bad ;;
     esac
 }
 
@@ -559,7 +563,7 @@ _dml_has_subst() {
     return 1
 }
 
-# _dml_gh_gap_to <idx> <verb>: rc 0 when the gh word at token idx is followed by `pr` and then <verb>
+# _dml_gh_gap_to <idx> <verb> [2]: rc 0 when the gh word (2: a variable) at token idx is followed by `pr` and then <verb>
 # with at least one flag-like word between gh and pr, or between pr and <verb> (gh takes
 # its own flags before pr, `gh -R o/r pr merge 6`, and the verb's between pr and the verb, `gh pr -R o/r
 # merge 6`). A flag-like word starts with - or holds a $ or backquote (it may expand to flags); a -flag
@@ -578,6 +582,7 @@ _dml_gh_gap_to() {
     local k=$(($1 + 1)) n=${#_DL_TOK[@]} t tb want=pr gap=0 val=0 alt=0 re
     while [ "$k" -lt "$n" ]; do
         if [ "$k" -gt "$(($1 + 32))" ]; then
+            [ "${3:-1}" = 2 ] && return 1   # after a variable (_dml_isgh 2) the words must be read: the guess is about gh
             # merge spelled with any joint the tokenizer closes (m'e'rge, me\rge, m"e"rge), any case
             re="$2"; [ "$2" = merge ] && re="$_DML_MERGE_SPELL_RE"
             [[ "${_DML_SCANTEXT:-$2}" =~ $re ]] && return 0
@@ -718,6 +723,51 @@ _dml_note_piped() {
     fi
 }
 
+# _dml_cw_step <idx>: carries devloop_merge_scan's command-position state (cp=1 while the segment's prefix may
+# go on) over token idx; the scan feeds it every token from a segment's start until the prefix ends, so the
+# command word is decided once per segment and the scan stays linear. The prefix holds ( { group punctuation,
+# the keywords command-shape.sh reads as a command position, VAR=val words, and the wrappers _dml_seg_interp
+# looks through with the options _dml_wrapper_opt reads (cpv: the next word is an option's value; cpd:
+# timeout's duration is due). The word that ends it is the command word: when that is one plain variable
+# reference ($name or ${name}, bare or double-quoted), _dml_isgh=2.
+_dml_cw_step() {
+    local t="${_DL_TOK[$1]}" lead n o l
+    if [ "$t" = ";" ]; then cp=1; cpw=""; cpv=0; cpd=0; cpk=1; return 0; fi
+    lead="${t%%$_DML_GOPEN}"; t="${t#"$lead"}"
+    [ -n "$t" ] || return 0
+    if [ "$cpv" = 1 ]; then cpv=0; return 0; fi
+    if [ -n "$cpw" ]; then
+        case "$t" in
+            -*) _dml_wrapper_opt "$cpw" "$t"
+                case "$_DML_WO" in next) cpv=1 ;; skip) ;; *) cp=0 ;; esac
+                return 0 ;;
+        esac
+        if [ "$cpd" = 1 ]; then cpd=0; return 0; fi
+        cpw=""
+    fi
+    # a keyword is one only before any wrapper or assignment (cpk); an assignment is name= or name+=
+    case "$t" in
+        if|then|elif|else|while|until|do|coproc|!) [ "$cpk" = 1 ] && return 0 ;;
+        *=*) n="${t%%=*}"; _dml_is_name "${n%+}" && { cpk=0; return 0; } ;;
+    esac
+    case "${t##*/}" in
+        env|command|exec|nohup|time|nice|stdbuf|timeout|sudo|builtin)
+            cpw="${t##*/}"; cpk=0; cpd=0; [ "$cpw" = timeout ] && cpd=1; return 0 ;;
+    esac
+    cp=0
+    case "$t" in '${'*'}') n="${t#??}"; n="${n%?}" ;; '$'*) n="${t#?}" ;; *) return 0 ;; esac
+    # read as written, so '$GH', \$GH, '$'GH, "$"GH and "$a"h (the same decoded word) are no variable
+    o="${_DL_TOKRS[$1]:-0}"; l=$((${#lead} + ${#t} + 2))
+    case "${_DL_TOKSRC:$o:$l}" in
+        "$lead$t"*|"$lead\"$t\""*) _dml_is_name "$n" && _dml_isgh=2 ;;
+    esac
+    return 0
+}
+# _dml_is_name <word>: rc 0 for a shell name, [A-Za-z_][A-Za-z0-9_]*, its letters spelled out so every
+# locale gives one answer (bash reads a bracket range in collation order, so é fell inside A-Z)
+_DML_NAMECH=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_
+_dml_is_name() { case "$1" in ''|[0123456789]*|*[!$_DML_NAMECH]*) return 1 ;; esac; }
+
 # devloop_merge_scan <command>: sets DL_MERGE_COUNT (merge invocations, quoted text and comments excluded),
 # DL_MERGE_PIN, DL_MERGE_UNPARSED (1 when the tokenizer could not parse: an unterminated quote, or a $'...'
 # that cannot be decoded safely (a NUL, a control byte other than TAB/NEWLINE, `\cX` or an unknown escape), which DL_MERGE_AMBIG marks;
@@ -725,27 +775,36 @@ _dml_note_piped() {
 # merge's bounds DL_MERGE_I, DL_MERGE_E and DL_MERGE_KIND (pr|api), and DL_MERGE_GRAPHQL=1 when a
 # `gh api graphql` call may merge (refused through DL_MERGE_OWN_BAD, never counted: its PR is a node id).
 # Decoded: $'...' bodies (\xHH, octal, \uHHHH, \n \t \\ \' \" \?); $"..." is a double-quoted string.
-# Out of scope: variable or command substitution, eval, a PATH=/LD_*=/BASH_ENV= prefix, a path-qualified
+# Out of scope: a variable (other than a whole command word, _dml_cw_step) or command substitution, eval,
+# a PATH=/LD_*=/BASH_ENV= prefix, a path-qualified
 # or shadowed filter name in a pipeline stage (the write-it-and-run-it class).
 devloop_merge_scan() {
-    local i=0 n j seg_end t pin kind put _dml_isgh
+    local i=0 n j seg_end t pin kind put _dml_isgh vw="" cp=1 cpw="" cpv=0 cpd=0 cpk=1
     _DML_SCANTEXT="$1"
     devloop_shell_tokens "$1"
-    DL_MERGE_COUNT=0; DL_MERGE_PIN=""; DL_MERGE_AMBIG="$DL_TOK_AMBIG"
-    DL_MERGE_UNPARSED=0; [ "$DL_TOK_UNTERMINATED" = "1" ] || [ "$DL_TOK_AMBIG" = "1" ] && DL_MERGE_UNPARSED=1
+    DL_MERGE_COUNT=0; DL_MERGE_PIN=""
+    # shellcheck disable=SC2034 # no caller reads DL_MERGE_AMBIG; it is folded into DL_MERGE_UNPARSED below
+    DL_MERGE_AMBIG="$DL_TOK_AMBIG"
+    DL_MERGE_UNPARSED=0
+    # shellcheck disable=SC2034 # the callers read DL_MERGE_UNPARSED
+    [ "$DL_TOK_UNTERMINATED" = "1" ] || [ "$DL_TOK_AMBIG" = "1" ] && DL_MERGE_UNPARSED=1
     DL_MERGE_I=-1; DL_MERGE_E=-1; DL_MERGE_KIND=""
     DL_MERGE_OWN_BAD=0; DL_MERGE_OWN_WHY=""; DL_MERGE_GRAPHQL=0
     n=${#_DL_TOK[@]}
     while [ "$i" -lt "$n" ]; do
         kind=""
+        # _dml_isgh 2: a variable command word, read as gh would be; a merge it makes is refused, never counted
         case "${_DL_TOK[$i]}" in gh|*/gh) _dml_isgh=1 ;; *) _dml_isgh=0 ;; esac
-        if [ "$_dml_isgh" -eq 1 ]; then
-            if [ "${_DL_TOK[$((i + 1))]:-}" = "pr" ] && [ "${_DL_TOK[$((i + 2))]:-}" = "merge" ]; then kind=pr; fi
+        if [ "$cp" = 1 ] || [ "${_DL_TOK[$i]}" = ";" ]; then _dml_cw_step "$i"; fi
+        if [ "$_dml_isgh" -ge 1 ]; then
+            if [ "${_DL_TOK[$((i + 1))]:-}" = "pr" ] && [ "${_DL_TOK[$((i + 2))]:-}" = "merge" ]; then kind="pr"; fi
             if [ "${_DL_TOK[$((i + 1))]:-}" = "api" ]; then kind=api; fi
             # flags between gh, pr and merge -- its PR and pin are read after `gh pr merge`, so
             # it is refused, never counted as a merge the guard checks
-            if [ -z "$kind" ] && _dml_gh_gap_to "$i" merge; then
-                _dml_note_own "gh pr merge is written with words between gh, pr and merge (gh -R o/r pr merge), so its PR and pin cannot be read; put gh's flags after merge"
+            if [ -z "$kind" ] && _dml_gh_gap_to "$i" merge "$_dml_isgh"; then
+                if [ "$_dml_isgh" -eq 2 ]; then vw="${vw:-${_DL_TOK[$i]}}"
+                else _dml_note_own "gh pr merge is written with words between gh, pr and merge (gh -R o/r pr merge), so its PR and pin cannot be read; put gh's flags after merge"
+                fi
             fi
         fi
         if [ -n "$kind" ]; then
@@ -762,12 +821,16 @@ devloop_merge_scan() {
                     esac
                 done
                 [ "$put" -eq 1 ] || kind=""
-                # a GraphQL merge mutation is refused, never counted as a merge the guard checks
-                if [ -z "$kind" ] && _dml_api_graphql_merge "$i" "$seg_end"; then
+                # a GraphQL merge mutation is refused, never counted as a merge the guard checks; after a
+                # variable only the REST PUT counts, since an unreadable query is a guess about gh
+                # shellcheck disable=SC2034 # guard-risk-tier.sh reads DL_MERGE_GRAPHQL
+                if [ -z "$kind" ] && [ "$_dml_isgh" -eq 1 ] && _dml_api_graphql_merge "$i" "$seg_end"; then
                     _dml_note_own "$_DML_GRAPHQL_WHY"; DL_MERGE_GRAPHQL=1
                 fi
             fi
-            if [ -n "$kind" ]; then
+            if [ -n "$kind" ] && [ "$_dml_isgh" -eq 2 ]; then
+                vw="${vw:-${_DL_TOK[$i]}}"
+            elif [ -n "$kind" ]; then
                 DL_MERGE_COUNT=$((DL_MERGE_COUNT + 1))
                 _dml_note_piped "$i"
                 if [ "$DL_MERGE_COUNT" -eq 1 ]; then
@@ -779,17 +842,24 @@ devloop_merge_scan() {
                             --match-head-commit) DL_MERGE_PIN="${_DL_TOK[$((j + 1))]:-}" ;;
                             -f|-F|--field|--raw-field)
                                 pin="${_DL_TOK[$((j + 1))]:-}"
+                                # shellcheck disable=SC2034 # the callers read DL_MERGE_PIN
                                 case "$pin" in sha=*) DL_MERGE_PIN="${pin#sha=}" ;; esac ;;
                         esac
                     done
                 fi
             fi
+            [ "$_dml_isgh" -eq 2 ] && seg_end=$((i + 1))   # the rest of the segment is read as on a plain word
             i=$seg_end
         else
             i=$((i + 1))
         fi
     done
     _dml_own_command_scan
+    # noted after the shape scan, so a command that scan refuses keeps its reason
+    if [ -n "$vw" ]; then
+        t="${vw%%$_DML_GOPEN}"
+        _dml_note_own "the command word ${vw#"$t"} is a variable, so the guard cannot tell which program merges; spell gh as a plain word"
+    fi
     return 0
 }
 

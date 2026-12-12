@@ -32,6 +32,11 @@
 # every check; any other value exits 2 before a check starts. The variable is removed from the environment
 # before checks start, so a check that runs this runner on its own fixture sees its whole list. A slice that
 # holds no check exits 1.
+# When the checks dir holds lib/check-seconds.txt (one "<check> <seconds>" line each; # lines and malformed
+# lines are skipped), a sliced run balances by seconds instead: the checks, heaviest first and then by name,
+# each go to the slice with the fewest seconds so far (ties to the lowest slice), and a slice starts its
+# heaviest check first. A check the file does not name weighs 10 seconds; a line naming no check is ignored.
+# The same list and file give the same slices on every host. An unsliced run never reads the file.
 #
 # The rules that decide the exit status:
 #   - Green only by count: exit 0 iff the checks with a recorded PASS equal the checks in this run's slice
@@ -111,7 +116,9 @@ decimal "$jobs" || usage "RUN_ALL_JOBS must be a whole number of jobs (got $jobs
 jobs=$num
 
 # RUN_ALL_SHARD=<i>/<n> (1 <= i <= n <= 64) keeps every n-th check of the sorted list, starting at the i-th, so
-# n runs with i = 1..n cover the suite once; unset or empty keeps them all; a slice that holds no check exits 1
+# n runs with i = 1..n cover the suite once; unset or empty keeps them all; a slice that holds no check exits 1.
+# With a weights file the slices are balanced by seconds instead; a check it does not name weighs default_seconds.
+default_seconds=10
 shard=${RUN_ALL_SHARD:-}
 shard_i=1
 shard_n=1
@@ -131,7 +138,25 @@ fi
 # the slice applies to this run's list; a check that runs this runner on its own fixture sees its whole list
 unset RUN_ALL_SHARD
 
-checks=$(find "${RUN_ALL_CHECKS_DIR:-$script_dir}" -maxdepth 1 -type f -name 'check-*.sh' 2>/dev/null | LC_ALL=C sort)
+checks_dir=${RUN_ALL_CHECKS_DIR:-$script_dir}
+checks=$(find "$checks_dir" -maxdepth 1 -type f -name 'check-*.sh' 2>/dev/null | LC_ALL=C sort)
+
+# A sliced run with a weights file balances its slices by seconds; every line becomes "<slice><tab><path>", heaviest first
+tab=$(printf '\t')
+weights="$checks_dir/lib/check-seconds.txt"
+weighted=""
+if [ -n "$shard" ] && [ -f "$weights" ]; then
+    weighted=1
+    checks=$(printf '%s\n' "$checks" | RUN_ALL_WEIGHTS="$weights" awk -v def="$default_seconds" '
+        BEGIN { wf = ENVIRON["RUN_ALL_WEIGHTS"]
+                while ((getline l < wf) > 0) { n = split(l, f, " "); if (n == 2 && f[1] !~ /^#/ && f[2] ~ /^[0-9]+$/) w[f[1]] = f[2] + 0 } }
+        $0 != "" { name = $0; sub(/.*\//, "", name); printf "%d\t%s\t%s\n", (name in w) ? w[name] : def, name, $0 }' \
+        | LC_ALL=C sort -t "$tab" -k1,1nr -k2,2 \
+        | awk -v n="$shard_n" '
+        { split($0, f, "\t"); p = substr($0, length(f[1]) + length(f[2]) + 3); s = 1
+          for (k = 2; k <= n; k++) if (load[k] + 0 < load[s] + 0) s = k
+          load[s] += f[1]; printf "%d\t%s\n", s, p }')
+fi
 
 # Per-slot state, in this shell only (R3): st[i] is run | pass | fail (to re-run) | red | waited, pid[i]
 # its subshell, t0[i] its start. count, passed and fail feed the R1 count at the end.
@@ -256,9 +281,18 @@ IFS='
 '
 for check in $checks; do
     IFS=$_saved_ifs
+    slot=""
+    if [ -n "$weighted" ]; then
+        slot=${check%%"$tab"*}
+        check=${check#*"$tab"}
+    fi
     [ -e "$check" ] || continue
     total=$((total + 1))
-    [ $(((total - 1) % shard_n)) -eq $((shard_i - 1)) ] || continue
+    if [ -n "$weighted" ]; then
+        [ "$slot" -eq "$shard_i" ] || continue
+    else
+        [ $(((total - 1) % shard_n)) -eq $((shard_i - 1)) ] || continue
+    fi
     paths[$count]=$check
     names[$count]=$(basename "$check")
     count=$((count + 1))

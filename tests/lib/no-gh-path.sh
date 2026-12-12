@@ -77,6 +77,7 @@ if [ -z "${DEVLOOP_PATH_SANS_GH:-}" ]; then
                     # tell a real parent from a symlinked one. The brace group
                     # keeps the shell's own error for an unwritable list off
                     # stderr (redirections apply left to right).
+                    # shellcheck disable=SC1007 # CDPATH= empties CDPATH for this cd alone
                     _ngp_rec=$(CDPATH= cd -P "$_ngp_shadow" 2>/dev/null && pwd -P) || _ngp_rec="$_ngp_shadow"
                     { printf '%s\n' "$_ngp_rec" >> "$DEVLOOP_SHADOW_LIST"; } 2>/dev/null || :
                     unset _ngp_rec

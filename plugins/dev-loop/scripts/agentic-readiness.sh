@@ -1227,6 +1227,7 @@ _ar_mod_probe() {
         mod_problem="$1: exactly one module path expected in modules, found $_mp_n"; return 2
     fi
     _mp_decl=$(printf '%s' "$_mp_arr" | sed 's/^[^[]*\[//' | grep -oE '"[^"]*"' | head -1 | sed 's/^"//; s/"$//')
+    # shellcheck disable=SC2034 # part of the probe's stated results; no caller reads it today
     mod_module="$_mp_decl"
     case "$_mp_decl" in
         ('') mod_problem="$1: empty module path in modules"; return 2 ;;

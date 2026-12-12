@@ -118,7 +118,7 @@ chmod +x "${tmp:?}/mkstub/mkdir"
 out=$(PATH="${tmp:?}/mkstub:$PATH" env -u HOME /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" 2>"${tmp:?}/unset.err"); rc=$?
 [ -z "$out" ] && [ "$rc" -ne 0 ] && grep -q 'machine token' "${tmp:?}/unset.err" && [ ! -e "${tmp:?}/mkdir.called" ]
 report "unset HOME: no token printed, rc non-zero, stderr says why, mkdir never called" "$?"
-out=$(PATH="${tmp:?}/mkstub:$PATH" HOME= /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" 2>/dev/null); rc=$?
+out=$(PATH="${tmp:?}/mkstub:$PATH" HOME='' /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" 2>/dev/null); rc=$?
 [ -z "$out" ] && [ "$rc" -ne 0 ] && [ ! -e "${tmp:?}/mkdir.called" ]
 report "empty HOME: no token printed, rc non-zero, mkdir never called" "$?"
 out=$(HOME="$rohome" /bin/bash -c '. "$1"; devloop_session_identity' _ "$sid_lib" 2>/dev/null); rc=$?

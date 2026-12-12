@@ -740,6 +740,7 @@ AWKEOF
 scan_root() {
     local r="$1" files
     # this file is excluded: its selftest fixtures spell the very defects it hunts
+    # shellcheck disable=SC2010 # a list of this repository's own check file names
     files=$(cd "$r" && ls tests/check-*.sh tests/lib/*.sh tests/run-all.sh tests/e2e-*.sh 2>/dev/null | grep -v '^tests/check-test-scratch-safety\.sh$')
     [ -n "$files" ] || { echo "no scripts found under $r/tests"; return 0; }
     # shellcheck disable=SC2086
@@ -845,7 +846,7 @@ s=$(mktemp "${TMPDIR:-/tmp}/y.XXXXXX") || exit 2
 w=$(mktemp -d -t check-x-XXXXXX) || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 trap '"'"'rm -rf "${tmp:?}/sub"; rm -rf "${tmp:?msg}"; devloop_remove_shadows "$s"; command -p rm -f "$s"'"'"' EXIT
 # trap '"'"'rm -rf "$tmp"'"'"' EXIT  (a comment)
-echo 'tmp=$(mktemp) is only prose here'
+echo '"'"'tmp=$(mktemp) is only prose here'"'"'
 for t in mkdir mktemp rm; do :; done'
 expect_accept 'canonical trap NAME EXIT with a guarded cleanup body (NAME() and function NAME)' "$P${NL}"'cleanup() {
     local p

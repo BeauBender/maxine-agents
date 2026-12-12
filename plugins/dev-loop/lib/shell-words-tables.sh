@@ -274,6 +274,7 @@ _sw_gh_fieldkind() {
 # sw_shell_run_form [--stdin] <command word> [argument...] -- prints one `<index><TAB><kind>` line (index: the 1-based argument that is itself a
 # command, or 0 for the command's own stdin) per shell-run form the command carries; rc 0 when it printed any. `--stdin`: the command's stdin is
 # fed, so a shell with no -c and no script file (or with -s) runs what it reads. Kinds: see sw_shell_run_kinds. Arguments of unknown value are not matched.
+# shellcheck disable=SC2034 # gql and ei are reset with the per-command state; nothing reads them
 sw_shell_run_form() {
     local stdin=0 cw b i a sub phase skip want out="" k endpoint="" ei=0 gql=0 prev=""
     if [ "${1:-}" = "--stdin" ]; then stdin=1; shift; fi
@@ -347,6 +348,7 @@ sw_shell_run_form() {
                     sub="$a"; phase=s; continue
                 fi
                 # after the subcommand
+                # shellcheck disable=SC2209 # exec is a word value here, not the command
                 case "$a" in
                     --upload-pack|--receive-pack) want=transport; continue ;;
                     --upload-pack=*|--receive-pack=*) out="$out$i	git-transport
@@ -359,6 +361,7 @@ sw_shell_run_form() {
                     --extcmd=*) out="$out$i	git-exec
 "; continue ;;
                 esac
+                # shellcheck disable=SC2209 # exec is a word value here, not the command
                 case "$sub" in
                     rebase)
                         case "$a" in

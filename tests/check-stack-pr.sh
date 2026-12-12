@@ -492,7 +492,8 @@ export DEVLOOP_GATE_MERGE="other-merge.sh"
 out=$(hook "gh pr create --title t --body b"); rc=$?
 case "$rc:$out" in "2:"*"no tests-green stamp"*) report "check-pre-pr LOOP324: a set gate.merge outranks gate.test" 0 ;; *) report "check-pre-pr LOOP324: gate.merge outranks gate.test (got $rc: $out)" 1 ;; esac
 # the writer strips control characters from the suite: a configured suite differing only by a trailing tab still matches
-export DEVLOOP_GATE_MERGE="$mgsuite$(printf '\t')" DEVLOOP_GATE_TEST=""
+DEVLOOP_GATE_MERGE="$mgsuite$(printf '\t')"
+export DEVLOOP_GATE_MERGE DEVLOOP_GATE_TEST=""
 out=$(hook "gh pr create --title t --body b"); rc=$?
 check_eq "check-pre-pr LOOP324: a configured suite differing only by a control character still matches the stamp" "0" "$rc"
 rm -f "$mgstamp"; unset DEVLOOP_GATE_TEST
@@ -1838,7 +1839,7 @@ for c in "g${bnl}h pr create --title t" "gh p${bnl}r create --title t" "bash -c 
     "bash -c 'g${bnl}h \"\$P\" create'" "flock /tmp/x -c 'g${bnl}h pr create --title t'"; do
     out=$(hookj "$c"); rc=$?
     # (the top-level forms are gated on the head: the unstamped head's "no tests-green stamp" is the block)
-    case "$rc:$out" in "2:"*"gh pr create"*|"2:"*"find the tree gh pr create"*|"2:"*"no tests-green stamp"*) report "check-pre-pr LOOP270: a backslash-newline inside gh or pr is joined and the create is read ($(printf '%s' "$c" | tr '\n' '~'))" 0 ;; *) report "check-pre-pr LOOP270: backslash-newline ($(printf '%s' "$c" | tr '\n' '~')) (got $rc: $out)" 1 ;; esac
+    case "$rc:$out" in "2:"*"gh pr create"*|"2:"*"no tests-green stamp"*) report "check-pre-pr LOOP270: a backslash-newline inside gh or pr is joined and the create is read ($(printf '%s' "$c" | tr '\n' '~'))" 0 ;; *) report "check-pre-pr LOOP270: backslash-newline ($(printf '%s' "$c" | tr '\n' '~')) (got $rc: $out)" 1 ;; esac
 done
 for c in "echo 'g${bnl}h pr create'" "git commit -m 'a${bnl}b'" "printf '%s${bnl}n' x" "ls ${bnl}-l" "gh pr view ${bnl}5" "bash -c 'gh pr view ${bnl}5'" "bash -c 'echo g${bnl}h pr create'" \
     "cat <<'EOF'${nl}g${bnl}h pr create${nl}EOF" "bash -c 'echo hi${bnl}; ls'"; do
@@ -1969,12 +1970,14 @@ done
 # the letters it holds. A path whose last component is gh is gh, and blocks only once pr and create (or an
 # undecodable subcommand) follow; any other such command, letters gh or not, is some other command and passes;
 # and -R's value `"$org/$proj"` is no pr. Round 3 blocked every one of the passing rows here.
+# shellcheck disable=SC2088 # the hook is fed a literal ~ in the command text
 for c in "~/bin/gh pr view 5" "\$HOME/bin/gh pr view 5" "\${HOME}/bin/gh pr list" "\$HOME/.ghcup/bin/ghc --print-libdir" "~/highlight.sh --print x" \
     "\$HOME/bin/highlight --pretty f.c" "gh -R \"\$org/\$proj\" pr view 5" "~/ghq/bin/hub pr create --title t"; do
     out=$(hookj "$c"); rc=$?
     check_eq "check-pre-pr tests-green alone: a command whose letters hold gh or pr but that runs no gh pr create passes ($c)" "0" "$rc"
     [ "$rc" -eq 0 ] || echo "  out: $out" >&2
 done
+# shellcheck disable=SC2088 # the hook is fed a literal ~ in the command text
 for c in "~/bin/gh pr create --head fix1-parent --title t" "\$HOME/bin/gh pr {create,} --head fix1-parent --title t" "~/bin/gh pr create --title t" \
     "\${HOME}/bin/gh pr new --head fix1-parent --title t"; do
     out=$(hookj "$c"); rc=$?

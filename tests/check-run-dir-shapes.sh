@@ -186,6 +186,7 @@ $c" ;;
         case "$MCT_VERDICT" in
             free) rc=0; out="" ;;
             merge)
+                # shellcheck disable=SC2163 # each argument is a NAME=value pair to export
                 ( export HOME="$tmp/home"; for _a in "$@"; do export "$_a"; done; mct_rundir "$c" "${pcwd:-$plain}"; exit "$rc" ); rc=$?
                 if [ "$rc" -eq 1 ]; then rc=0; out=""; else rc=2; out="[guard-risk-tier] BLOCKED: the on-switch judged an adopted tree, or could not tell (in-process table)"; fi ;;
             *) rc=2; out="[guard-risk-tier] BLOCKED: merge gate: $MCT_VERDICT (in-process table)" ;;

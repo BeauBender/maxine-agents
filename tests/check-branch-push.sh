@@ -162,6 +162,7 @@ wt() { # dir branch  (new worktree on a new branch with one commit)
 tip() { git -C "$1" rev-parse HEAD; }
 rsha() { git --git-dir="$REMOTE" rev-parse -q --verify "refs/heads/$1" 2>/dev/null; }
 bp() { ( cd "$REPO" && "${BP:-$BP_REAL}" "$@" ); }
+# shellcheck disable=SC2010 # the state directory holds only names this script writes
 statefile_count() { ls "$REPO/.git/dev-loop/branch-push/" 2>/dev/null | grep -c "^b\.$1\." ; }
 other_clone() { # name -> dir of a second clone of REMOTE
     git clone -q "$REMOTE" "$tmp/$1" 2>/dev/null
@@ -426,6 +427,7 @@ p2=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $p2"
 if [ "$p2" != "$deadpid" ] && [ -n "$p2" ] && alive "$p2" && is_loop_cmd "$p2"; then report "10 a record naming a dead pid is replaced by a real loop" 0; else report "10 a record naming a dead pid is replaced by a real loop (pid [$p2])" 1; fi
 stop_pid "$p2"
+# shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 300 </dev/null >/dev/null 2>&1 & notloop=$!
 PIDS_TO_END="$PIDS_TO_END $notloop"
 echo "$notloop" >"$REPO/.git/dev-loop/branch-push/loop.pid"
@@ -534,6 +536,7 @@ for tool in cat sed jq python python3 perl dirname grep awk tr head ps; do
     printf '#!/bin/bash\necho "%s" >>"%s"\nexec "%s" "$@"\n' "$tool" "$procs" "$real" >"$procshim/$tool"
     chmod +x "$procshim/$tool"
 done
+# shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 300 </dev/null >/dev/null 2>&1 & fastpid=$!
 PIDS_TO_END="$PIDS_TO_END $fastpid"
 mkdir -p "$REPO/.git/dev-loop/branch-push"
@@ -546,7 +549,7 @@ stop_pid "$fastpid"
 rm -f "$REPO/.git/dev-loop/branch-push/loop.pid"
 # script missing
 rm -f "$stub/scripts/branch-push.sh"
-out=$((cd "$REPO" && "$stub/hooks/ensure-branch-push.sh" full) 2>&1); rc=$?
+out=$( (cd "$REPO" && "$stub/hooks/ensure-branch-push.sh" full) 2>&1); rc=$?
 check "14 script missing: the hook exits 0" 0 "$rc"
 check_empty "14 and prints nothing" "$out"
 # a foreign repo (outside this repo's jurisdiction): nothing started
@@ -718,6 +721,7 @@ check_contains "S4 ... and --recurse-submodules=no" "--recurse-submodules=no" "$
 mkrepo s5
 wt "$tmp/s5/wt" feat-s5
 mkdir -p "$REPO/.git/dev-loop/branch-push/tick.lock"
+# shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 600 </dev/null >/dev/null 2>&1 & reused=$!
 PIDS_TO_END="$PIDS_TO_END $reused"
 echo "$reused" >"$REPO/.git/dev-loop/branch-push/tick.lock/pid"
@@ -728,13 +732,14 @@ bp tick
 check "S5 the same lock, untouched for longer than the bound, is taken over although its pid is alive" "$(tip "$tmp/s5/wt")" "$(rsha feat-s5)"
 stop_pid "$reused"
 [ -d "$REPO/.git/dev-loop/branch-push/tick.lock" ] && report "S5 the lock is released after the tick" 1 || report "S5 the lock is released after the tick" 0
+# shellcheck disable=SC2010 # the state directory holds only names this script writes
 ls "$REPO/.git/dev-loop/branch-push/" | grep -q 'tick.lock.stale' && report "S5 no stale-lock leftovers" 1 || report "S5 no stale-lock leftovers" 0
 
 # --- S6: the detached loop holds none of its starter's file descriptors ------------
 mkrepo s6
 mkfifo "$tmp/s6.fifo"
 rm -f "$tmp/s6.done"
-( cat "$tmp/s6.fifo" >/dev/null; echo done >"$tmp/s6.done" ) &
+( cat "$tmp/s6.fifo" >/dev/null; echo "done" >"$tmp/s6.done" ) &
 s6rd=$!
 PIDS_TO_END="$PIDS_TO_END $s6rd"
 export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=60
@@ -947,6 +952,7 @@ export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
 mkrepo lk
 wt "$tmp/lk/wt" feat-lk
 mkdir -p "$REPO/.git/dev-loop/branch-push/tick.lock"
+# shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 600 </dev/null >/dev/null 2>&1 & lkpid=$!
 PIDS_TO_END="$PIDS_TO_END $lkpid"
 echo "$lkpid" >"$REPO/.git/dev-loop/branch-push/tick.lock/pid"

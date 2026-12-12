@@ -344,7 +344,7 @@ assert_call 1 "1 native: even a translatable command is a plain exec" "$(J issue
 # (the safety net: a bin/ that reaches PATH some other way never takes over a gh that works)
 rm -f "$marker"
 rm -f "$repo/.claude/dev-loop.json"
-RUN_TRANSPORT=unset run issue close 12 -R o/r
+RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset, no marker, no config: the real gh, argv unchanged" "$(J issue close 12 -R o/r)"
 RUN_TRANSPORT=auto run issue close 12 -R o/r
 assert_call 1 "1b auto, no marker, no config: the real gh, argv unchanged" "$(J issue close 12 -R o/r)"
@@ -352,7 +352,7 @@ RUN_TRANSPORT=rest run issue close 12 -R o/r
 assert_call 1 "1b rest: translated whatever the marker says" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
 mkdir -p "$repo/.git/devloop"
 : > "$marker"
-RUN_TRANSPORT=unset run issue close 12 -R o/r
+RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset with the marker: translated" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
 RUN_TRANSPORT=auto run issue close 12 -R o/r
 assert_call 1 "1b auto with the marker: translated" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
@@ -361,7 +361,7 @@ assert_call 1 "1b native beats the marker" "$(J issue close 12 -R o/r)"
 rm -f "$marker"
 mkdir -p "$repo/.claude"
 printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/dev-loop.json"
-RUN_TRANSPORT=unset run issue close 12 -R o/r
+RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset with gh.transport=rest in the repo config: translated" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
 rm -f "$repo/.claude/dev-loop.json"
 
@@ -1075,6 +1075,7 @@ seam() {
         [ -n "$2" ] && export DEVLOOP_GH_TRANSPORT="$2"
         PATH="${SEAM_PATH:-$base_path}"
         n="${3:-1}"
+        # shellcheck source=../plugins/dev-loop/lib/config.sh # one of the three identical config.sh copies
         while [ "$n" -gt 0 ]; do . "$1"; n=$((n - 1)); done
         printf '%s' "$PATH"
     )
@@ -1090,6 +1091,7 @@ got=$(SEAM_PATH="$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" "")
 [ "$got" = "$DEVLOOP_PATH_SANS_GH" ]; report "17 marker present, no real gh on PATH: PATH unchanged (command -v gh keeps failing)" $?
 got=$(SEAM_PATH="$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" rest)
 [ "$got" = "$DEVLOOP_PATH_SANS_GH" ]; report "17 env rest, no real gh on PATH: PATH unchanged" $?
+# shellcheck source=../plugins/dev-loop/lib/config.sh
 if (cd "$repo" && PATH="$DEVLOOP_PATH_SANS_GH" && DEVLOOP_GH_TRANSPORT=rest && export DEVLOOP_GH_TRANSPORT && . "$cfg_dl" && ! command -v gh >/dev/null 2>&1); then r=0; else r=1; fi
 report "17 after sourcing config.sh on a gh-less PATH, 'command -v gh' still fails" $r
 # a PATH whose only gh is a translator is gh-less too
@@ -1145,9 +1147,11 @@ mkdir -p "$repo2/.git/devloop"; : > "$repo2/.git/devloop/gh-transport-rest"
 got=$(seam "$cfg_dl" "" 1 "$repo2")
 [ "$got" = "$base_path" ]; report "17 gh.transport=native in the repo config beats the marker" $?
 # sourcing must not pin the lazy caches (a script may source config.sh and cd afterwards)
+# shellcheck source=../plugins/dev-loop/lib/config.sh
 got=$(cd "$repo" && unset _DEVLOOP_ROOT_CACHE _DEVLOOP_CFG_LOADED; DEVLOOP_GH_TRANSPORT=rest; export DEVLOOP_GH_TRANSPORT; . "$cfg_dl"; printf '%s|%s' "${_DEVLOOP_ROOT_CACHE:-}" "${_DEVLOOP_CFG_LOADED:-}")
 [ "$got" = "|" ]; report "17 sourcing config.sh leaves the root/config caches unset (got: $got)" $?
 # the seam moved the real translator onto PATH: the whole chain, through a real command
+# shellcheck source=../plugins/dev-loop/lib/config.sh
 got=$(cd "$repo" && unset DEVLOOP_GH_TRANSPORT; DEVLOOP_GH_TRANSPORT=rest; export DEVLOOP_GH_TRANSPORT; PATH="$fake_bin:/usr/bin:/bin"; . "$cfg_dl"; : > "$fake_log"; FAKE_DIR="$tmp/none" gh issue close 12 -R o/r; echo "rc=$?")
 case "$got" in *rc=0) r=0 ;; *) r=1 ;; esac
 call=$(call_line 1)

@@ -78,6 +78,7 @@ elif [ "$do_fetch" -eq 1 ]; then
         while [ "$page" -le 30 ]; do
             left=$((t - ($(date +%s) - start)))
             [ "$left" -ge 1 ] || { ok=0; break; }
+            # shellcheck disable=SC2154 # set by kanban-issues-lib.sh
             out=$(_issues_gh_read_for "$left" "$t" api ${_issues_ir_host:+--hostname "$_issues_ir_host"} "repos/${_issues_ir_slug}/issues?state=all&per_page=100&page=${page}" --jq "$_PD_JQ" 2>/dev/null) || { ok=0; break; }
             raw="${out%%$'\n'*}"
             case "$raw" in ''|*[!0-9]*) ok=0; break ;; esac

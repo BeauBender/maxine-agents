@@ -82,6 +82,7 @@ cmd_probe() {
     # offline, timed out, no auth, no gh: the marker is not touched, and the answer is the
     # EFFECTIVE decision (env, then config, then the marker -- what `status` prints), not the
     # marker alone
+    # shellcheck disable=SC2046 # word splitting intended: _decide prints its answer as words
     set -- $(_decide)
     echo "$1"
     return 0

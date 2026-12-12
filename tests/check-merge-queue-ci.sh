@@ -9,7 +9,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
-# shellcheck source=/dev/null
+# shellcheck source=../plugins/dev-loop/lib/merge-queue-ci.sh
 . "$repo_root/plugins/dev-loop/lib/merge-queue-ci.sh"
 
 fail=0

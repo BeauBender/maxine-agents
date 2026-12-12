@@ -124,6 +124,7 @@ mkcard "$work" FIX18 "Absolute anchor" "$AC
 Plan anchor: /etc/passwd"
 mkcard "$work" FIX19 "Dotdot anchor" "$AC
 Plan anchor: ../../x.md"
+# shellcheck disable=SC1078 # the argument spans two lines and ends in $'...' pieces on purpose
 mkcard "$work" FIX20 "Control bytes" "$AC
 Plan anchor: docs/plans/ctl"$'\033'"x"$'\r'"y.md"
 mkcard "$work" FIX21 "Plain backticked live" "$AC

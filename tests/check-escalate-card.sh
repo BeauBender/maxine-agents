@@ -115,6 +115,7 @@ report "escalate with a symlink planted at the OLD <escid>-pickup.md: still stag
     "$([ "$rc" -eq 0 ] && [ -f "$created5" ] && echo 0 || echo 1)"
 [ "$(cat "$sentinel")" = "SENTINEL-UNCHANGED" ]
 report "escalate: the planted pickup symlink was NOT written through" "$?"
+# shellcheck disable=SC2010 # the pickup directory holds only names the script writes
 left=$(ls "$ptmp" | grep -vc '^ESCALATE-FIX999-pickup\.md$' || true)
 report "escalate: no scratch dir is left behind in TMPDIR" "$([ "$left" -eq 0 ] && echo 0 || echo 1)"
 (cd "$work" && TMPDIR="$ptmp" "$esc" '../x' br "bad id" >/dev/null 2>"$tmp/esc5b.err")

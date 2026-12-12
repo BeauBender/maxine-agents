@@ -781,7 +781,18 @@ if command -v jq >/dev/null 2>&1; then
     { mkpr 7 lane-x "$PGH"; mkpr 8 other-lane "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; mkpr 9 lane-y "$PGH2"; } | jq -s . > "$GH_STATE/pulls.json"
     mkreport "$R/pg1.md" correctness "$(printf '%s' "$PGH" | cut -c1-7)" CLEAN 0 I1
     mkreport "$R/pg3.md" correctness "$(printf '%s' "$PGH3" | cut -c1-7)" CLEAN
-    PG_VSM="$repo_root/tests/fixtures/progress/vsm.jsonl"; PG_SPEND="$repo_root/tests/fixtures/progress/spend-rounds.jsonl"
+    # card R1's spend rows (an implement, three review rounds, a rework, three more), written here: the public copy ships
+    # no tests/fixtures/, and the block's round count below proves the stamp read them
+    PG_VSM="$tmp/pg-vsm.jsonl"; PG_SPEND="$tmp/pg-spend.jsonl"
+    : > "$PG_VSM"; : > "$PG_SPEND"
+    for r in 10:00:00,100,3600000,implement 10:20:00,10,600000,review 10:21:00,10,660000,review 10:25:00,10,300000,review \
+        11:00:00,50,900000,rework 11:10:00,10,300000,review 11:12:00,10,420000,review 11:15:00,10,240000,review; do
+        IFS=, read -r r_ts r_tok r_ms r_out <<PGROW
+$r
+PGROW
+        printf '{"ts":"2026-03-02T%sZ","card":"R1","model":"sonnet","tokens":%s,"tool_uses":2,"duration_ms":%s,"outcome":"%s","retries":0}\n' \
+            "$r_ts" "$r_tok" "$r_ms" "$r_out" >> "$PG_SPEND"
+    done
     patched() { grep -c -- "-X PATCH repos/o/r/pulls/$1 " "$GH_LOG"; }
     pg_write() { # <head> <report>
         (cd "$pg" && VSM_LOG="$PG_VSM" MODEL_SPEND_LOG="$PG_SPEND" LOOP_TELEMETRY_LOG="$tmp/pg-telemetry.jsonl" "$rs" write --head "$1" --base "$PGB" --card R1 --pass correctness="$2" 2>&1)
@@ -792,6 +803,8 @@ if command -v jq >/dev/null 2>&1; then
     report "progress: a stamp written from another lane's branch exits 0 (rc $rc; ${out:0:80})" "$(t $rc 0)"
     report "progress: ...the stamped head's PR (7) is PATCHed once" "$(t "$(patched 7)" 1)"
     report "progress: ...and the checked-out branch's PR (8) is not" "$(t "$(patched 8)" 0)"
+    report "progress: ...with R1's block read from the spend rows (stages 1h40m, 2 review rounds)" \
+        "$(t "$(grep -c 'Progress: R1 .* stages 1h40m .* 2 review rounds' "$GH_STATE/body-7" 2>/dev/null)" 1)"
     git -C "$pg" checkout -q main
     : > "$GH_LOG"; rm -f "$GH_STATE"/body-*
     pg_write "$PGH" "$R/pg1.md" >/dev/null

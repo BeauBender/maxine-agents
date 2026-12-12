@@ -36,6 +36,7 @@ mct_init() {
     . "$r/lib/hook-eval.sh"
 }
 
+# shellcheck disable=SC2034 # DL_MERGE_GRAPHQL=0 is the guard's own reset; merge-cmd.sh's scan sets it
 mct_verdict() {
     local command="$1" raw_hit=0 raw_n bsnl j nb
     MCT_VERDICT=free
@@ -58,6 +59,7 @@ mct_verdict() {
     MCT_VERDICT=merge
 }
 
+# shellcheck disable=SC2034 # out and rc are the results, read by the sourcing check
 mct_emulate() {
     mct_verdict "$1"
     out=""
@@ -71,6 +73,7 @@ mct_emulate() {
     esac
 }
 
+# shellcheck disable=SC2034 # rc is the result, read by the sourcing check
 mct_rundir() {
     local cmd="$1" pcwd="$2"
     ( cd "$pcwd" 2>/dev/null || exit 9

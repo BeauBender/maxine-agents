@@ -61,6 +61,7 @@ valid_json() {
 }
 
 [ -f "$lib" ] || { report "lib/hook-advise.sh exists" 1; exit 1; }
+# shellcheck source=../plugins/dev-loop/lib/hook-advise.sh
 . "$lib"
 
 # --- 1. the helper ----------------------------------------------------------

@@ -77,6 +77,7 @@ devloop_path_sans_tool() {
                     # tell a real parent from a symlinked one. The brace group
                     # keeps the shell's own error for an unwritable list off
                     # stderr (redirections apply left to right).
+                    # shellcheck disable=SC1007 # CDPATH= empties CDPATH for this cd alone
                     _npt_rec=$(CDPATH= cd -P "$_npt_shadow" 2>/dev/null && pwd -P) || _npt_rec="$_npt_shadow"
                     { printf '%s\n' "$_npt_rec" >> "$DEVLOOP_SHADOW_LIST"; } 2>/dev/null || :
                     unset _npt_rec

@@ -106,6 +106,7 @@ _pp_body_file() {
     _ghpr_repo_parse "$repo" || return 1
     _pp_t || return 1
     t=$(_ghpr_timeout)
+    # shellcheck disable=SC2154 # set by lib/gh-pr-rest.sh
     _ghpr_gh_for "$t" "$t" api ${_ghpr_host:+--hostname "$_ghpr_host"} "repos/${_ghpr_slug}/pulls/${pr}" --jq '.body // ""' > "$out.raw" 2>/dev/null || return 1
     size=$(wc -c < "$out.raw" | tr -d ' ')
     # gh prints the string and one newline; that newline is not part of the body

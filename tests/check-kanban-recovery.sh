@@ -176,6 +176,7 @@ report "files handoff with a symlink planted at the OLD HANDOFF-<id>.md: still s
     "$([ $? -eq 0 ] && [ -f "$work/kanban/backlog/HANDOFF-FIX902.md" ] && echo 0 || echo 1)"
 [ "$(cat "$sentinel")" = "SENTINEL-UNCHANGED" ]
 report "files handoff: the planted HANDOFF symlink was NOT written through" "$?"
+# shellcheck disable=SC2010 # the pickup directory holds only names the script writes
 left=$(ls "$ptmp" | grep -vc '^\(VERIFY\|HANDOFF\)-FIX902\.md$' || true)
 report "files verify-card/handoff: no scratch dir is left behind in TMPDIR" "$([ "$left" -eq 0 ] && echo 0 || echo 1)"
 for badid in '../x' 'a/b' '..'; do

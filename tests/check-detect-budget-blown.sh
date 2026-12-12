@@ -214,7 +214,7 @@ if [ "$have_jq" -eq 1 ]; then
     spend_saved_cache_set=0; spend_saved_cache=""
     if [ "${_DEVLOOP_ROOT_CACHE+x}" = x ]; then spend_saved_cache_set=1; spend_saved_cache=$_DEVLOOP_ROOT_CACHE; fi
     unset MODEL_SPEND_LOG _DEVLOOP_ROOT_CACHE
-    cd "$spend_repo"
+    cd "$spend_repo" || exit 1
     # Control: with no override the script DOES write the fallback in that repo, so the sentinel below is
     # the path the script falls back to and "untouched" cannot be vacuously true.
     ( cd "$spend_repo" && unset MODEL_SPEND_LOG _DEVLOOP_ROOT_CACHE && "$telemetry" spend CTRL181 sonnet 1 1 1 "implement" )
@@ -246,7 +246,7 @@ if [ "$have_jq" -eq 1 ]; then
         && report "section 15 leaves <repo root>/.claude/.model-spend.jsonl byte-identical (cksum '$spend_sum_before')" 0 \
         || report "section 15 wrote to the repo-root spend log: cksum before '$spend_sum_before', after '$spend_sum_after'" 1
 
-    cd "$spend_saved_pwd"
+    cd "$spend_saved_pwd" || exit 1
     if [ "$spend_saved_sink_set" -eq 1 ]; then MODEL_SPEND_LOG=$spend_saved_sink; export MODEL_SPEND_LOG; fi
     if [ "$spend_saved_cache_set" -eq 1 ]; then _DEVLOOP_ROOT_CACHE=$spend_saved_cache; export _DEVLOOP_ROOT_CACHE; fi
 else

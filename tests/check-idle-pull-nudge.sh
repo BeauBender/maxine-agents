@@ -164,6 +164,7 @@ mvshim="$tmp/mvshim"; mkdir -p "$mvshim"; printf '#!/bin/bash\nexit 1\n' > "$mvs
 stretch 70
 out=$(printf '%s' "$(payload mvfail)" | (cd "$rm3" && PATH="$mvshim:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$hook") 2>&1); rc=$?
 quiet "mv fails after the temp file was made: no nudge, rc 0"
+# shellcheck disable=SC2010 # the directory holds only names this test and the nudge write
 [ -z "$(ls -A "$rm3/.claude" | grep 'idle-nudge' || true)" ] && report "failed mv leaves no temp file behind" 0 || report "failed mv left: $(ls -A "$rm3/.claude" | grep idle-nudge)" 1
 
 # 11. (security I1) a hostile ready id never reaches the model-visible line

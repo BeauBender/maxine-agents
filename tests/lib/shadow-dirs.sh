@@ -68,6 +68,7 @@ devloop_remove_shadows() {
         # symlink (macOS /var -> /private/var) still matches.
         _dsh_parent="${_dsh_dir%/*}"
         [ -n "$_dsh_parent" ] || continue
+        # shellcheck disable=SC1007 # CDPATH= empties CDPATH for this cd alone
         _dsh_real=$(CDPATH= cd -P "${_dsh_parent:?}" 2>/dev/null && pwd -P) || continue
         [ "$_dsh_real" = "$_dsh_parent" ] || continue
         if [ -d "$_dsh_dir" ] && [ ! -L "$_dsh_dir" ]; then

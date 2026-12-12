@@ -239,6 +239,7 @@ report "a check that traps INT sees the signal (rc $rc)" "$([ "$rc" -eq 0 ] && g
 # --- the scratch dir is removed on a normal exit and on a signal
 mkdir -p "$tmp/td-green" "$tmp/td-term"
 run_all "$fx5" RUN_ALL_JOBS=2 TMPDIR="$tmp/td-green"
+# shellcheck disable=SC2010 # the private TMPDIR holds only names the runner writes
 report "after a green run the runner's private TMPDIR holds no run-all.* dir (rc $rc)" "$([ "$rc" -eq 0 ] && [ "$(ls "$tmp/td-green" | grep -c '^run-all\.')" -eq 0 ] && echo 0 || echo 1)"
 fx10="$tmp/hang"
 mkdir -p "${fx10:?}"
@@ -260,6 +261,7 @@ while [ "$k" -lt 10 ]; do
     sleep 0.5; k=$((k + 1))
 done
 report "a runner sent TERM exits 143 (got $rc_term)" "$([ "$rc_term" -eq 143 ] && echo 0 || echo 1)"
+# shellcheck disable=SC2010 # the private TMPDIR holds only names the runner writes
 report "a runner sent TERM leaves no run-all.* dir" "$([ "$(ls "$tmp/td-term" | grep -c '^run-all\.')" -eq 0 ] && echo 0 || echo 1)"
 report "a runner sent TERM leaves no fixture process" "$n"
 
@@ -282,6 +284,7 @@ while [ "$k" -lt 10 ]; do
     pgrep -f "ral[j]$$x" >/dev/null 2>&1 || { n=0; break; }
     sleep 0.5; k=$((k + 1))
 done
+# shellcheck disable=SC2010 # the private TMPDIR holds only names the runner writes
 report "a runner sent QUIT exits 131, leaves no fixture process and no run-all.* dir (rc $rc_quit)" "$([ "$rc_quit" -eq 131 ] && [ "$n" -eq 0 ] && [ "$(ls "$tmp/td-quit" | grep -c '^run-all\.')" -eq 0 ] && echo 0 || echo 1)"
 
 # --- a check's name is printed when it starts, not only when it ends

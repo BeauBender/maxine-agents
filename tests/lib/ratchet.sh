@@ -158,7 +158,7 @@ ratchet_shellcheck_findings() {
         _rsf_list=$(cd "$_rsf_root" && find . -type f -name '*.sh' -not -path './.git/*' 2>/dev/null | LC_ALL=C sort)
     fi
     if [ -z "$_rsf_list" ]; then echo 0; return 0; fi
-    # shellcheck exits non-zero when it finds something: only its output matters.
+    # ShellCheck exits non-zero when it finds something: only its output matters.
     (cd "$_rsf_root" && printf '%s\n' "$_rsf_list" | tr '\n' '\0' | xargs -0 shellcheck -f gcc 2>/dev/null) \
         | grep -cE ': (error|warning|note): '
     return 0

@@ -211,6 +211,7 @@ wip_link=""
 if git -C "$root" rev-parse -q --verify "refs/heads/$branch^{commit}" >/dev/null 2>&1; then
     # shellcheck source=/dev/null
     . "$_ec_dir/../lib/final-push.sh"
+    # shellcheck disable=SC2034 # read by lib/final-push.sh
     DEVLOOP_FINAL_DIR="$root"
     final_rc=0
     devloop_final_push "$branch" || final_rc=$? # GUARD:escalatepush

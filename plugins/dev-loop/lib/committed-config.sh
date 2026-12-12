@@ -145,6 +145,7 @@ _devloop_committed_read() {
         _devloop_default_base_resolve; rc=$?
         if [ "$rc" -eq 2 ]; then
             DL_COMMITTED_ERR="${DL_DEFAULT_BASE_ERR:-git did not answer}"
+            # shellcheck disable=SC2034 # read by the sourcing script, with DL_COMMITTED_ERR
             DL_COMMITTED_STEP="resolve the default branch"
             return 2
         fi
@@ -461,7 +462,7 @@ _devloop_committed_config_core() {
 devloop_scrubbed_run() {
     local dir="$1" secs="$2" cmd="$3" v rc
     [ -n "${_DL_BOX_PERL:-}" ] || return 125   # no watcher program: never a silent rc 0
-    local -a unsets
+    local -a unsets=()
     unsets=()
     for v in $(env | sed -n 's/^\(_DEVLOOP_[A-Za-z0-9_]*\)=.*/\1/p'); do
         unsets[${#unsets[@]}]="-u"; unsets[${#unsets[@]}]="$v"

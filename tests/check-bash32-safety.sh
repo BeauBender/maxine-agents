@@ -87,6 +87,19 @@ hdoc_in_scope() {
 }
 hdoc_hits() { sed 's/^[[:space:]]*#.*$//' "$1" | grep -nE "$pattern_hdoc"; }
 
+# An array declared with no value (`local -a out`, or a bare name on a multi-name `-a` line): bash 3.2 makes it a set,
+# empty array, but bash 5 leaves it unset, so under `set -u` the first `${#out[@]}` or `out[${#out[@]}]=` is an
+# unbound-variable error that abandons the whole top-level command and lets the script carry on. In the pre-PR hook
+# that skipped the backslash-newline join and let a create through ungated on bash 5 alone. Every name on the line
+# needs its own `=()` (or another value). Scoped to the dev-loop plugin's shipped shell; the awk program is below.
+arrdecl_in_scope() {
+    case "$1" in
+        "$repo_root"/plugins/dev-loop/*.sh|"$repo_root"/plugins/dev-loop/lib/gh-shim/*) return 0 ;;
+    esac
+    return 1
+}
+arrdecl_hits() { sed 's/#.*$//' "$1" | awk -v kw="${word_local}|${word_declare}" "$awk_arrdecl"; }
+
 # report_hits <file> <description> <grep -n output, possibly multi-line>
 # Iterates hit lines via a heredoc (not a stdin-sharing pipe) — the house
 # convention already used by tests/check-defaults-complete.sh for exactly
@@ -147,6 +160,11 @@ check_file() {
     report_hits "$f" "IFS set to a \\001/\\177 control byte (bash 3.2 never splits on its internal quoting bytes; use \\037)" \
         "$(printf '%s\n' "$stripped" | grep -nE "$pattern_ifsctl")"
 
+    if arrdecl_in_scope "$f"; then
+        report_hits "$f" "an array declared with no value (bash 5 leaves it unset: a length read or an append under set -u aborts the command; give each name =())" \
+            "$(arrdecl_hits "$f")"
+    fi
+
     # Unbalanced case arms inside a multi-line $( ... ): bash 3.2 delimits a
     # command substitution by COUNTING PARENS (grammar-aware parse_comsub
     # arrived in 4.0), so an ordinary `pattern)` arm closes the substitution
@@ -178,6 +196,27 @@ awk_case_arms='
     { if (index(line,"$(")>0 || depth>0) { depth+=o-c; if (depth<0) depth=0; if (depth==0) incase=0 } }
 '
 
+# The no-value array scanner: after each declaration word with an option group holding "a", the words up to the
+# command's end are read with every =(...) value folded to one word; a bare name among them is a hit (one per line).
+awk_arrdecl='
+    {
+        line=$0; hit=0
+        while (!hit && match(line, "(^|[;&|({[:space:]])(" kw ")[[:space:]]+-")) {
+            rest=substr(line, RSTART+RLENGTH-1); line=substr(line, RSTART+RLENGTH)
+            if (match(rest, /[;&|]/)) rest=substr(rest, 1, RSTART-1)
+            gsub(/=\([^)]*\)/, "=V", rest)
+            n=split(rest, w, /[[:space:]]+/); arr=0
+            for (i=1; i<=n; i++) {
+                t=w[i]; if (t=="") continue
+                if (t ~ /^-/) { if (t ~ /^-[A-Za-z]*a/) arr=1; continue }
+                if (!arr) break
+                if (t ~ /^[A-Za-z_][A-Za-z0-9_]*$/) { hit=1; break }
+            }
+        }
+        if (hit) print NR": "$0
+    }
+'
+
 files=$(find "$repo_root/plugins" "$repo_root/tests" "$repo_root/scripts" "$repo_root/.githooks" -type f \( -name '*.sh' -o -path '*/plugins/*/lib/gh-shim/*' -o \( -path '*/.githooks/*' ! -name '*.md' \) \) 2>/dev/null | LC_ALL=C sort)
 # Counted up front, outside the loop: an abort ends the loop itself.
 expected=$(printf '%s\n' "$files" | grep -c .)
@@ -198,6 +237,20 @@ rm -rf "${hd_tmp:?}"
 if [ "$n_bad" -ne 2 ] || [ "$n_good" -ne 0 ]; then
     fail=1; fail_count=$((fail_count + 1))
     echo "check-bash32-safety: FAIL — the heredoc rule flagged $n_bad of 2 hazard lines and $n_good of 0 safe ones on its fixtures" >&2
+fi
+
+# The no-value array rule on its fixtures: a lone name and a bare name after a valued one are flagged; valued names
+# (one or several, empty or not, with other options or after a semicolon), a scalar, an -A line and a comment are not.
+ad_tmp=$(mktemp -d "${TMPDIR:-/tmp}/check-bash32-arrdecl.XXXXXX") || exit 1
+L="$word_local"; D="$word_declare"
+printf '%s\n' 'f() {' "    $L -a out" "    $L -a K=() A V=()" '}' > "${ad_tmp:?}/bad.sh"
+printf '%s\n' 'f() {' "    $L -a out=()" "    $L -a K=() A=() V=()" "    $L -a x=(one two) y=()" "    $D -ga g=()" \
+    "    n=0; $L -a z=(); $L s" "    $L n" "    $L -A m" "    # $L -a c" '}' > "${ad_tmp:?}/good.sh"
+n_bad=$(arrdecl_hits "$ad_tmp/bad.sh" | grep -c .); n_good=$(arrdecl_hits "$ad_tmp/good.sh" | grep -c .)
+rm -rf "${ad_tmp:?}"
+if [ "$n_bad" -ne 2 ] || [ "$n_good" -ne 0 ]; then
+    fail=1; fail_count=$((fail_count + 1))
+    echo "check-bash32-safety: FAIL — the no-value array rule flagged $n_bad of 2 hazard lines and $n_good of 0 safe ones on its fixtures" >&2
 fi
 
 # Coverage guard: a shell-level abort inside check_file (as above) ends the
