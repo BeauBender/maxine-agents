@@ -87,6 +87,7 @@ handoff)
     sha=$(git -C "$ROOT" rev-parse "refs/heads/$branch")
     # shellcheck source=/dev/null
     . "$_kr_dir/../lib/final-push.sh"
+    # shellcheck disable=SC2034 # read by lib/final-push.sh
     DEVLOOP_FINAL_DIR="$ROOT"
     final_rc=0
     devloop_final_push "$branch" || final_rc=$? # GUARD:handoffpush

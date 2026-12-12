@@ -25,6 +25,7 @@ devloop_final_push() {
         return 1
     fi
     DEVLOOP_FINAL_OUT=$(cd "${DEVLOOP_FINAL_DIR:-.}" 2>/dev/null && "$_dfp_script" final --worktrees "$@" 2>&1 </dev/null) || _dfp_rc=$?
+    # shellcheck disable=SC2034 # read by the sourcing script
     DEVLOOP_FINAL_LINKS=$(printf '%s\n' "$DEVLOOP_FINAL_OUT" | awk '
         $1 == "ok:" {
             u = ""; c = ""

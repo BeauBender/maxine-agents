@@ -436,6 +436,7 @@ git -C "$work" remote set-url origin "$origin"
 git -C "$work" push -q origin ":refs/heads/claim/FIXFORKOLD"
 git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXNOSLUGOLD"
 : > "$gh_state/calls.log"
+# shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out_nofork=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1)
 grep -q '^api repos/{owner}/{repo} ' "$gh_state/calls.log" 2>/dev/null \
     && grep -q '^api repos/gh-resolved-owner/gh-resolved-repo/pulls?state=open' "$gh_state/calls.log" 2>/dev/null \
@@ -1226,6 +1227,7 @@ tb_allow
 # --- reap keeps a fresh minted tombstone, reaps an old one --------------------
 tb_cc claim MNR1 >/dev/null 2>&1
 tb_cc release MNR1 --minted 8 >/dev/null 2>&1
+# shellcheck disable=SC2034 # the planted sha is not needed; captured to keep it off the log
 tb_old=$(tb_plant MNR2 "released MNR2 by h/u/s at 2020-01-01T00:00:00Z (minted 9)")
 tb_out=$(tb_cc reap --apply 2>&1)
 tb_present MNR1; check_rc "minted: reap --apply keeps a fresh minted tombstone" 0 $?

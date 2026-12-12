@@ -409,6 +409,7 @@ exit 0
 GHEOF
 chmod +x "$gh12/gh"
 gh12_log="$tmp/gh12.log"; : > "$gh12_log"
+# shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out12=$(PATH="$gh12:$PATH" FAKE_GH_LOG="$gh12_log" "$scan" --repo-root "$r12" --source files 2>&1)
 grep -q '^api repos/fork-owner/proj/issues?' "$gh12_log" \
     && ok "T12: kanban.repo unset -> the open-issues source asks origin's repo (fork-owner/proj)" \
@@ -416,6 +417,7 @@ grep -q '^api repos/fork-owner/proj/issues?' "$gh12_log" \
 grep -q 'upstream-owner' "$gh12_log" && bad "T12: the parent repo must not be consulted: $(cat "$gh12_log")" || ok "T12: the parent repo is never consulted"
 printf '{"kanban":{"source":"files","repo":"tracker-owner/tracker"},"cardPrefixes":["FIX"]}' > "$r12/.claude/dev-loop.json"
 : > "$gh12_log"
+# shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out12b=$(PATH="$gh12:$PATH" FAKE_GH_LOG="$gh12_log" "$scan" --repo-root "$r12" --source files 2>&1)
 grep -q '^api repos/tracker-owner/tracker/issues?' "$gh12_log" \
     && ok "T12: a configured kanban.repo still wins over origin" \
@@ -423,6 +425,7 @@ grep -q '^api repos/tracker-owner/tracker/issues?' "$gh12_log" \
 printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$r12/.claude/dev-loop.json"
 git -C "$r12" remote set-url origin "$tmp/no-slug-origin.git"
 : > "$gh12_log"
+# shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out12c=$(PATH="$gh12:$PATH" FAKE_GH_LOG="$gh12_log" "$scan" --repo-root "$r12" --source files 2>&1)
 grep -q '^api repos/upstream-owner/proj/issues?' "$gh12_log" \
     && ok "T12: an origin with no slug falls back to gh's own repo resolution over REST" \

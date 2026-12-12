@@ -43,6 +43,7 @@ candidates were found — the "two-certs gotcha"). The two coverage questions
 or not: `COVERAGE_TOOLS` lists only toolchains already installed on this
 machine (nothing is installed by init), and `none` is always an option.
 If it exits 2 with `unsupported repository layout`, relay that line and stop.
+If it prints a line on stderr saying git is missing, is Apple's placeholder, or fails (`git --version`), stop there and give the user that line; do not go on with the interview.
 
 If `EXISTING_CONFIG=true` and neither `--adopt` nor `--refresh` was passed,
 stop and tell the user: `.claude/dev-loop.json` already exists — re-run with

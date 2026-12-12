@@ -123,6 +123,7 @@ is_local_only() {
     [ -n "$1" ] || return 1
     while IFS= read -r pat; do
         [ -n "$pat" ] || continue
+        # shellcheck disable=SC2254 # the pattern is a branchPush.localOnly glob on purpose
         case "$1" in $pat) return 0 ;; esac # GUARD:localonly
     done <<EOF
 $(printf '%s' "$LOCALONLY" | tr -d '[]"' | tr ',' '\n' | tr -d ' \t\r' | grep -v '^$' || true)
@@ -222,6 +223,7 @@ list_eligible() {
     mode=z
     if ! g worktree list --porcelain -z >"$wtf" 2>/dev/null || [ ! -s "$wtf" ]; then
         # git older than 2.36 has no -z: newline format, every entry re-verified
+        # shellcheck disable=SC2209 # nl is a word value here, not the command
         mode=nl
         g worktree list --porcelain >"$wtf" 2>/dev/null || true
         [ -s "$wtf" ] || { rm -f "$wtf"; return 1; }
@@ -1231,6 +1233,7 @@ final_one() {
 # branch of another session's claimed card that could not be published; not a refusal).
 # rc 1 when anything was refused; 0 otherwise. Independent of branchPush.intervalSeconds.
 cmd_final() {
+    # shellcheck disable=SC2034 # declared local and unread; the declaration keeps a callee's a out of the global scope
     local sweep=0 named="" a b sha list why n i=0
     while [ $# -gt 0 ]; do
         case "$1" in

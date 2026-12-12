@@ -76,7 +76,7 @@ _grt_too_long=0   # set below once the command is read; the named-repo check rea
 # shellcheck source=/dev/null
 . "$_grt_dir/../lib/committed-config.sh"   # also devloop_bounded (lib/bounded.sh): gh ignores a plain alarm
 
-# shellcheck source=/dev/null
+# shellcheck source=../lib/hook-eval.sh
 . "$_grt_dir/../lib/hook-eval.sh"
 # shellcheck source=/dev/null
 . "$_grt_dir/../lib/plugin-version.sh"   # the minimum plugin version leg
@@ -491,6 +491,7 @@ fi
 # blocks, unless perl proves the command text cannot spell a merge. The check runs only on that failure
 # path, so an allowed command pays nothing; the check runs in a subshell so an error inside it reads as
 # "not proven" and blocks; without perl nothing is proven and the error blocks.
+# shellcheck disable=SC2154 # the trap body sets _grt_x first
 trap '_grt_x=$?; if [ "$_grt_x" -ne 0 ] && [ "$_grt_x" -ne 2 ]; then if ( devloop_merge_cannot_spell "$command" ); then exit 0; fi; echo "[guard-risk-tier] BLOCKED: merge gate could not evaluate (unexpected exit $_grt_x) [reason=merge-cannot-evaluate]" >&2; exit 2; fi' EXIT   # stderr-ok: exit-2 block path
 
 # _grt_git_env_init -- set _grt_git_env, the env every boxed git call to origin runs under. Such a

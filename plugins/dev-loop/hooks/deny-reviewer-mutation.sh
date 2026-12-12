@@ -291,6 +291,7 @@ while [[ "$rest" =~ $filere ]]; do
         if [ "$skipnext" -eq 1 ]; then skipnext=0; continue; fi
         case "$tok" in
             [0-9]\>*|\>*|\&\>*|[0-9]\<*|\<*)
+                # shellcheck disable=SC2221,SC2222 # each redirection operator is listed for the reader; every one takes the same arm
                 case "$tok" in *\>|*\>\>|*\>\||*\<|*\<\<|*\<\<\<) skipnext=1 ;; esac
                 continue ;;
             # a glued -t/DIR or --t*=DIR names the target of cp/mv/ln/install: judge the value

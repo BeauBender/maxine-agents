@@ -6,7 +6,8 @@
 #   and the one the loop config is read from; the last flag is a test-only override.
 # Exit contract: 0 with WARNINGs printed (an ADVISORY tool) in every case except one structural failure:
 # .claude/dev-loop.json exists but is malformed JSON, which exits 1. A repo with no config file is not a
-# failure (nothing to doctor yet).
+# failure (nothing to doctor yet). When git does not work it prints one line saying so, skips every later
+# check (readiness scoring included), and closes with "git unavailable" instead of "ok" (still exit 0).
 # bash-3.2-safe.
 # Selftest: tests/check-devloop-doctor.sh
 set -uo pipefail
@@ -103,6 +104,39 @@ cd "$repo_root" || { echo "devloop-doctor: cannot cd into $repo_root" >&2; exit 
 
 echo "== devloop-doctor: $repo_root =="
 
+
+# Everything after this point needs a working git; when git cannot answer, say so once and stop rather than
+# printing each raw git error as a warning or scoring readiness from an empty report. A malformed config
+# still exits 1 first. git's own output is never echoed. The advisory exit contract holds (exit 0).
+config_path="$repo_root/.claude/dev-loop.json"
+_dd_config_parse_or_exit() {
+    _awk_json="$_dd_lib_dir/devloop-json.awk"
+    # stderr capture only: mktemp; no private file => discard the detail, never a predictable name
+    _dd_parse_err=$(mktemp "${TMPDIR:-/tmp}/devloop-doctor-parse-err.XXXXXX" 2>/dev/null) || _dd_parse_err=/dev/null
+    awk -v key=enabled -v mode=getpath -f "$_awk_json" "$config_path" >/dev/null 2>"$_dd_parse_err"
+    parse_rc=$?
+    if [ "$parse_rc" -eq 2 ]; then
+        red "$config_path exists but is not valid JSON (or violates the declared subset): $(cat "$_dd_parse_err" 2>/dev/null)"
+        [ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
+        echo "== devloop-doctor: STRUCTURAL FAILURE -- fix $config_path and re-run =="
+        exit 1
+    fi
+    [ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
+}
+_dd_git_out=$(git --version 2>&1 </dev/null) || {
+    [ ! -f "$config_path" ] || _dd_config_parse_or_exit
+    case "$_dd_git_out" in
+        (*xcode-select*) warn "git on this Mac is the placeholder for Apple's command line tools: run \`xcode-select --install\`" ;;
+        (*) if (hash -r; command -v git >/dev/null 2>&1); then
+                warn "git is on PATH but \`git --version\` fails: run it to see why"
+            else
+                warn "git is not on PATH: install git (the README lists it as required)"
+            fi ;;
+    esac
+    echo ""
+    echo "== devloop-doctor: git unavailable, the remaining checks were skipped ($WARN warning(s)) =="
+    exit 0
+}
 
 # =============================================================================
 # AGENTIC READINESS (--readiness only) -- five independent probes,
@@ -312,18 +346,7 @@ fi
 # violation / syntax error) and is the zero-dependency floor tool anyway, so
 # it is invoked directly here regardless of whether jq is also present.
 # =============================================================================
-_awk_json="$_dd_lib_dir/devloop-json.awk"
-# stderr capture only: mktemp; no private file => discard the detail, never a predictable name
-_dd_parse_err=$(mktemp "${TMPDIR:-/tmp}/devloop-doctor-parse-err.XXXXXX" 2>/dev/null) || _dd_parse_err=/dev/null
-awk -v key=enabled -v mode=getpath -f "$_awk_json" "$config_path" >/dev/null 2>"$_dd_parse_err"
-parse_rc=$?
-if [ "$parse_rc" -eq 2 ]; then
-    red "$config_path exists but is not valid JSON (or violates the declared subset): $(cat "$_dd_parse_err" 2>/dev/null)"
-    [ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
-    echo "== devloop-doctor: STRUCTURAL FAILURE -- fix $config_path and re-run =="
-    exit 1
-fi
-[ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
+_dd_config_parse_or_exit
 ok "$config_path parses"
 
 # =============================================================================

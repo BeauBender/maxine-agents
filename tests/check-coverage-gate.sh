@@ -114,6 +114,7 @@ grep -q '"floor":70,' "$m3" 2>/dev/null; report "stamp: marker records the floor
 grep -q '"command":"scripts/coverage.sh"' "$m3" 2>/dev/null; report "stamp: marker records the command" "$?"
 report "stamp: sha-<sha>-coverage.json written too" "$([ -f "$w3/.claude/.pr-checks/sha-${sha3}-coverage.json" ] && echo 0 || echo 1)"
 branch3=$(git -C "$w3" rev-parse --abbrev-ref HEAD)
+# shellcheck disable=SC2010 # the marker directory holds only names the stamp writes
 case "$branch3" in main) report "stamp: no branch marker on the protected default branch" "$([ -z "$(ls "$w3/.claude/.pr-checks/" | grep '^branch-')" ] && echo 0 || echo 1)" ;; *) report "stamp: branch marker written for $branch3" "$([ -n "$(ls "$w3/.claude/.pr-checks/" | grep '^branch-.*-coverage.json')" ] && echo 0 || echo 1)" ;; esac
 check_contains "stamp: the success receipt is on stderr" "[stamp] coverage 73.4% (floor 70) for $sha3" "$(cat "$tmp/w3.err")"
 # 73.4 is more than ratchetStep (1) above the floor 70: the ratchet note names the new floor
@@ -463,6 +464,7 @@ done
 wq="$tmp/wq"; make_fixture_repo "$wq" "$cfg_on"; git -C "$wq" commit -q -m config
 wtq="$tmp/wtq"; make_fixture_worktree "$wq" "$wtq" 'lane/q"x'
 run_stamp "$wtq" "scripts/coverage.sh" 0 '73.4\n' >/dev/null 2>&1
+# shellcheck disable=SC2010 # the marker directory holds only names the stamp writes
 bmq=$(ls "$wq/.claude/.pr-checks/" 2>/dev/null | grep '^branch-lane__q_x-coverage.json$')
 grep -qF '"branch":"lane/q\"x"}' "$wq/.claude/.pr-checks/$bmq" 2>/dev/null; report "stamp: a double quote in the branch name is escaped in the coverage marker" "$?"
 
@@ -474,6 +476,28 @@ tlog9="$tmp/cli.jsonl"
 grep -q '"event":"coverage"' "$tlog9" 2>/dev/null && grep -q '"total":"66.5"' "$tlog9" && grep -q '"delta":"-3.5"' "$tlog9" && grep -q '"command":"make cov"' "$tlog9" \
     && report "telemetry CLI: coverage 66.5 70 -> total, a negative delta, the command" 0 \
     || report "telemetry CLI: expected a coverage event (got: $(cat "$tlog9" 2>/dev/null))" 1
+
+# ===========================================================================
+# 10. The rendered swift-spm coverage script totals only the package's Sources/.
+# ===========================================================================
+spm="$tmp/spm"; mkdir -p "$spm/scripts" "$spm/fakebin"
+sed -e 's/{{COVERAGE_KIND}}/swift-spm/g' -e "s/{{TEST_COMMAND}}/'true'/" -e "s/{{SPM_PACKAGE_DIR}}/''/" \
+    "$plugin_root/templates/coverage.sh.tmpl" > "$spm/scripts/coverage.sh"
+chmod +x "$spm/scripts/coverage.sh"
+printf '#!/bin/bash\n[ "$2" = "--show-codecov-path" ] && printf "%%s\\n" "$FAKE_CODECOV_JSON"\nexit 0\n' > "$spm/fakebin/swift"
+chmod +x "$spm/fakebin/swift"
+spm_pkg=$(cd "${spm:?}" && pwd -P) || exit 1
+for fx in sources-and-tests tests-only; do
+    sed "s|@PKG@|$spm_pkg|g" "$script_dir/fixtures/coverage-swift-spm/$fx.json" > "$spm/$fx.json"
+done
+for loc in C en_US.UTF-8; do
+    out=$(cd "$spm" && LC_ALL=$loc FAKE_CODECOV_JSON="$spm/sources-and-tests.json" PATH="$spm/fakebin:$PATH" ./scripts/coverage.sh 2>/dev/null); rc=$?
+    last=$(printf '%s\n' "$out" | tail -n 1)
+    case "$last" in (100|100.0) [ "$rc" -eq 0 ] && report "swift-spm ($loc): only files under Sources/ count -> 100" 0 || report "swift-spm ($loc): rc=$rc" 1 ;; (*) report "swift-spm ($loc): expected 100, got '$last'" 1 ;; esac
+done
+err=$(cd "$spm" && FAKE_CODECOV_JSON="$spm/tests-only.json" PATH="$spm/fakebin:$PATH" ./scripts/coverage.sh 2>&1 >/dev/null); rc=$?
+[ "$rc" -ne 0 ] && report "swift-spm: no file under Sources/ exits non-zero" 0 || report "swift-spm: no file under Sources/ exits non-zero" 1
+check_contains "swift-spm: the error names Sources/" "Sources/" "$err"
 
 # the stub gh was never reached by any hook above
 report "no hook under test reached gh" "$([ ! -s "$tmp/gh-called" ] && echo 0 || echo 1)"

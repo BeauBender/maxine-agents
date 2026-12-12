@@ -67,6 +67,7 @@ _sw_cmd_flush() {
     local i n k idx kind v flag="" base hd j rec
     # every heredoc of this command is queued, in order, for the h record that carries its body
     base=${#_swq[@]}
+    # shellcheck disable=SC2034 # the loop counts the queued heredocs; hd itself is unused
     for hd in $_swc_hd; do _swq[${#_swq[@]}]=-1; done
     # a group or compound that ends here is fed (a pipe into it, or a redirect of fd 0 on its closer): every shell
     # inside it that reads stdin may be reading that feed, and is marked unknown
@@ -180,6 +181,7 @@ _sw_cmd_word() {
         _swc_av[${#_swc_av[@]}]="$raw"; _swc_ak[${#_swc_ak[@]}]=u; return 0
     fi
     if [ "$_swc_mode" = pre ]; then
+        # shellcheck disable=SC1010 # the patterns name shell keywords as words
         case "$kw" in
             if|while|until|'{') _sw_gpush; return 0 ;;
             then|elif|else|do|'!'|coproc) return 0 ;;
@@ -230,6 +232,7 @@ _sw_cmd_word() {
 # argument, 0 for stdin; <kind> from sw_shell_run_form, incl. gh-graphql-opaque for a query read from a file or built by an expansion; `m` when the argument has no static value). Keyword-only and assignment-only commands print
 # nothing; a $( ) or subshell is not walked.
 sw_commands() {
+    # shellcheck disable=SC2034 # declared local and unread; the declaration keeps a callee's line out of the global scope
     local stream rc k t a b c line pend
     stream=$(shell_words "$1"); rc=$?
     if [ "$rc" -ne 0 ]; then printf '%s\n' "$stream"; return 1; fi
@@ -263,6 +266,7 @@ sw_commands() {
             r)
                 _swc_kwok=0
                 # a redirection of fd 0 feeds the command's stdin: t raw, a operator, b fd, c value (when static)
+                # shellcheck disable=SC2209 # file is a word value here, not the command
                 case "$a" in
                     "<<<") if [ "$b" = 0 ]; then _swc_sk=here; _swc_sv="$c"; _swc_sr="$t"; fi ;;
                     "<<"|"<<-")
@@ -416,6 +420,7 @@ _sw_cd_one() {
             *[\\\"\'\$\`\*\?\[\]\{\}\(\)\<\>\|\;\&]*|*"$_swd_nl"*|*"	"*)
                 SW_CD_WHY="$cw to '$t', a word with no static value"; return 1 ;;
         esac
+        # shellcheck disable=SC2088 # the patterns match a literal leading ~
         case "$t" in
             "~"|"~/"*)
                 if [ "${_swd_hm:-0}" -eq 1 ]; then SW_CD_WHY="$cw to '$t', and the command assigns \$HOME"; return 1; fi
@@ -468,6 +473,7 @@ _sw_cd_one() {
                 e1="${e1#O}"
                 case "$e1$e2" in *"$_swd_nl"*) SW_CD_WHY="$cw into a directory whose name holds a newline"; return 1 ;; esac
                 got=1
+                # shellcheck disable=SC2034 # read by the caller
                 if [ "${_swd_force:-}" = B ] && [ "$md" = P ]; then SW_CD_PDIR="$e1"
                 else SW_CD_DIR="$e1"; SW_CD_PHYS="$e2"; fi ;;
         esac
@@ -618,11 +624,13 @@ _sw_cd_walk() {
                     # never as a builtin or a function (`"$T/run.sh"`, `"${S:?}/x.sh"`): no mover (_sw_cd_pathword)
                     if [ "$cwu" -eq 1 ] && _sw_cd_pathword "$a"; then v="$a"; cwu=0; fi
                     if [ "$t" = L ] && [ -z "$wrap" ] && [ "${#pre[@]}" -eq 0 ]; then
+                        # shellcheck disable=SC1010 # the patterns name shell keywords as words
                         case "$v" in
                             if|then|elif|else|fi|while|until|do|done|for|case|select|esac|'!'|'{'|'}'|time|in) kw=1; continue ;;
                         esac
                     fi
                     if [ -n "$wrap" ] && [ "$cwu" -eq 0 ]; then
+                        # shellcheck disable=SC2209 # command is a word value here, not the command
                         case "$wrap:$v" in
                             *:--|command:-p) continue ;;
                             command:-v|command:-V) lookup=1; cw=command; mode=args; continue ;;   # a lookup runs nothing

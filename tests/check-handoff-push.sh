@@ -950,6 +950,7 @@ probe() { # <label> <function>  -- the case must go RED against the mutated plug
 probe_control() { # <label> <function> -- the same probe path against the UNMUTATED plugin: must stay green
     local keep="$PR" quiet
     PROBE_N=$((PROBE_N + 1)); C19_TAG="-mut-$PROBE_N"
+    # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the status
     quiet=$("$2" 2>&1)
     local r=$?
     PR="$keep"; C19_TAG=""

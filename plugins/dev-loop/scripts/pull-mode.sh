@@ -142,6 +142,7 @@ _pmw_final_sweep() {
     local rc=0
     # shellcheck source=/dev/null
     . "$_pmw_dir/../lib/final-push.sh" 2>/dev/null || return 0
+    # shellcheck disable=SC2034 # read by lib/final-push.sh
     DEVLOOP_FINAL_DIR="$1"
     devloop_final_push || rc=$?
     [ -n "$DEVLOOP_FINAL_OUT" ] && printf '%s\n' "$DEVLOOP_FINAL_OUT"

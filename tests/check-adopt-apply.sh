@@ -321,6 +321,12 @@ r8b=$(make_repo r8b)
 (cd "$r8b" && "$apply" --claude-md-only >/dev/null 2>&1)
 grep -qxF -- "$keep_going_rule" "$r8b/CLAUDE.md" 2>/dev/null && ok "T8b: --claude-md-only from inside the repo writes the rule" || bad "T8b: --claude-md-only did not write the rule"
 [ ! -f "$r8b/.claude/dev-loop.json" ] && ok "T8b: --claude-md-only writes no config" || bad "T8b: --claude-md-only wrote a config"
+grep -qF 'adopt.intensity' "$r8b/CLAUDE.md" && bad "T8b: a fresh init's CLAUDE.md names adopt.intensity, a key it never wrote" || ok "T8b: a fresh init's CLAUDE.md does not name adopt.intensity"
+grep -qF 'adopt.intensity' "$md8" && ok "T8b: an adopted repo's CLAUDE.md still names adopt.intensity" || bad "T8b: the adopted CLAUDE.md lost the adopt.intensity line"
+r8i=$(make_repo r8i)
+mkdir -p "$r8i/.claude"; printf '{"enabled":true,"adopt":{"intensity":"observe"}}\n' > "$r8i/.claude/dev-loop.json"
+(cd "$r8i" && "$apply" --claude-md-only >/dev/null 2>&1)
+grep -qF 'adopt.intensity' "$r8i/CLAUDE.md" && ok "T8b: --claude-md-only over a config holding adopt.intensity names it" || bad "T8b: config holds adopt.intensity but CLAUDE.md omits it"
 (cd "$r8b" && "$apply" --claude-md-only --dry-run >/dev/null 2>&1)
 git -C "$r8b" add -A >/dev/null 2>&1; git -C "$r8b" commit -q -m b >/dev/null 2>&1
 r8p=$(make_repo r8p)

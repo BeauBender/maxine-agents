@@ -145,6 +145,7 @@ _devloop_committed_read() {
         _devloop_default_base_resolve; rc=$?
         if [ "$rc" -eq 2 ]; then
             DL_COMMITTED_ERR="${DL_DEFAULT_BASE_ERR:-git did not answer}"
+            # shellcheck disable=SC2034 # read by the sourcing script, with DL_COMMITTED_ERR
             DL_COMMITTED_STEP="resolve the default branch"
             return 2
         fi

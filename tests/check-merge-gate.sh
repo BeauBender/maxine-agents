@@ -64,9 +64,7 @@ rc_is() {
 origin="$tmp/origin.git"; work="$tmp/work"; other="$tmp/other"
 git init -q --bare "$origin"
 git init -q "$work"
-for d in "$work"; do
-    git -C "$d" config user.email t@example.com; git -C "$d" config user.name T; git -C "$d" config commit.gpgsign false
-done
+git -C "$work" config user.email t@example.com; git -C "$work" config user.name T; git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/src" "$work/docs"
 printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"}}' > "$work/.claude/dev-loop.json"
@@ -766,7 +764,6 @@ rc_is "M3 a true clean rebase still carries the stamp" "$rc" 0
 # N. R2 items
 # N1: the stamp hook never writes a merge stamp, whatever the command shape
 git -C "$work" checkout -q main
-NM=$(git -C "$work" rev-parse HEAD)
 rm -f "$pc"/merge-*.json
 for shape in 'tests/run-all.sh; echo rc=$?' 'tests/run-all.sh && echo done' "cd $work && tests/run-all.sh" 'FOO=1 tests/run-all.sh' 'tests/run-all.sh && git checkout -q main'; do
     out=$(stamp_run "$shape")
@@ -1201,7 +1198,6 @@ out=$(run_hook "$TC"); rc=$?
 rc_is "T1 control: nothing drifted -> allowed" "$rc" 0
 mkdir -p "$other/.claude/memory"; printf 'm\n' > "$other/.claude/memory/x.md"
 git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A; git -C "$other" commit -q -m "memory: sync x"; git -C "$other" push -q origin HEAD:main
-T1MEM=$(git -C "$other" rev-parse HEAD)
 out=$(run_hook "$TC"); rc=$?
 rc_is "T1 a .claude/memory/x.md push is tolerated by main-current" "$rc" 0
 : > "$pmlog"
@@ -1252,6 +1248,7 @@ rc_is "T2 origin moved past an unrecorded merge -> ship-finish exits 1" "$rc" 1
 check_contains "T2 ONE accurate recovery line" "origin/main has changes beyond this merge; review them, run" "$out"
 check_contains "T2 ...naming the override and the re-run" "then re-run with DEVLOOP_MERGE_POSTMERGE= ship-finish.sh 5 CARD-T2B" "$out"
 [ ! -s "$sflog" ] && report "T2 the card stays open" 0 || report "T2 card moved despite the untrusted tree" 1
+# shellcheck disable=SC1007 # DEVLOOP_MERGE_POSTMERGE= is set empty for this command alone
 out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2B" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE= "$sd/ship-finish.sh" 5 CARD-T2B 2>&1); rc=$?
 rc_is "T2 the set-but-empty override then closes it (rc 0)" "$rc" 0
 # T3 (item 3): decoded $'...' and $"..." words are seen; an undecodable one fails closed on ANY command

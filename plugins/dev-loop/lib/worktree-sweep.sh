@@ -365,6 +365,7 @@ wts_init() {
     # wts_root_out=1: the root is absolute or resolves outside the repository (a parent path, a symlink that leads
     # out), so nothing under it is deleted without git's own registry naming it.
     wts_root_out=""
+    # shellcheck disable=SC2034 # read by the hook that sources this file
     case "$wt_root_cfg" in
         (/*) wts_root_out=1 ;;
         (*) case "$wt_root" in ("$repo_real"/?*) ;; (*) wts_root_out=1 ;; esac ;;

@@ -35,6 +35,7 @@ case "$issue" in ''|*[!0-9]*) [ -z "$issue" ] || die "--issue wants an Issue num
 
 root=$(_devloop_repo_root 2>/dev/null || true)
 [ -n "$root" ] || die "not inside a git repo"
+# shellcheck disable=SC2034 # read by lib/final-push.sh
 DEVLOOP_FINAL_DIR="$root"
 final_rc=0
 # each branch is one quoted argument (no word-splitting, no globbing against the working

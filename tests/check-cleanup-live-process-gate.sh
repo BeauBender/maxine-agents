@@ -209,6 +209,7 @@ report "hung snapshot: worktree KEPT" "$([ -d "$wt5" ] && echo 0 || echo 1)"
 report "hung snapshot: returned within the bound (took $((t1 - t0))s)" "$([ $((t1 - t0)) -le 8 ] && echo 0 || echo 1)"
 auditlog "$w5" | grep -q "could not tell.*timed out"
 report "hung snapshot: audit line says it timed out" "$?"
+# shellcheck disable=SC2010 # the worktree names are this test's own agent-g* fixtures
 ls "$w5/.claude/worktrees" | grep -q agent-g5
 report "could-not-tell cases never removed anything" "$?"
 
@@ -317,6 +318,7 @@ if [ "$live_ok" -eq 1 ]; then
         add_wt "$tmp/w7b/real" g7b
         wt7b="$tmp/w7b/real/.claude/worktrees/agent-g7b"
         start_sleeper "$tmp/w7b/link/.claude/worktrees/agent-g7b"
+        # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the tree
         out=$(run_hook "$mhook" "$tmp/w7b/link" '{"agent_id":"g7b"}')
         report "mutation probe: with the gate off, the symlinked case is removed too (case 3 goes red)" "$([ ! -d "$wt7b" ] && echo 0 || echo 1)"
         stop_sleeper

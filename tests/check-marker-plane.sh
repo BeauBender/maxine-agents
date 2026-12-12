@@ -230,6 +230,7 @@ grep -q "\"sha\":\"$wt16_sha\"" "$bm" 2>/dev/null \
 wt16q="$tmp/wt16q"
 make_fixture_worktree "$work16" "$wt16q" 'lane/q"x'
 out=$(stamp_payload "tests/run-all.sh" 0 "$wt16q" | (cd "$wt16q" && "$stamp") 2>&1)
+# shellcheck disable=SC2010 # the marker directory holds only names the stamp writes
 bmq=$(ls "$work16/.claude/.pr-checks/" 2>/dev/null | grep '^branch-lane__q_x-tests-green.json$')
 grep -qF '"branch":"lane/q\"x"}' "$work16/.claude/.pr-checks/$bmq" 2>/dev/null \
     && report "LOOP289: a double quote in the branch name is escaped in the tests-green marker" 0 \

@@ -268,6 +268,7 @@ case "$_cg_tool" in
                 [ "$_cg_bad" -eq 0 ] || exit 0
                 case "$_cg_n" in ''|*[!0-9]*|0) exit 0 ;; esac
                 [ -n "$_cg_f" ] || exit 0
+                # shellcheck disable=SC2209 # tail is a word value here, not the command
                 if [ "$_cg_c" = "head" ]; then _cg_lines=$_cg_n; else _cg_lines=$_cg_n; _cg_off=tail; fi
                 ;;
             sed)

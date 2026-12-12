@@ -31,6 +31,7 @@ devloop_enabled || exit 0
 devloop_heartbeat "cleanup-agent-worktrees.sh"
 
 wts_init || exit 0
+# shellcheck disable=SC2034,SC2154 # wts_init sets repo_root; lib/worktree-sweep.sh's wts_log reads audit_log
 audit_log="$repo_root/.claude/.subagentstop.log"
 
 # --- derive the stopping agent's id from the hook payload ------------------
@@ -59,6 +60,7 @@ wts_log 'stop: agent_id=%s' "${agent_id:-UNKNOWN}"
 # --- targeted teardown of the stopped agent's own worktree ------------------
 if [ -n "$agent_id" ] && wts_rows; then
     while IFS="$(printf '\t')" read -r path _head _detached; do
+        # shellcheck disable=SC2154 # wt_root is set by wts_init in lib/worktree-sweep.sh
         [ "$path" = "$wt_root/agent-$agent_id" ] || continue
         wts_teardown "$path"
     done <<EOF
@@ -72,6 +74,7 @@ wts_sweep
 # --- orphan reaper: an agent-* directory git does not list; a listing that fails proves nothing, so nothing goes --
 # Such a directory has no admin directory in the registry, so nothing is saved from it and no git command runs in it.
 if [ -n "$wts_root_out" ]; then
+    # shellcheck disable=SC2154 # wt_root_cfg is set by wts_init in lib/worktree-sweep.sh
     wts_log 'kept: worktree.root %s is outside the repository; the orphan reaper removes nothing' "$wt_root_cfg"
 elif [ -d "$wt_root" ] && live_raw=$(git worktree list --porcelain 2>/dev/null </dev/null); then
     live_raw=$(printf '%s\n' "$live_raw" | sed -n 's#^worktree ##p')

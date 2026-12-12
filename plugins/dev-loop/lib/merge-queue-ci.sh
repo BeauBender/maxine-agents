@@ -25,6 +25,7 @@ devloop_mq_ci_knob() {
 # checks read. <rows> is devloop_pr_rest_checks output ("bucket name" per line) and <rc> its exit status; <repo> is the slug the read
 # used (empty = it could not be resolved, <rows> then carries the reason). A failed, truncated or capped read is "unavailable", never
 # "none"; rows read before a cut still count (a fail or pending row wins over the cut).
+# shellcheck disable=SC2034 # ci_state, ci_failed and ci_detail are the results, read by the caller
 devloop_mq_ci_verdict() {
     ci_failed=$(printf '%s\n' "$2" | awk '$1=="fail"||$1=="cancel"{ b=$1; $1=""; sub(/^ /,""); printf "%s%s (%s)", (n++?", ":""), $0, b }')
     ci_detail=""

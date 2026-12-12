@@ -263,7 +263,9 @@ c_sid() { # a session id of . .. or a dotfile name keeps no counter and escapes 
         printf '%s' "$(p_read "${Re:?}" data/small.txt)" | sed "s/\"session_id\":\"s1\"/\"session_id\":\"$sid\"/" | (cd "${Re:?}" && CLAUDE_PLUGIN_ROOT="$PR" "$H" pre) >/dev/null 2>&1
     done
     [ ! -e "$gcd/.hidden" ] || _ok=1
+    # shellcheck disable=SC2010 # the directories hold only names this test and the guard write
     [ -z "$(ls -A "${Re:?}/.git/devloop" 2>/dev/null | grep -v '^context-guard$')" ] || _ok=1
+    # shellcheck disable=SC2010 # the directories hold only names this test and the guard write
     [ -z "$(ls -A "$gcd" 2>/dev/null | grep -v '^s1')" ] || _ok=1
     return $_ok
 }

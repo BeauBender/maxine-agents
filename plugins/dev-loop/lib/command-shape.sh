@@ -221,15 +221,28 @@ _devloop_gh_cmd_re() {
     _dl_ghpre="${sep}[[:space:]]*${wrap}${gh}"
     _dl_ghgap='([[:space:]]+[-$"'\''`][^[:space:]]*([[:space:]]+[^[:space:]]+)?)*'
 }
+# _devloop_nl_semi <text> -- sets _dl_norm to the text with each newline written as `;`, with no fork (a failed
+# `tr` emptied it and the matcher passed). bash 3.2 copies the rest of the text on each match of ${s//P/R}, so a text
+# over 1 KB is replaced in C-locale pieces of 32 bytes. A newline byte is never part of a multibyte character in any
+# locale (no byte of a multibyte UTF-8, Shift-JIS, Big5, GBK or EUC character is below 0x30), so none needs the whole text.
+_devloop_nl_semi() {
+    local LC_ALL=C IFS=$' \t\n' s="$1" nl=$'\n' n i=0 p
+    local -a out
+    n=${#s}
+    case "$s" in *"$nl"*) ;; *) _dl_norm=$s; return 0 ;; esac
+    if [ "$n" -le 1024 ]; then _dl_norm=${s//"$nl"/;}; return 0; fi
+    while [ "$i" -lt "$n" ]; do p=${s:i:32}; out[${#out[@]}]=${p//"$nl"/;}; i=$((i + 32)); done
+    printf -v _dl_norm '%s' "${out[@]}"
+}
 devloop_cmd_runs_gh_pr() {
-    local norm term nl=$'\n'
-    norm=${1//"$nl"/;}   # no fork: a failed `tr` emptied this and the matcher passed
+    local term
+    _devloop_nl_semi "$1"
     term='([[:space:];&|)]|$)'
     # an assignment value: unquoted characters, an escape, "..." (escapes honoured), '...', $( ), `...`, ${ };
     # a wrapper's -flags (each with an optional value word); timeout also takes its duration word; a
     # keyword (then, do, `{`, `!`, coproc ...) is a command position too: _devloop_gh_cmd_re
     _devloop_gh_cmd_re
-    [[ "$norm" =~ ${_dl_ghpre}${_dl_ghgap}[[:space:]]+pr${_dl_ghgap}[[:space:]]+${2}${term} ]]
+    [[ "$_dl_norm" =~ ${_dl_ghpre}${_dl_ghgap}[[:space:]]+pr${_dl_ghgap}[[:space:]]+${2}${term} ]]
 }
 
 # devloop_cmd_mentions_gh_api_pulls <text> -- rc 0 when the text, with its quotes and backslashes removed (and each

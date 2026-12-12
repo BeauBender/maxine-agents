@@ -239,6 +239,7 @@ hook_onswitch_present() {
     fi
     [ "$HOOK_RUN_PROVABLE" -eq 0 ] || return 1
     if [ -n "$HOOK_RUN_DIR" ] && hook_config_present; then
+        # shellcheck disable=SC2034 # read by the hook that sources this file
         HOOK_ONSWITCH_DIR=""
         return 0
     fi
@@ -379,6 +380,7 @@ _hook_lit_add() {
     local t="$1"
     [ -n "$t" ] || return 0
     t="${t%\"}"; t="${t#\"}"; t="${t%\'}"; t="${t#\'}"
+    # shellcheck disable=SC2088 # the patterns match a literal leading ~
     case "$t" in
         '$HOME'|'$HOME/'*) [ -n "${HOME:-}" ] || return 0; t="$HOME${t#\$HOME}" ;;
         '${HOME}'|'${HOME}/'*) [ -n "${HOME:-}" ] || return 0; t="$HOME${t#\$\{HOME\}}" ;;
@@ -424,6 +426,7 @@ _HOOK_P
         # a target is read whole through its quotes (`cd "$W/my dir"`); only a quote it
         # opens and does not close stops there, and is read to the next blank (cd-words.awk then blocks)
         q="'"
+        # shellcheck disable=SC1087 # $q is a quote character and the [ opens a bracket expression: no array here
         re_tg="((\"[^\"]*\"|$q[^$q]*$q|[^[:space:];&|\"$q])+|[\"$q][^[:space:];&|]*)"
         # option and redirection words are skipped on one line only (blanks, no newline),
         # so `cd -P` ending a line cannot take the next line's `cd` as its directory
@@ -611,9 +614,11 @@ _HOOK_RECS
         if [ "$v" = "?" ]; then cpbad="CDPATH, which it does not set to a literal list"; continue; fi
         # split on `:` in one pass, with no glob expansion
         oifs="$IFS"; IFS=:
+        # shellcheck disable=SC2206 # split on : on purpose, with globbing off
         case "$-" in *f*) parts=($v) ;; *) set -f; parts=($v); set +f ;; esac
         IFS="$oifs"
         for e in ${parts[@]+"${parts[@]}"}; do
+            # shellcheck disable=SC2088 # the patterns match a literal leading ~
             case "$e" in
                 ''|.) ;;
                 "~") if [ -n "${HOME:-}" ]; then _hook_cd_base_add "$HOME" || return 1; else cpbad="CDPATH=$v"; fi ;;
@@ -698,6 +703,7 @@ hook_payload_unadopted() {
             return 1
         fi
     fi
+    # shellcheck disable=SC2034 # read by the hook that sources this file
     HOOK_PAYLOAD_CWD="$c"
     hook_config_present "$c" && return 1
     return 0
@@ -749,6 +755,7 @@ hook_devloop_enabled() {
         case "$r" in
             0)
                 root=$(cd "$HOOK_GIT_OUT/.." 2>/dev/null && pwd) || root=""
+                # shellcheck disable=SC2034 # HOOK_EVAL_STEP and HOOK_EVAL_ERR are read by the hook that sources this file
                 if [ -z "$root" ]; then
                     HOOK_EVAL_STEP="resolve the repo root"
                     HOOK_EVAL_ERR="cannot enter $HOOK_GIT_OUT/.."

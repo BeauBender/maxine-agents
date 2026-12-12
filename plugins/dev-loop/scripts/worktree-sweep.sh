@@ -73,6 +73,7 @@ case "${1:-}" in
         fi
         [ $# -eq 1 ] || _wsw_usage
         wts_init || exit 0
+        # shellcheck disable=SC2034 # read by lib/worktree-sweep.sh
         WTS_ECHO=1
         wts_sweep
         exit 0

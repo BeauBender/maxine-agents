@@ -205,6 +205,7 @@ card_file() {
 }
 
 # CARD_KINDS -- the closed set a card's kind: front-matter field (and kind:<k> label) may hold.
+# shellcheck disable=SC2034 # read by file-card.sh, which sources this file
 CARD_KINDS="feature fix harness docs chore decision"
 
 # card_kind_valid <kind> -- rc 0 iff <kind> is one of CARD_KINDS.

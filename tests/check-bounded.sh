@@ -142,7 +142,7 @@ PERL5LIB="$tmp/nohires" perl -e "$_DL_BOX_PERL" 1 sleep 2 2>/dev/null; rc=$?
 # the bound is not cut short: a command just under it always finishes (a whole-second clock
 # fired up to 1 s early)
 early=0
-for i in 1 2 3 4 5 6; do
+for _ in 1 2 3 4 5 6; do
     devloop_bounded 2 sleep 1.6 || early=$((early + 1))
 done
 [ "$early" -eq 0 ]; report "a 1.6 s command under a 2 s bound always finishes ($early of 6 cut short)" $?

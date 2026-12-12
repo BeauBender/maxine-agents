@@ -251,7 +251,7 @@ _cpp_libfail_check() { # <text>: block when a lib failed to load and the text na
 . "$_cpp_dir/../lib/branch-slug.sh" 2>/dev/null || _cpp_libfail="${_cpp_libfail:-branch-slug.sh}"
 # shellcheck source=/dev/null
 . "$_cpp_dir/../lib/doc-only.sh" 2>/dev/null || _cpp_libfail="${_cpp_libfail:-doc-only.sh}"
-# shellcheck source=/dev/null
+# shellcheck source=../lib/command-shape.sh
 . "$_cpp_dir/../lib/command-shape.sh" 2>/dev/null || _cpp_libfail="${_cpp_libfail:-command-shape.sh}"
 # shellcheck source=/dev/null
 . "$_cpp_dir/../lib/origin-slug.sh" 2>/dev/null || _cpp_libfail="${_cpp_libfail:-origin-slug.sh}"   # devloop_origin_slug + devloop_bounded (the stacked parent's PR)
@@ -303,12 +303,59 @@ fi
 # cd below (a relative leading cd would otherwise be resolved again from inside itself)
 [[ -n "$payload_cwd" ]] || payload_cwd="$PWD"
 
-# _cpp_unesc <raw> -- sets _cpp_u to a lexer record's raw text, decoded (\\ \n \t); rc 1 when it cannot be
+# _cpp_unesc <raw> -- sets _cpp_u to a lexer record's raw text, decoded (\\ \n \t); rc 1 when it cannot be.
+# bash 3.2 copies the rest of the text on each match of ${s//P/R}, so a text over 1 KB is decoded in C-locale pieces
+# of 256 bytes or more that never end in a backslash: every escape stays inside one piece, and in UTF-8 and one-byte
+# locales a backslash byte is never part of a multibyte character, so the pieces decode as the whole text does. In
+# Shift-JIS, Big5 or GBK it can be a character's second byte, so there (_cpp_lockind: o) the whole text is decoded.
 _cpp_unesc() {
     local s="$1" so=$'\001'
-    case "$s" in *"$so"*) _cpp_u=""; return 1 ;; esac
+    case "$s" in *"$so"*) _cpp_u=""; return 1 ;; *\\*) ;; *) _cpp_u=$s; return 0 ;; esac
+    if [ "${#s}" -gt 1024 ]; then _cpp_unesc_c "$s"; return 0; fi
     s=${s//"\\\\"/$so}; s=${s//"\\n"/$'\n'}; s=${s//"\\t"/$'\t'}; _cpp_u=${s//"$so"/"\\"}
     return 0
+}
+_cpp_unesc_c() {
+    local s="$1" so=$'\001' n i=0 l p
+    local -a out
+    _cpp_lockind
+    case "$_cpp_lkv" in u|b) ;; *) s=${s//"\\\\"/$so}; s=${s//"\\n"/$'\n'}; s=${s//"\\t"/$'\t'}; _cpp_u=${s//"$so"/"\\"}; return 0 ;; esac
+    local LC_ALL=C IFS=$' \t\n'
+    n=${#s}
+    while [ "$i" -lt "$n" ]; do
+        l=256
+        while [ $((i + l)) -lt "$n" ] && [ "${s:$((i + l - 1)):1}" = '\' ]; do l=$((l + 1)); done
+        p=${s:i:l}; p=${p//"\\\\"/$so}; p=${p//"\\n"/$'\n'}; p=${p//"\\t"/$'\t'}; out[${#out[@]}]=${p//"$so"/"\\"}
+        i=$((i + l))
+    done
+    printf -v _cpp_u '%s' "${out[@]}"
+}
+# _cpp_subl <literal> <replacement> <text> -- _cpp_sl: ${text//"<literal>"/"<replacement>"} for a literal of ASCII
+# characters that cannot overlap itself, in C-locale pieces of 256 bytes or more that never end in a character of the
+# literal's head (so no match is split), and in another locale kind the plain expansion, as _cpp_unesc_c;
+# _cpp_dq <text> -- _cpp_d1: the text with each backslash-newline joined and every quote and backslash removed;
+# _cpp_dl1 <pattern> <text> -- _cpp_d1: ${text//<pattern>/}. Over 1 KB _cpp_dq and _cpp_dl1 run in time linear in the
+# text (_cpp_subl, _cpp_del1) in UTF-8 and one-byte locales, as the plain expansion does not.
+_cpp_subl() {
+    _cpp_lockind
+    case "$_cpp_lkv" in u|b) ;; *) _cpp_sl=${3//"$1"/"$2"}; return 0 ;; esac
+    local LC_ALL=C IFS=$' \t\n' s="$3" hd=${1%?} n i=0 l p
+    local -a out
+    case "$s" in *"$1"*) ;; *) _cpp_sl=$s; return 0 ;; esac
+    n=${#s}
+    while [ "$i" -lt "$n" ]; do
+        l=256
+        while [ $((i + l)) -lt "$n" ]; do case "$hd" in *"${s:$((i + l - 1)):1}"*) l=$((l + 1)) ;; *) break ;; esac; done
+        p=${s:i:l}; out[${#out[@]}]=${p//"$1"/"$2"}; i=$((i + l))
+    done
+    printf -v _cpp_sl '%s' "${out[@]}"
+}
+_cpp_dl1() {
+    if [ "${#2}" -le 1024 ]; then _cpp_d1=${2//$1/}; else _cpp_del1 "$1" "$2"; fi
+}
+_cpp_dq() {
+    if [ "${#1}" -le 1024 ]; then _cpp_d1=${1//"$_CPP_BNL"/}; _cpp_d1=${_cpp_d1//\'/}; _cpp_d1=${_cpp_d1//\"/}; _cpp_d1=${_cpp_d1//\\/}; return 0; fi
+    _cpp_subl "$_CPP_BNL" "" "$1"; _cpp_del1 "'" "$_cpp_sl"; _cpp_del1 '"' "$_cpp_d1"; _cpp_del1 '\\' "$_cpp_d1"
 }
 # A create spelled anywhere in a text: gh, any of gh's flags (each with an optional value word; a
 # $, quote or backquote word may expand to one), pr, any create flags, then create or its alias new, with
@@ -327,13 +374,13 @@ _CPP_LOOSE_SUB='(\$\(|`)([^)`]*[^A-Za-z0-9_.-])?'"$_CPP_CORE"
 _cpp_live_sub() {
     local t="$1"
     case "$t" in *[gG]*[hH]*[pP]*[rR]*) ;; *) return 1 ;; esac
-    t=${t//\\\`/}; t=${t//\\\$/}
+    if [ "${#t}" -le 1024 ]; then t=${t//\\\`/}; t=${t//\\\$/}; else _cpp_subl '\`' "" "$t"; _cpp_subl '\$' "" "$_cpp_sl"; t=$_cpp_sl; fi
     [[ "$t" =~ $_CPP_LOOSE_SUB ]]
 }
 # _cpp_dequoted_create <text> -- rc 0 when the text, with every quote and backslash removed, spells a create
 _cpp_dequoted_create() {
-    local t="$1"
-    t=${t//\'/}; t=${t//\"/}; t=${t//\\/}
+    local t
+    _cpp_dl1 "'" "$1"; _cpp_dl1 '"' "$_cpp_d1"; _cpp_dl1 '\\' "$_cpp_d1"; t=$_cpp_d1
     [[ "$t" =~ $_CPP_LOOSE ]]
 }
 # _cpp_words_in_order <text> -- rc 0 when the text, with every quote and backslash removed, holds the whole
@@ -742,7 +789,7 @@ _cpp_shell_var() {
 # A `$'` inside "..." is literal to bash and is kept as text. A ${ } or $( ) closes at the first } or ) (shortest
 # match); one with no closer runs to the end.
 _cpp_hid_spans() {
-    local s n i j k c r sp out=""
+    local s n i j k c r sp res=""
     _ch_hsw="an ANSI-C escape"
     _cpp_unesc "$1" || return 2
     s="$_cpp_u"; n=${#s}
@@ -771,18 +818,18 @@ _cpp_hid_spans() {
                         # newline written as \t or \n)
                         r=${sp//\\/\\\\}; r=${r//$'\n'/\\n}; r=${r//$'\t'/\\t}
                         _cpp_lit_ansi=1; _cpp_lit X "$r"; r=$?; _cpp_lit_ansi=0
-                        if [ "$r" -eq 0 ]; then out="$out$_cpp_lit_t"; else case "$sp" in *g*h*p*r*|*\\[xuU0-7]*) return 1 ;; esac; fi
+                        if [ "$r" -eq 0 ]; then res="$res$_cpp_lit_t"; else case "$sp" in *g*h*p*r*|*\\[xuU0-7]*) return 1 ;; esac; fi
                         i=$((j + 1)) ;;
                     \(|\{)
                         # an outer ${ } or $( ): the marker ${_} stands for its value
                         case "${s:$((i + 1)):1}" in \() c=")" ;; *) c="}" ;; esac
                         j=$((i + 2)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != "$c" ]; do j=$((j + 1)); done
                         _cpp_hid_span_cut "${s:$((i + 2)):$((j - i - 2))}" "${s:$i}" || return 1
-                        out="$out\${_}"; i=$((j + 1)) ;;
-                    [A-Za-z_]) out="$out\${_}"; i=$((i + 2)); while [ "$i" -lt "$n" ]; do case "${s:$i:1}" in [A-Za-z0-9_]) i=$((i + 1)) ;; *) break ;; esac; done ;;
-                    *) out="$out\${_}"; i=$((i + 2)) ;;   # $@ $# $? $$ $! $- $* $0..9, or a lone $
+                        res="$res\${_}"; i=$((j + 1)) ;;
+                    [A-Za-z_]) res="$res\${_}"; i=$((i + 2)); while [ "$i" -lt "$n" ]; do case "${s:$i:1}" in [A-Za-z0-9_]) i=$((i + 1)) ;; *) break ;; esac; done ;;
+                    *) res="$res\${_}"; i=$((i + 2)) ;;   # $@ $# $? $$ $! $- $* $0..9, or a lone $
                 esac ;;
-            \') j=$((i + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \' ]; do j=$((j + 1)); done; out="$out${s:$((i + 1)):$((j - i - 1))}"; i=$((j + 1)) ;;
+            \') j=$((i + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \' ]; do j=$((j + 1)); done; res="$res${s:$((i + 1)):$((j - i - 1))}"; i=$((j + 1)) ;;
             \")
                 j=$((i + 1))
                 while [ "$j" -lt "$n" ]; do
@@ -792,32 +839,32 @@ _cpp_hid_spans() {
                         # `\$(` is a literal $( for the inner shell: kept. Inside "..." bash drops the
                         # backslash only before $ ` " \ or a newline; before any other character both stay (`"\$'\x67h'"`
                         # delivers `$'\x67h'`, not `$'x67h'`), so the inner ANSI-C span keeps the escape the rule reads
-                        \\) case "${s:$((j + 1)):1}" in \$|\`|\"|\\|$'\n') out="$out${s:$((j + 1)):1}" ;; *) out="$out\\${s:$((j + 1)):1}" ;; esac; j=$((j + 2)) ;;
+                        \\) case "${s:$((j + 1)):1}" in \$|\`|\"|\\|$'\n') res="$res${s:$((j + 1)):1}" ;; *) res="$res\\${s:$((j + 1)):1}" ;; esac; j=$((j + 2)) ;;
                         \$) case "${s:$((j + 1)):1}" in
-                                [A-Za-z_]) out="$out\${_}"; j=$((j + 2)); while [ "$j" -lt "$n" ]; do case "${s:$j:1}" in [A-Za-z0-9_]) j=$((j + 1)) ;; *) break ;; esac; done ;;
+                                [A-Za-z_]) res="$res\${_}"; j=$((j + 2)); while [ "$j" -lt "$n" ]; do case "${s:$j:1}" in [A-Za-z0-9_]) j=$((j + 1)) ;; *) break ;; esac; done ;;
                                 \(|\{)
                                     case "${s:$((j + 1)):1}" in \() c=")" ;; *) c="}" ;; esac
                                     k=$j; j=$((j + 2)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != "$c" ]; do j=$((j + 1)); done
                                     _cpp_hid_span_cut "${s:$((k + 2)):$((j - k - 2))}" "${s:$k}" || return 1
-                                    out="$out\${_}"; j=$((j + 1)) ;;
+                                    res="$res\${_}"; j=$((j + 1)) ;;
                                 # (a `$` before a single quote inside "..." is a
                                 # literal `$` to bash, the start of an ANSI-C span only for the INNER shell -- `"$'\x67h' pr
                                 # create"` delivers `$'\x67h' pr create` -- so it is kept, not written as a marker, and the
                                 # inner-span rule then sees the span; the `*)` arm would take `$'` for an expansion and eat both)
-                                \"|\'|'') out="$out\$"; j=$((j + 1)) ;;
-                                *) out="$out\${_}"; j=$((j + 2)) ;;
+                                \"|\'|'') res="$res\$"; j=$((j + 1)) ;;
+                                *) res="$res\${_}"; j=$((j + 2)) ;;
                             esac ;;
-                        \`) j=$((j + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \` ]; do j=$((j + 1)); done; out="$out\${_}"; j=$((j + 1)) ;;
-                        *) out="$out$c"; j=$((j + 1)) ;;
+                        \`) j=$((j + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \` ]; do j=$((j + 1)); done; res="$res\${_}"; j=$((j + 1)) ;;
+                        *) res="$res$c"; j=$((j + 1)) ;;
                     esac
                 done
                 i=$((j + 1)) ;;
-            \`) j=$((i + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \` ]; do j=$((j + 1)); done; out="$out\${_}"; i=$((j + 1)) ;;
-            \\) out="$out${s:$((i + 1)):1}"; i=$((i + 2)) ;;
-            *) out="$out$c"; i=$((i + 1)) ;;
+            \`) j=$((i + 1)); while [ "$j" -lt "$n" ] && [ "${s:$j:1}" != \` ]; do j=$((j + 1)); done; res="$res\${_}"; i=$((j + 1)) ;;
+            \\) res="$res${s:$((i + 1)):1}"; i=$((i + 2)) ;;
+            *) res="$res$c"; i=$((i + 1)) ;;
         esac
     done
-    _ch_d="$out"
+    _ch_d="$res"
     return 0
 }
 # _cpp_hid_span_cut <cut text> <rest of the word from the opener> -- the piecewise reader ends
@@ -938,7 +985,7 @@ _cpp_hid_val() {
     # the reader's slot rule fails closed on it, and `PAGER='less $X' git log` is read and passes. Nor does it apply to a text holding a backslash -- `PAGER="gh pr cr\eate #"` decodes to `gh pr cr\eate #`, the decode keeping the backslash, and the program's shell runs create; the reader decodes the word and finds it
     # The verb is looked for with the value's own quotes removed, as the string filter does --
     # `PAGER='gh pr cr"e"ate #' git log` delivers `gh pr cr"e"ate #` to the program's shell, which joins the word
-    _ch_fq=${_ch_f//\'/}; _ch_fq=${_ch_fq//\"/}
+    _cpp_dl1 "'" "$_ch_f"; _cpp_dl1 '"' "$_cpp_d1"; _ch_fq=$_cpp_d1
     [ "$_ch_dec" -eq 0 ] || [ "$_ch_f" != "$_ch_d" ] || case "$_ch_fq" in *\$*|*\`*|*\\*|*create*|*new*|*pulls*) ;; *) return 1 ;; esac
     case "${4:-}" in
         git) case "$_ch_d" in \!*) _ch_d="${_ch_d#!}" ;; \'\!*) _ch_d="'${_ch_d#\'!}" ;; \"\!*) _ch_d="\"${_ch_d#\"!}" ;; esac ;;   # the quoted forms: a value read as written
@@ -948,7 +995,7 @@ _cpp_hid_val() {
     if [ "$_ch_capped" -eq 1 ]; then _ch_why="the command has more than 64 strings to read"; else _ch_why="a string that runs gh pr create is $3"; fi
     return 0
 }
-# shellcheck source=/dev/null
+# shellcheck source=../lib/pre-pr-extract.sh
 . "$_cpp_dir/../lib/pre-pr-extract.sh" 2>/dev/null || _cpp_libfail="${_cpp_libfail:-pre-pr-extract.sh}"   # the REST create reader (_cpp_api_*)
 if [ -n "$_cpp_libfail" ]; then _cpp_libfail_check "$command"; exit 0; fi
 
@@ -967,8 +1014,7 @@ _cpp_hid_str_create() {
     # A backslash-newline is joined before the quotes and backslashes go, as the shell that runs
     # the string joins it (`g\<NL>h pr create` is gh pr create to it; dropping the backslash alone leaves `g<NL>h`, no word
     # gh, and the string is never read); the lexer below joins one on its own
-    case "$1" in *\\*) dq=${1//"$_CPP_BNL"/} ;; *) dq="$1" ;; esac
-    dq=${dq//\'/}; dq=${dq//\"/}; dq=${dq//\\/}
+    _cpp_dq "$1"; dq=$_cpp_d1
     # A decoded string carries the marker `${_}` where the outer shell put a value; the whole-word
     # test and the matcher also read the text with the markers deleted, so `g${_}h pr create` is gh pr create (the
     # marker's value is unknown: fail closed, as the top-level slot rule does for `g${E}h`)
@@ -1184,8 +1230,8 @@ _cpp_hid_step() {
                 [ "$_ch_gset" -ne 1 ] || _ch_vfl=git
             fi
             case "${_cs_cw##*/}:$2:$3" in
-                man:L:-P|man:L:--pager) _ch_vfl=man ;;
-                man:L:-[A-Za-z]*P) case "${3#-}" in *[!A-Za-z]*) ;; *) _ch_vfl=man ;; esac ;;
+                man:L:-P|man:L:--pager) _ch_vfl="man" ;;
+                man:L:-[A-Za-z]*P) case "${3#-}" in *[!A-Za-z]*) ;; *) _ch_vfl="man" ;; esac ;;
             esac
             if [ "$_ch_gset" -ge 2 ]; then
                 # Clone's glued `--config=<key>=<value>` is the setting word itself -- decoded as a
@@ -1350,9 +1396,8 @@ _cpp_hid_step() {
             # keeps its gh before a blank, `g''h` and `g\h` are gh once de-quoted). The 6000-word rows, and a
             # long string read by the nested step, skip the decode and the hold for every such word.
             # (a backslash-newline inside the letters, `bash -c 'g\<NL>h pr create'`, is joined first, as the inner
-            # shell joins it, so the word gh is seen; only a word holding a backslash pays the substitution)
-            case "$_cpp_u" in *\\*) _ch_rq=${_cpp_u//"$_CPP_BNL"/} ;; *) _ch_rq="$_cpp_u" ;; esac
-            _ch_rq=${_ch_rq//\'/}; _ch_rq=${_ch_rq//\"/}; _ch_rq=${_ch_rq//\\/}
+            # shell joins it, so the word gh is seen)
+            _cpp_dq "$_cpp_u"; _ch_rq=$_cpp_d1
             case "$_ch_rq" in *\$*|*\`*) ;; *) [[ "$_ch_rq" =~ $_CPP_WGHR ]] || return 0 ;; esac
             _ch_du="$_cpp_u"; _ch_undec=0; _ch_hsw="an ANSI-C escape"; _ch_asw=0
             if [ "$2" = X ]; then
@@ -1382,7 +1427,7 @@ _cpp_hid_step() {
                     # leaves the INNER shell's quotes in place (`bash -c 'gh pr cr"e"ate'` delivers `gh pr cr"e"ate`, and
                     # `c""reate`), which that shell joins into create; the raw text held no word create, so the string was
                     # never read (exit 0). The reader then decodes the quote-split word (`bash -c 'echo "a"b'` passes: no gh pr)
-                    case "$_ch_asw:$_ch_f" in 0:*\$*|0:*\`*|0:*\\*|*create*|*new*|*pulls*) ;; *) _ch_fq=${_ch_f//\'/}; _ch_fq=${_ch_fq//\"/}; case "$_ch_fq" in *create*|*new*|*pulls*) ;; *) return 0 ;; esac ;; esac
+                    case "$_ch_asw:$_ch_f" in 0:*\$*|0:*\`*|0:*\\*|*create*|*new*|*pulls*) ;; *) _cpp_dl1 "'" "$_ch_f"; _cpp_dl1 '"' "$_cpp_d1"; _ch_fq=$_cpp_d1; case "$_ch_fq" in *create*|*new*|*pulls*) ;; *) return 0 ;; esac ;; esac
                 fi
             fi
             # The flag and its value in ONE word (`--command='...'`, a cluster ending in c with the
@@ -1702,6 +1747,7 @@ _cpp_bn_c() {
 # between gh and pr that is not a flag or its value (`how gh lists a pr`) ends the match, so prose that merely holds
 # the words gh and pr yields nothing. The bounded walk of _cpp_words_in_order: a ; & | ) or newline outside quotes
 # and backslash escapes ends the simple command; quotes and backslashes are dropped from words. rc 0 / 1: as awk exits.
+# Each line is printed once: the caller's verdict reads only which lines occur, and tests each against the whole text.
 _cpp_ghpr_slots() {
     printf '%s' "$1" | LC_ALL=C awk -v sq="'" '
 function feed(x) {
@@ -1712,7 +1758,8 @@ function feed(x) {
         if (x == "pr") { st = 2; return }
         st = 0
     } else if (st == 2) {
-        if (x ~ /^[a-z][a-z0-9-]*$/ && x != "create" && x != "new") print "S " x; else print "!"
+        x = (x ~ /^[a-z][a-z0-9-]*$/ && x != "create" && x != "new") ? "S " x : "!"
+        if (!(x in seen)) { seen[x] = 1; print x }
         st = 0; return
     }
     if (x == "gh") { st = 1; fv = 0 }
@@ -1762,6 +1809,7 @@ _cpp_unread_words() {
                 "S "*) [[ "$c" =~ (^|[^A-Za-z0-9_.-])pr[[:space:]]+${t#S }([^A-Za-z0-9_.-]|$) ]] && continue ;;
                 "") continue ;;
             esac
+            # shellcheck disable=SC2101 # the class is inside the outer []
             case "$c" in *[![:space:]\;\|\&\'\"${_CPP_SAFE}]*) return 2 ;; esac
         done <<CPPUWEOF
 $r
@@ -1807,15 +1855,17 @@ CPPSSEOF
         # (`{,}{gh,-R}`) or a nested one (`{{gh,x},y}`) -- is not expanded further: the word is taken to
         # spell the slot word, fail closed
         case "$w" in *\{*\}*) _cpp_ss_now=1; return 0 ;; esac
-        l=${w//[^A-Za-z0-9]/}
+        _cpp_del1 '[^A-Za-z0-9]' "$w"; l=$_cpp_d1
         case "$2" in
             gh)
                 case "$l" in *ghpr*) _cpp_ss_now=1; return 0 ;; esac
-                last=${w##*/}
-                case "${last//[^A-Za-z0-9]/}" in gh) found=1 ;; esac
+                _cpp_bn "$w"; last=$_cpp_bns; _cpp_del1 '[^A-Za-z0-9]' "$last"
+                case "$_cpp_d1" in gh) found=1 ;; esac
+                # shellcheck disable=SC2053 # $last is a glob by contract
                 case "$last" in *[\*\?\[]*) [[ gh == $last ]] && found=1 ;; esac ;;
             pr)
                 case "$l" in pr|*ghpr*|*prcreate*|*prnew*) return 0 ;; esac
+                # shellcheck disable=SC2053,SC1014 # $w is a glob by contract; pr is a word, not a command
                 case "$w" in *[\*\?\[]*) [[ pr == $w ]] && return 0 ;; esac ;;
         esac
     done <<CPPSSEOF
@@ -1826,9 +1876,8 @@ CPPSSEOF
     return 0
 }
 # _cpp_lit <kind> <raw> -- a word in the gh, pr or subcommand slot as the shell runs it. Sets
-# _cpp_lit_w, the word as written; _cpp_lit_sk, its skeleton -- the text with ${...} and $(...) spans dropped
-# and every character that is not a letter or digit removed, i.e. what the word could spell (`{gh,pr}` ->
-# ghpr, `g$()h` and `g${E}h` -> gh, `cr{e,}ate` -> create); and _cpp_lit_t, its text when it is plain.
+# _cpp_lit_w, the word as written; _cpp_lit_ds, the text with ${...} and $(...) spans dropped, which the slot
+# reader reads for what the word could spell (`g$()h` and `g${E}h` -> gh); and _cpp_lit_t, its text when it is plain.
 # rc 0: plain -- an L record of _CPP_SAFE characters, an S record, or an X record made of _CPP_SAFE
 # characters, '...' spans, "..." or $"..." spans with no $, backquote or backslash inside, $'...' spans with no
 # backslash inside, and unquoted backslashes before an ordinary character, which bash drops (`p'r'`,
@@ -1838,11 +1887,10 @@ CPPSSEOF
 # an X record over 256 characters (no plain subcommand is that long, and the walk is per character; 1024 in
 # ANSI-C mode).
 _cpp_lit() {
-    local s i n c nx b j e h nul out="" esc=0
-    _cpp_lit_t=""; _cpp_lit_sk=""; _cpp_lit_w="$2"; _cpp_lit_ds="$2"   # _cpp_lit_ds: the text with its ${ } / $( ) spans dropped
+    local s i n c nx b j e h nul res="" esc=0
+    _cpp_lit_t=""; _cpp_lit_w="$2"; _cpp_lit_ds="$2"
     case "$1" in
         L|S)
-            _cpp_lit_sk=${2//[^A-Za-z0-9]/}
             [ "$1" = L ] && case "$2" in *[!$_CPP_SAFE]*) return 1 ;; esac
             _cpp_lit_t="$2"; return 0 ;;
         X) ;;
@@ -1851,9 +1899,8 @@ _cpp_lit() {
     _cpp_unesc "$2" || return 1
     s="$_cpp_u"; _cpp_lit_w="$s"
     # A reader that needs only the decoded text (_cpp_hid_dec) sets _cpp_lit_nosk=1 and skips the
-    # skeleton's awk pass, so decoding a quoted word forks nothing
-    if [ "${_cpp_lit_nosk:-0}" -eq 1 ]; then _cpp_lit_ds="$s"; _cpp_lit_sk=${s//[^A-Za-z0-9]/}
-    else _cpp_drop_spans "$s"; _cpp_lit_ds="$_cpp_ds"; _cpp_lit_sk=${_cpp_ds//[^A-Za-z0-9]/}; fi
+    # span-dropping awk pass, so decoding a quoted word forks nothing
+    if [ "${_cpp_lit_nosk:-0}" -eq 1 ]; then _cpp_lit_ds="$s"; else _cpp_drop_spans "$s"; _cpp_lit_ds="$_cpp_ds"; fi
     n=${#s}
     # (the ANSI-C reader of a -c, shell or value string decodes up to the
     # 1024-character bound _cpp_hid_spans walks; 256 is for the slot words, so a clean 300-character script was
@@ -1946,7 +1993,7 @@ _cpp_lit() {
                         [ "$c" = \$ ] && case "$b" in *\\*) esc=1 ;; esac
                     fi
                     [ "$j" -lt "$n" ] || esc=1
-                    out="$out$b"; i=$((j + 1))
+                    res="$res$b"; i=$((j + 1))
                 elif [ "$nx" = \" ]; then
                     i=$((i + 1)); c=\"   # $"...": read as "..." below
                 else
@@ -1967,23 +2014,23 @@ _cpp_lit() {
                 done
                 [ "$j" -lt "$n" ] || esc=1
                 case "$b" in *[\$\`\\]*) esc=1 ;; esac
-                out="$out$b"; i=$((j + 1)) ;;
+                res="$res$b"; i=$((j + 1)) ;;
             \`) esc=1; i=$((i + 1)) ;;
             \\)
                 nx=${s:$((i + 1)):1}
                 case "$nx" in
                     '') esc=1 ;;              # a trailing backslash
                     $'\n') ;;                 # a backslash-newline: bash drops both
-                    *) out="$out$nx" ;;       # bash drops the backslash and keeps the character
+                    *) res="$res$nx" ;;       # bash drops the backslash and keeps the character
                 esac
                 i=$((i + 2)) ;;
             \'|\$) ;;   # consumed above
-            *) case "$c" in [$_CPP_SAFE]) out="$out$c" ;; *) esc=1 ;; esac   # an unquoted shell-active character
+            *) case "$c" in [$_CPP_SAFE]) res="$res$c" ;; *) esc=1 ;; esac   # an unquoted shell-active character
                i=$((i + 1)) ;;
         esac
     done
     [ "$esc" -eq 0 ] || return 1
-    _cpp_lit_t="$out"
+    _cpp_lit_t="$res"
     return 0
 }
 # _cs_cw: the command word this reader RESOLVES when it leaves pre|wrap for other -- the word behind
@@ -2180,7 +2227,7 @@ _cpp_seg_step() {
                 _cs_esc="inside a string a shell runs, the word after gh is spelled with an escape, expansion or pattern ($_cs_pqw) and $2 follows it, so it may run gh pr $2"
                 _cs_hit=esc; _cs_st=other; return 0
             elif [ "$_cs_st" = gh ] && [ "$2" = pr ]; then
-                _cs_st=pr
+                _cs_st="pr"
                 if [ "$_cs_pskip" -eq 1 ]; then _cs_alt=1; _cs_gap=1; fi   # `-t pr`: also the flag's value
                 _cs_pskip=0
             elif [ "$_cs_st" = pr ] && [ "$2" = pr ] && [ "$_cs_alt" -eq 1 ]; then
@@ -2189,7 +2236,7 @@ _cpp_seg_step() {
                 _cs_st=other
                 if [ "$_cs_cmdpos" -eq 0 ]; then _cs_hit=ment
                 elif [ -n "$_cs_esc" ]; then _cs_hit=esc   # gh spelled with a pending escape or expansion (`~/bin/gh pr create`)
-                elif [ "$_cs_gap" -eq 1 ]; then _cs_hit=lex
+                elif [ "$_cs_gap" -eq 1 ]; then _cs_hit="lex"
                 else _cs_hit=cmd; fi
             else
                 case "$2" in
@@ -2328,8 +2375,6 @@ if [[ -z "$stripped_command" ]]; then
     esac
     exit 0
 fi
-_cpp_nl=$'\n'
-norm_command=${stripped_command//"$_cpp_nl"/;}
 _cpp_matched=0
 devloop_cmd_runs_gh_pr "$stripped_command" '(create|new)' && _cpp_matched=1
 # A REST create -- `gh api` POSTing to repos/<o>/<r>/pulls -- opens a PR with no gh pr create in it.
@@ -2366,7 +2411,7 @@ _cpp_rest=0
 # odd backslash, so the body stays in the command and the lexer is reached -- a false block listed in the
 # Migration line (not cheaply excluded, since the strip is what would have to read the join).
 _cpp_cj="$command"
-case "$command" in *"$_CPP_BNL"*) _cpp_cj=${command//"$_CPP_BNL"/} ;; esac
+case "$command" in *"$_CPP_BNL"*) _cpp_subl "$_CPP_BNL" "" "$command"; _cpp_cj=$_cpp_sl ;; esac
 if [[ "$_cpp_matched" -eq 0 && "$_cpp_api" -eq 0 ]]; then
     # The lexer's top-level words are asked too (_cpp_lex_runs_create), but only when the text could
     # spell a create at all, so an ordinary command never pays for the lexer. The test runs on
@@ -2406,11 +2451,13 @@ if [[ "$_cpp_matched" -eq 0 && "$_cpp_api" -eq 0 ]]; then
                 _cpp_tb=' ;|&="'"'"
                 _cpp_del1 "[^A-Za-z0-9[:space:];|&=]" "$_cpp_cj"; _cpp_pfa=$_cpp_d1
                 _cpp_del1 "[^A-Za-z0-9[:space:];|&='\"]" "$_cpp_cj"; _cpp_pfb=$_cpp_d1
+                # shellcheck disable=SC2101 # the class is inside the outer []
                 case ";$_cpp_pfa;$_cpp_pfb;" in *[[:space:]$_cpp_tb]gh[[:space:]$_cpp_tb]*) ;; *) exit 0 ;; esac
                 unset _cpp_tb _cpp_pfa _cpp_pfb
             fi ;;
         *) [[ "$_cpp_pf" == *gh* && "$_cpp_pf" == *pr* ]] || exit 0 ;;
     esac
+    # shellcheck disable=SC2101 # the class is inside the outer []
     case "$_cpp_pf" in
         *create*|*new*) ;;
         *) case "$command" in *[![:space:]\;\|\&\'\"${_CPP_SAFE}]*) ;; *) exit 0 ;; esac ;;
@@ -2484,6 +2531,7 @@ if [[ "$_cpp_nbytes" -gt 65536 ]]; then
                 exit 0
             fi
             if [[ "$_cpp_prc" -eq 0 ]]; then
+                # shellcheck disable=SC2101 # the class is inside the outer []
                 case "$command" in *[![:space:]\;\|\&\'\"${_CPP_SAFE}]*) ;; *) exit 0 ;; esac
                 hook_payload_unadopted "$payload" "$payload_cwd" && exit 0
                 _cpp_cannot_evaluate "read a command this long" "the command is $_cpp_nbytes bytes (over 64 KB), names gh pr and holds an expansion, pattern or escape that could spell gh pr's subcommand, so it is not read; run gh pr as a short command of its own, with a long body in --body-file"
@@ -2516,6 +2564,7 @@ fi
 # from here on the command is a matched gh pr create: an exit that is neither the allow (0) nor
 # the block (2) -- a bash error the code above never saw -- blocks too
 # A pending non-blocking note is printed with any block, since exit 2 is the path whose stderr the agent sees
+# shellcheck disable=SC2154 # the trap body sets _cpp_x first
 trap '_cpp_x=$?; if [ "$_cpp_x" -ne 0 ] && [ "$_cpp_x" -ne 2 ]; then echo "Pre-PR gate could not evaluate (unexpected exit $_cpp_x); blocking." >&2; exit 2; elif [ "$_cpp_x" -eq 2 ] && [ -n "${HOOK_ADVICE:-}" ]; then printf "%s\n" "$HOOK_ADVICE" >&2; fi' EXIT   # stderr-ok: exit-2 block path
 
 # The on-switch. A directory that positively has no .claude/dev-loop.json (judged without
@@ -2779,7 +2828,7 @@ CPPLEXEOF
             --base=*) nb=$((nb + 1)); val="${w#--base=}" ;;
             -B=*) nb=$((nb + 1)); val="${w#-B=}" ;;   # gh reads -B=x as x
             -B?*) nb=$((nb + 1)); val="${w#-B}" ;;
-            --head|-H) nh=$((nh + 1)); expect=head ;;
+            --head|-H) nh=$((nh + 1)); expect="head" ;;
             --head=*) nh=$((nh + 1)); hval="${w#--head=}" ;;
             -H=*) nh=$((nh + 1)); hval="${w#-H=}" ;;   # gh reads -H=x as x, not =x
             -H?*) nh=$((nh + 1)); hval="${w#-H}" ;;
@@ -2904,7 +2953,7 @@ _cpp_base_head() {
 # when a leg is armed, the head the old rule reads must resolve to the head gated here: a value that
 # does not resolve (the old gate blocked it), or names another commit (the old gate gated that one), blocks
 if [[ "$_cpp_armed" -eq 1 ]]; then
-    _cpp_hv=$(_cpp_base_head "$norm_command")
+    _devloop_nl_semi "$stripped_command"; _cpp_hv=$(_cpp_base_head "$_dl_norm")
     if [[ -n "$_cpp_hv" ]]; then
         _cpp_hv="${_cpp_hv#\"}"; _cpp_hv="${_cpp_hv%\"}"
         _cpp_hv="${_cpp_hv#\'}"; _cpp_hv="${_cpp_hv%\'}"
@@ -3124,7 +3173,7 @@ CPPSCOPEF
     return 0
 }
 _cpp_coverage_leg() {
-local cov_cmd cov_floor cov_obj cov_marker cov_json cov_sha cov_total cov_slug m cov_base cov_mb cov_grace
+local cov_cmd cov_floor cov_marker cov_json cov_sha cov_total cov_slug m cov_base cov_mb cov_grace
 cov_cmd=$(devloop_config gate.coverage.command "")
 [[ -n "$cov_cmd" ]] || return 0
 # the floor as set in the on-disk .claude/dev-loop.json of the main checkout (what devloop_config

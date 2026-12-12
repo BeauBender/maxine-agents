@@ -53,12 +53,14 @@ _cpp_api_field() {
 }
 _cpp_api_word() {
     local r="$2" ct cp cc cr
+    # shellcheck disable=SC2154 # _cpp_dl1, defined by the sourcing hook, sets _cpp_d1
     case "$1" in
         L|S) ;;
-        *) _cpp_unesc "$2" || _cpp_u="?"; r=${_cpp_u//\'/}; r=${r//\"/} ;;
+        *) _cpp_unesc "$2" || _cpp_u="?"; _cpp_dl1 "'" "$_cpp_u"; _cpp_dl1 '"' "$_cpp_d1"; r=$_cpp_d1 ;;
     esac
     case "$_ca_st" in
         0)
+            # shellcheck disable=SC2154 # _cpp_bn sets _cpp_bns; it lives in the hook that sources this file
             if [ "$1" != A ] && { _cpp_bn "$r"; [ "$_cpp_bns" = gh ]; }; then
                 _ca_st=1; _ca_gv=0; if [ "$_ca_pre" -eq 0 ]; then _ca_cmdpos=1; else _ca_cmdpos=0; fi
                 return 0

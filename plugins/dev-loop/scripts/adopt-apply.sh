@@ -467,8 +467,10 @@ _aa_adopt_section() {
     # the file's own stops and approval rules in force: the rule adds to
     # them, it does not replace them.
     echo "- **Keep going** (in addition to any stop or approval this file requires elsewhere): When a step doesn't need my input, keep going; put status notes in the same message as your next action; stop and ask only when you can't continue without me, or before anything destructive or a one-way door you have low confidence in."
-    echo "- **Adoption intensity:** see \`adopt.intensity\` in \`.claude/dev-loop.json\`;"
-    echo "  re-run \`/maxine-agents:adopt\` to change it."
+    if [ "$aa_names_intensity" = "true" ]; then
+        echo "- **Adoption intensity:** see \`adopt.intensity\` in \`.claude/dev-loop.json\`;"
+        echo "  re-run \`/maxine-agents:adopt\` to change it."
+    fi
     echo "- **Main session delegates** (the main session only; subagents do the work themselves): the main session plans, briefs, reviews, accepts and merges; every authored code, test or doc change, survey and log read goes to a subagent at the routed tier. It does itself only conversational and planning turns, a single known-target lookup, kanban/git/merge mechanics, the acceptance gate, ranged diff reads, privileged-tool steps, and work in a session with no Agent tool."
     echo "- **Machine state** (\`.claude/.*\` logs/telemetry/ledgers) is gitignored."
     echo "<!-- /dev-loop:adopt -->"
@@ -489,6 +491,13 @@ _aa_claude_md_stage() {
         esac
     fi
     _aa_detect
+    # The sentence points at a key; name it only when this run writes it or the config already holds it.
+    aa_names_intensity=false
+    if [ -n "$intensity" ]; then
+        aa_names_intensity=true
+    elif [ -f "$config_path" ] && [ -n "$(_devloop_getpath "$(cat "$config_path" 2>/dev/null)" adopt.intensity 2>/dev/null)" ]; then
+        aa_names_intensity=true
+    fi
     gate_cmd=$(_aa_gate_command)
     tools=$(_aa_toolchains)
     name=$(basename "$repo_root")

@@ -34,6 +34,7 @@ command -v gh >/dev/null 2>&1 || {
 # cloud sessions). No lib is a failed read: not proven merged. The -r test comes first: under set -e,
 # bash 3.2 exits the whole script (rc 1, no message) when `.` cannot find its file, even inside `if !`.
 _vm_lib="$(dirname "$0")/../lib/gh-pr-rest.sh"
+# shellcheck source=../lib/gh-pr-rest.sh
 if [ ! -r "$_vm_lib" ] || ! . "$_vm_lib" 2>/dev/null; then
     echo "verify-merged: FAIL -- lib/gh-pr-rest.sh is missing, so the PR state cannot be read. Cannot confirm merge -- treating as NOT merged." >&2
     exit 2

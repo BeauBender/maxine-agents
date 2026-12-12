@@ -425,6 +425,7 @@ swarm_latest=$(printf '%s\n' "$swarm_raw" | awk -F'\t' '
 ')
 if [ -n "$swarm_latest" ]; then
     _tab=$(printf '\t')
+    # shellcheck disable=SC2034 # the read names every field of the record; sw_cards is not used here
     while IFS="$_tab" read -r _ev _ts sw_id sw_kind sw_target sw_cards sw_members _sw_seq sw_metric; do
         [ -n "$sw_id" ] || continue
         sw_done=0; sw_total=0; sw_sum=0; sw_actual=""

@@ -23,6 +23,8 @@ the rest) and prints one line per check:
 1. Run the command above from the repo root.
 2. Summarize for the user: lead with anything that **WARN**ed and the concrete fix
    (usually a `.claude/dev-loop.json` key to set), then confirm the rest is healthy.
+   When the closing line says git is unavailable, give the user the fix and say the other checks did not run;
+   do not say the rest is healthy; run the doctor again after git is installed.
 3. If the script exits non-zero (a hard error, not a WARN), surface its stderr
    verbatim — do **not** report success.
 

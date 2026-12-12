@@ -697,6 +697,7 @@ for c in '"gh" pr merge 5 -R o/adopted' "'gh' pr merge 5 -R o/adopted" "g''h pr 
 done
 out=$(hookj "$grt" "cat > n <<EOF${nl}it's done${nl}EOF${nl}gh pr merge 5 -R o/adopted --body-file n # don't" "$plainr" "$workc"); rc=$?
 expect "guard: a merge between two apostrophes (a heredoc, a comment) is not dropped as body text" 2 "$rc" "the merge names" "$out"
+# shellcheck disable=SC2088 # a literal ~ in the command text the guard reads
 for c in "gh pr merge 5 --squash \\${nl}  -R o/adopted" "~/bin/gh pr merge 5 -R o/adopted" "./gh pr merge 5 -R o/adopted"; do
     out=$(hookj "$grt" "$c" "$plainr" "$workc"); rc=$?
     expect "guard: [$c] from an unadopted repo (adopted session) blocks" 2 "$rc" "the merge names" "$out"

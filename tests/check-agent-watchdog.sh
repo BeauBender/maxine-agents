@@ -1057,6 +1057,7 @@ check_rc "LOOP238: watch --once over a record with non-digit numerics does not c
 out=$(aw probe q1 2>&1); rc=$?
 case "$rc" in 0|20|21|22|23|24) rc=0 ;; *) rc="crash:$rc" ;; esac
 check_rc "LOOP238: probe over a record with non-digit numerics does not crash" 0 "$rc"
+# shellcheck disable=SC2010 # the names are this test's own PWN- markers
 leaked=$(ls "$REPO" 2>/dev/null | grep '^PWN-' | tr '\n' ' ')
 check_empty "LOOP238: no command embedded in a record numeric ran" "$leaked"
 check_contains "LOOP238: a non-digit spawn_ts reads as missing (age 0m, not a garbage age)" "age=0m" "$out"
@@ -1144,6 +1145,7 @@ check_contains "LOOP242: first-key spawn_ts abc, later pass: stalled" "stalled f
 awlib="$tmp/aw-lib.sh"
 sed -n '/^_aw_clean() /p;/^_aw_put() {/,/^}/p;/^_aw_del() {/,/^}/p' "$wd" > "$awlib"
 (
+    # shellcheck source=/dev/null # functions cut from the watchdog into a scratch file at run time
     . "$awlib"
     n1=$(_aw_del '{"reason":"x","agent":"a","state":"done"}' reason)
     n2=$(_aw_del '{"reason":"x"}' reason)

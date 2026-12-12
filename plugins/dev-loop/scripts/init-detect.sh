@@ -70,6 +70,20 @@ _id_lib_dir=$(cd "$_id_dir/../lib" && pwd)
 
 note() { echo "init-detect: NOTE — $1" >&2; }
 
+# Every probe below asks git; say once, plainly, when git cannot answer, then carry on with the degraded report.
+# git's own output is never echoed: only whether it names xcode-select and whether an executable git is on PATH.
+_git_out=$(git --version 2>&1 </dev/null); _git_rc=$?
+if [ "$_git_rc" -ne 0 ]; then
+    case "$_git_out" in
+        (*xcode-select*) echo "init-detect: git on this Mac is the placeholder for Apple's command line tools: run \`xcode-select --install\`" >&2 ;;
+        (*) if (hash -r; command -v git >/dev/null 2>&1); then
+                echo "init-detect: git is on PATH but \`git --version\` fails: run it to see why" >&2
+            else
+                echo "init-detect: git is not on PATH: install git (the README lists it as required)" >&2
+            fi ;;
+    esac
+fi
+
 repo_root=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -318,7 +332,7 @@ echo "EXISTING_CONFIG=$existing_config"
 # --- AGENTS.md -----------------------------------------------------------------
 agents_md=absent
 if [ -L "$repo_root/AGENTS.md" ]; then agents_md=symlink
-elif [ -e "$repo_root/AGENTS.md" ]; then agents_md=file
+elif [ -e "$repo_root/AGENTS.md" ]; then agents_md="file"
 fi
 echo "AGENTS_MD=$agents_md"
 
@@ -534,12 +548,17 @@ if [ -z "$cadence_configured" ]; then
         "off:off (every scheduled skill's mode is off)"
 fi
 
+# The dialog highlights the first option, so the answer the text recommends for this repo goes first.
+md_yes="yes:Durable, cross-machine (memory.shared: true)"
+md_no="no:Machine-local only (doctor will show a WARNING)"
+md_first="$md_yes"; md_second="$md_no"
+if [ "$gh_issues_enabled" = "true" ] || { [ "$gh_issues_enabled" = "unknown" ] && [ "$origin_is_github" = "true" ]; }; then md_first="$md_no"; md_second="$md_yes"; fi
 printf 'QUESTION=%s\t%s\t%s\t%s\t%s\n' \
     "memory_durability" \
     "Memory durability" \
     "Should this repo's memories follow you across machines? If yes, the Stop hook commits .claude/memory/ and pushes it straight to your protected branch (for example main), unreviewed. Recommended: no if GitHub Issues is your kanban (issue text can reach memory)." \
-    "yes:Durable, cross-machine (memory.shared: true)" \
-    "no:Machine-local only (doctor will show a WARNING)"
+    "$md_first" \
+    "$md_second"
 
 if [ "$swift_detected" = "true" ]; then
     printf 'QUESTION=%s\t%s\t%s\t%s\t%s\n' \

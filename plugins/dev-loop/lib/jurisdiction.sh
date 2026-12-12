@@ -162,6 +162,7 @@ JURLEXEOF
         raw="${TV[i+1]:-}"
         case "$raw" in ''|-*) return 1 ;; esac
         if [[ "$raw" =~ $re_bad ]]; then return 1; fi
+        # shellcheck disable=SC2088 # the patterns match a literal leading ~
         case "$raw" in
             "~"|"~/"*) [ "${TA[i+1]:-}" = L ] || return 1 ;;   # bash expands no quoted ~
             "~"*) return 1 ;;
@@ -170,6 +171,7 @@ JURLEXEOF
         # name up there first, so its link is not provable from the payload cwd when an absolute
         # entry holds that name, or an entry is not a literal absolute path
         if [ -n "${_JUR_CDPATH_STRICT:-}" ] && [ -n "${CDPATH:-}" ]; then
+            # shellcheck disable=SC2088 # the patterns match a literal leading ~
             case "$raw" in
                 /*|"~"|"~/"*|.|..|./*|../*) ;;
                 *) _jur_cdpath_may_hold "$raw" && return 1 ;;
@@ -240,6 +242,7 @@ _jur_cdpath_may_hold() {
 # other bash builtin and keyword is listed and returns 1; a word in neither list is taken
 # for an external command (every bash 5.2 builtin is listed).
 _jur_word_ok() {
+    # shellcheck disable=SC1010 # the patterns name shell keywords as words
     case "$1" in
         '['|:) return 0 ;;
         ''|-*) return 1 ;;
@@ -363,6 +366,7 @@ hook_in_jurisdiction() {
     [ "$r" -eq 0 ] || return 1
     root_common=$(_jurisdiction_common_dir "$canon_root"); r=$?
     if [ "$r" -eq 2 ]; then
+        # shellcheck disable=SC2034 # read by the hook that sources this file
         HOOK_EVAL_STEP="read the repo identity of $canon_root"; HOOK_EVAL_ERR="$root_common"; return 2
     fi
     [ "$r" -eq 0 ] || return 1

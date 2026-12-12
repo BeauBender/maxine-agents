@@ -1,0 +1,17 @@
+# .shellcheckrc -- repo-wide ShellCheck options (LOOP80). The gate is
+# tests/check-shellcheck.sh: `shellcheck --severity=warning` over every tracked
+# shell script, so a warning fails the suite exactly like a failing test.
+# A code is disabled here only when it is noise everywhere in this codebase for
+# one stated reason, written above its line. Everything else is disabled next
+# to the line it concerns, as `# shellcheck disable=SCnnnn # reason`. Every
+# script names its dialect itself (a bash shebang, or `# shellcheck shell=bash`
+# as the first line of a sourced lib), so no `shell=` override lives here.
+#
+# Resolve sourced files relative to the sourcing script and follow them, so a
+# single file gets the same analysis as the whole list on one command line.
+source-path=SCRIPTDIR
+external-sources=true
+
+# SC2319 ($? after a condition): the tests report a row with
+# `[ cond ]; report "row" $?`, where $? is the condition's status on purpose.
+disable=SC2319

@@ -302,6 +302,7 @@ _pm_run_inner() {
 # resolve origin/<default> to ONE sha, trust-check it, worktree --detach, run (PM_TIMEOUT, default 1200 s), delete new unreferenced
 # tags. Exit 75 (EX_TEMPFAIL, superseded) is retried once from a fresh fetch; a second 75 fails. Sets PM_STATUS = ran | busy |
 # untrusted | nothing and PM_SHA; rc 0 ok/busy/untrusted/nothing, rc 1 failure (one loud stderr line naming the command to re-run).
+# shellcheck disable=SC2034 # the PM_* variables are this function's results; the caller reads PM_STATUS and PM_UNTRUSTED_MSG
 devloop_postmerge_run() {
     local trusted="${1:-}" nowait="${2:-0}" rc
     PM_STATUS=nothing; PM_FAIL=""; PM_SHA=""; PM_UNTRUSTED_WHY=""; PM_UNTRUSTED_MSG=""; PM_PENDING_PR=""; PM_PENDING_TAGS=""

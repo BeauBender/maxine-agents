@@ -102,7 +102,7 @@ rec a3 running $((now - 3600))
 out=$(run_cap show)
 check_contains "a record with no heartbeat past the stale window does not count" "live=2" "$out"
 
-rec a4 done "$now"
+rec a4 "done" "$now"
 printf 'not json\n' > "$ledger/a5.json"
 out=$(run_cap show)
 check_contains "finished and malformed records do not count" "live=2" "$out"

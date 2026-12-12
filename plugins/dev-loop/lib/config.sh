@@ -364,6 +364,7 @@ _devloop_gh_real_on_path() {
         [ -n "$d" ] || d=.
         { [ -f "$d/gh" ] && [ -x "$d/gh" ]; } || continue
         l1=""; l2=""
+        # shellcheck disable=SC2034 # l1 is the first line, read only to reach the second
         { IFS= read -r l1; IFS= read -r l2; } 2>/dev/null < "$d/gh" || true
         [ "$l2" = "# devloop-gh-translator" ] && continue
         return 0

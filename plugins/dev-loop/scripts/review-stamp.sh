@@ -415,6 +415,7 @@ _rs_dtips() {
 
 _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <amended_from> <diffstat>
     local out="$1" head="$2" base="$3" card="$4" pf="$5" af="$6" from="$7" ds="$8"
+    # shellcheck disable=SC2034 # declared local and unread; the declaration keeps a callee's io out of the global scope
     local ver bo=0 rec io n a first p b
     ver=$(_devloop_getpath "$(cat "$_rs_dir/../.claude-plugin/plugin.json" 2>/dev/null)" version)
     [ -n "$ver" ] || ver="unknown"
