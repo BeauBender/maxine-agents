@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-adopt-scan.sh -- selftest for
-# plugins/dev-loop/scripts/adopt-scan.sh (LOOP67), the backlog seeder of
+# plugins/maxine-agents/scripts/adopt-scan.sh (LOOP67), the backlog seeder of
 # `/maxine-agents:adopt`.
 #
 # Hermetic: throwaway bare-origin + work-clone fixtures (the same shape
@@ -25,16 +25,16 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-scan="$repo_root/plugins/dev-loop/scripts/adopt-scan.sh"
+scan="$repo_root/plugins/maxine-agents/scripts/adopt-scan.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
@@ -44,9 +44,9 @@ trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EX
 # ever need one (none do today -- the open-issues source is deliberately
 # untested against a fake gh: `gh auth status` against a shim proves
 # nothing a real runner would reproduce).
-PATH="$DEVLOOP_PATH_SANS_GH"
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 export PATH
-export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/dev-loop"
+export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/maxine-agents"
 
 fails=0
 total=0
@@ -75,10 +75,10 @@ make_repo() {
     git -C "$work" remote add origin "$origin"
     mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done"
     mkdir -p "$work/.claude"
-    printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+    printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
     printf '%s\n' '.claude/.*.jsonl' > "$work/.gitignore"
     : > "$work/.keep"
-    git -C "$work" add -- kanban .claude/dev-loop.json .gitignore .keep
+    git -C "$work" add -- kanban .claude/maxine-agents.json .gitignore .keep
     git -C "$work" commit -q -m "fixture: initial commit"
     git -C "$work" push -q -u origin main
     (cd "$work" && pwd -P)
@@ -415,14 +415,14 @@ grep -q '^api repos/fork-owner/proj/issues?' "$gh12_log" \
     && ok "T12: kanban.repo unset -> the open-issues source asks origin's repo (fork-owner/proj)" \
     || bad "T12: expected 'api repos/fork-owner/proj/issues' (calls: $(tr '\n' '|' < "$gh12_log"))"
 grep -q 'upstream-owner' "$gh12_log" && bad "T12: the parent repo must not be consulted: $(cat "$gh12_log")" || ok "T12: the parent repo is never consulted"
-printf '{"kanban":{"source":"files","repo":"tracker-owner/tracker"},"cardPrefixes":["FIX"]}' > "$r12/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files","repo":"tracker-owner/tracker"},"cardPrefixes":["FIX"]}' > "$r12/.claude/maxine-agents.json"
 : > "$gh12_log"
 # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out12b=$(PATH="$gh12:$PATH" FAKE_GH_LOG="$gh12_log" "$scan" --repo-root "$r12" --source files 2>&1)
 grep -q '^api repos/tracker-owner/tracker/issues?' "$gh12_log" \
     && ok "T12: a configured kanban.repo still wins over origin" \
     || bad "T12: expected 'api repos/tracker-owner/tracker/issues' (calls: $(tr '\n' '|' < "$gh12_log"))"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$r12/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$r12/.claude/maxine-agents.json"
 git -C "$r12" remote set-url origin "$tmp/no-slug-origin.git"
 : > "$gh12_log"
 # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log

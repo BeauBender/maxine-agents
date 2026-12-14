@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-merge-queue.sh -- selftest for
-# plugins/dev-loop/scripts/merge-queue.sh (AI-team S4), driven with the
+# plugins/maxine-agents/scripts/merge-queue.sh (AI-team S4), driven with the
 # fake-gh PR surface + a real bare origin, files-backend kanban.
 #
 #   - add: enqueue + dedup + status; lane -> queued; vsm merge_queued.
@@ -23,7 +23,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 mq="$plugin_root/scripts/merge-queue.sh"
 lane="$plugin_root/scripts/swarm-lane.sh"
 claim="$plugin_root/scripts/claim-card.sh"
@@ -31,19 +31,19 @@ export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
 
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-merge-queue-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -96,7 +96,7 @@ git -C "$work" config user.name "MQ Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/kanban/backlog" "$work/kanban/done" "$work/src"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"],"gate":{"test":"./gate-ok.sh"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"],"gate":{"test":"./gate-ok.sh"}}' > "$work/.claude/maxine-agents.json"
 cat > "$work/gate-ok.sh" <<'EOF'
 #!/bin/bash
 echo "gate ran in $(pwd) at $(git rev-parse HEAD)" >> "${GATE_LOG:?}"
@@ -123,15 +123,15 @@ export VSM_LOG="$tmp/vsm.jsonl"
 # for every scenario except the dedicated one at the end, so a 5 % roll can
 # never file a SAMPLE card into an unrelated scenario's backlog.
 export RECEIPT_DIR="$tmp/receipts"
-export DEVLOOP_RISK_SAMPLERATE_L=0 DEVLOOP_RISK_SAMPLERATE_M=0
+export MAXINE_AGENTS_RISK_SAMPLERATE_L=0 MAXINE_AGENTS_RISK_SAMPLERATE_M=0
 # CI checks (merge.ciChecks, default wait): the fake gh answers "no checks
 # reported" unless a scenario cans pr-checks.json, so the grace window is 0
 # (no 90 s sleep per scenario) and the poll is 1 s for the pending->pass case.
-export DEVLOOP_MERGE_CIGRACESECONDS=0 DEVLOOP_MERGE_CIPOLLSECONDS=1
+export MAXINE_AGENTS_MERGE_CIGRACESECONDS=0 MAXINE_AGENTS_MERGE_CIPOLLSECONDS=1
 # LOOP136: the queue now runs guard-risk-tier.sh's legs before its merge. The
 # pre-existing scenarios predate the review leg: pin it off here and let the
 # LOOP136 section at the end turn it back on.
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]'
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]'
 run_mq() { (cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files "$mq" "$@" 2>&1); }
 
 # =============================================================================
@@ -152,7 +152,7 @@ lane_line=$(cd "$work" && "$lane" get FIXA)
 check_contains "lane -> queued" '"state":"queued"' "$lane_line"
 check_contains "vsm merge_queued emitted" '"phase":"merge_queued"' "$(cat "$VSM_LOG" 2>/dev/null)"
 # The card id becomes a path segment of the queue's worktree, so anything but a plain id is refused before the queue.
-mq_qf="$(git -C "$work" rev-parse --absolute-git-dir)/devloop/swarm/merge-queue.txt"
+mq_qf="$(git -C "$work" rev-parse --absolute-git-dir)/maxine-agents/swarm/merge-queue.txt"
 for bad_id in '../x' 'a/b' '-x' 'a b'; do
     before=$(cksum < "$mq_qf")
     out=$(run_mq add "$bad_id" lane-a); rc=$?
@@ -172,7 +172,7 @@ fixa_q=$(git -C "$work" rev-parse --verify -q lane-a)
 
 # no PR exists yet, so the queue creates it -- and with access.lockConversations on it locks it (LOOP118)
 : > "$gh_state/pr-absent"
-out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files DEVLOOP_ACCESS_LOCKCONVERSATIONS=true "$mq" process-one 2>&1); rc=$?
+out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true "$mq" process-one 2>&1); rc=$?
 check_rc "process-one merges (rc 0)" 0 "$rc"
 check_contains "reports merged with the PR number" "merged FIXA (PR #42" "$out"
 grep -q '^pr create' "$gh_state/calls.log" 2>/dev/null \
@@ -243,7 +243,7 @@ check_contains "conflict names the card, branch, and files" "conflict FIXB lane-
     || report "branch must be left on its pre-rebase tip" 1
 lane_line=$(cd "$work" && "$lane" get FIXB)
 check_contains "conflict lane -> rework" '"state":"rework"' "$lane_line"
-[ ! -d "$work/.git/devloop/swarm/merge.lock" ] \
+[ ! -d "$work/.git/maxine-agents/swarm/merge.lock" ] \
     && report "lock released after conflict" 0 \
     || report "lock must be released" 1
 
@@ -255,7 +255,7 @@ printf 'lane-c\n' > "$work/src/f3.txt"
 git -C "$work" add -A && git -C "$work" commit -q -m "lane c"
 git -C "$work" checkout -q main
 run_mq add FIXC lane-c >/dev/null
-out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files DEVLOOP_GATE_TEST='echo LOOP384-RED-OUT; echo LOOP384-RED-ERR >&2; exit 3' "$mq" process-one 2>&1); rc=$?
+out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_GATE_TEST='echo LOOP384-RED-OUT; echo LOOP384-RED-ERR >&2; exit 3' "$mq" process-one 2>&1); rc=$?
 check_rc "gate-red exits 11" 11 "$rc"
 check_contains "gate-red names the card" "gate-failed FIXC lane-c" "$out"
 fixc_marks=$(grep '"card":"FIXC"' "$VSM_LOG" | grep -o '"phase":"[a-z_]*"' | tr '\n' ' ')
@@ -290,14 +290,14 @@ out=$(run_mq process-one); rc=$?
 check_rc "empty queue exits 12" 12 "$rc"
 
 run_mq add FIXD lane-c >/dev/null
-mkdir -p "$work/.git/devloop/swarm/merge.lock"
-printf '%s\n' "$$" > "$work/.git/devloop/swarm/merge.lock/pid"
-date -u +%s > "$work/.git/devloop/swarm/merge.lock/ts"
+mkdir -p "$work/.git/maxine-agents/swarm/merge.lock"
+printf '%s\n' "$$" > "$work/.git/maxine-agents/swarm/merge.lock/pid"
+date -u +%s > "$work/.git/maxine-agents/swarm/merge.lock/ts"
 out=$(run_mq process-one); rc=$?
 check_rc "a LIVE holder's lock refuses (rc 13)" 13 "$rc"
-printf '999999\n' > "$work/.git/devloop/swarm/merge.lock/pid"
-printf '1000000\n' > "$work/.git/devloop/swarm/merge.lock/ts"
-out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files DEVLOOP_GATE_TEST=false "$mq" process-one 2>&1); rc=$?
+printf '999999\n' > "$work/.git/maxine-agents/swarm/merge.lock/pid"
+printf '1000000\n' > "$work/.git/maxine-agents/swarm/merge.lock/ts"
+out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_GATE_TEST=false "$mq" process-one 2>&1); rc=$?
 check_rc "a stale (old + dead-pid) lock is stolen and processing proceeds" 11 "$rc"
 check_contains "the steal is announced" "stealing a stale lock" "$out"
 
@@ -315,7 +315,7 @@ run_mq add FIXE lane-e >/dev/null
 # not a code defect -- it must NOT come back as 11, which swarm-pull routes
 # to implementer rework.
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "a post-gate infra failure exits 14, never 11 (11 means the CODE is wrong)" 14 "$rc"
 check_contains "the infra failure explains itself" "ship-finish failed" "$out"
 case "$out" in
@@ -332,7 +332,7 @@ printf 'lane-f\n' > "$work/src/f6.txt"
 git -C "$work" add -A && git -C "$work" commit -q -m "lane f"
 git -C "$work" checkout -q main
 run_mq add FIXF lane-f >/dev/null
-out=$(cd "$work" && KANBAN_SOURCE=files DEVLOOP_GATE_TEST=true PATH="$DEVLOOP_PATH_SANS_GH" \
+out=$(cd "$work" && KANBAN_SOURCE=files MAXINE_AGENTS_GATE_TEST=true PATH="$MAXINE_AGENTS_PATH_SANS_GH" \
     "$mq" process-one 2>&1); rc=$?
 check_rc "gh-absent: exits 15 (pushed, not merged), never 0" 15 "$rc"
 check_contains "the notice says PUSHED, not merged" "PUSHED, not merged" "$out"
@@ -360,7 +360,7 @@ git -C "$work" add -A && git -C "$work" commit -q -m "lane g"
 git -C "$work" checkout -q main
 run_mq add FIXG lane-g >/dev/null
 
-lock_dir="$work/.git/devloop/swarm/merge.lock"
+lock_dir="$work/.git/maxine-agents/swarm/merge.lock"
 rm -rf "${lock_dir:?}"
 mkdir -p "$lock_dir"
 before_queue=$(run_mq status)
@@ -385,7 +385,7 @@ mq_lockrow() { # <label> <pid> <ts>
     mkdir -p "$lock_dir"
     printf '%s\n' "$2" > "$lock_dir/pid"
     printf '%s\n' "$3" > "$lock_dir/ts"
-    out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files DEVLOOP_GATE_TEST=false "$mq" process-one 2>&1); rc=$?
+    out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_GATE_TEST=false "$mq" process-one 2>&1); rc=$?
     check_rc "LOOP241 $1: rc 13" 13 "$rc"
     case "$out" in *mid-init*) report "LOOP241 $1: refusal says mid-init" 0 ;; *) report "LOOP241 $1: expected mid-init (got: $out)" 1 ;; esac
     [ ! -e "$work/PWN-ts" ] && report "LOOP241 $1: no payload ran" 0 || report "LOOP241 $1: payload file PWN-ts exists" 1
@@ -417,7 +417,7 @@ rm -rf "${lock_dir:?}" "${work:?}/PWN-ts"
 # prove the lock-refusal path never touches queue state -- drain it here
 # (same head-drop idiom the script itself uses) before starting a fresh
 # scenario.
-mq_qfile="$work/.git/devloop/swarm/merge-queue.txt"
+mq_qfile="$work/.git/maxine-agents/swarm/merge-queue.txt"
 sed 1d "$mq_qfile" > "$mq_qfile.new" 2>/dev/null && mv "$mq_qfile.new" "$mq_qfile"
 
 git -C "$work" checkout -q -b lane-h
@@ -441,7 +441,7 @@ git -C "$work" worktree lock "$lane_h_wt" >/dev/null 2>&1
 (cd "$work" && "$claim" claim FIXH) >/dev/null 2>&1
 run_mq add FIXH lane-h >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "a branch checked out in a locked worktree still merges (rc 0)" 0 "$rc"
 check_contains "reports merged" "merged FIXH" "$out"
 [ -d "$lane_h_wt" ] \
@@ -502,7 +502,7 @@ git -C "$work" push -q origin main
 (cd "$work" && "$claim" claim FIXJ) >/dev/null 2>&1
 run_mq add FIXJ lane-i >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "(a) gh pr merge fails but REST confirms merged -> exit 0" 0 "$rc"
 check_contains "(a) reports merged" "merged FIXJ" "$out"
 check_contains "(a) the message surfaces gh's own stderr, not a bare failure" \
@@ -523,7 +523,7 @@ git -C "$work" add -A && git -C "$work" commit -q -m "lane j"
 git -C "$work" checkout -q main
 run_mq add FIXK lane-j >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "(b) gh pr merge fails, REST confirms NOT merged -> exit 14" 14 "$rc"
 check_contains "(b) reports the classic gh-pr-merge-failed message" "gh pr merge failed for lane-j" "$out"
 check_contains "(b) the message surfaces gh's own stderr" "merge refused (canned)" "$out"
@@ -543,7 +543,7 @@ git -C "$work" add -A && git -C "$work" commit -q -m "lane k"
 git -C "$work" checkout -q main
 run_mq add FIXL lane-k >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "(c) merge fails and REST confirm fails -> exit 14" 14 "$rc"
 check_contains "(c) reports a DISTINCT unverifiable message" \
     "merge state unverifiable for PR #" "$out"
@@ -595,7 +595,7 @@ git -C "$work" push -q origin main
 merges_before=$(grep -c '^pr merge' "$gh_state/calls.log" 2>/dev/null || echo 0)
 run_mq add FIXM lane-m >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_GATE=block "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_GATE=block "$mq" process-one 2>&1); rc=$?
 check_rc "risk cap (block): an H-tier lane is HELD (exit 16), not merged" 16 "$rc"
 check_contains "held message names the card, tier and the human hand-off" "held FIXM lane-m tier=H above cap" "$out"
 check_contains "held message names the remedy" "ship-finish.sh" "$out"
@@ -621,7 +621,7 @@ check_contains "risk cap: vsm risk_tier mark emitted with merge=human" '"phase":
 _fix415_reset_gh
 run_mq add FIXM lane-m >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "risk.gate default (advisory): the H-tier lane merges (exit 0)" 0 "$rc"
 check_contains "the default prints the tier notice" "merging anyway (risk.gate=advisory)" "$out"
 [ -f "$work/kanban/done/FIXM-x.md" ] \
@@ -644,7 +644,7 @@ git -C "$work" commit -q -m "FIXN card"
 git -C "$work" push -q origin main
 run_mq add FIXN lane-n >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_GATE=off "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_GATE=off "$mq" process-one 2>&1); rc=$?
 check_rc "risk.gate=off: the H-tier lane merges (exit 0)" 0 "$rc"
 case "$out" in
     *"above cap"*|*"advisory"*) report "risk.gate=off prints no tier notice" 1 ;;
@@ -671,7 +671,7 @@ git -C "$work" push -q origin main
 merges_before=$(grep -c '^pr merge' "$gh_state/calls.log" 2>/dev/null || echo 0)
 run_mq add FIXSEC lane-sec >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_AUTOMERGECAP=H DEVLOOP_RISK_UNATTENDEDCAP=H "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_AUTOMERGECAP=H MAXINE_AGENTS_RISK_UNATTENDEDCAP=H "$mq" process-one 2>&1); rc=$?
 check_rc "secret hold (cap H, advisory): the lane is HELD (exit 16), not merged" 16 "$rc"
 check_contains "secret hold: the held line names the secret hold" "secret-hold" "$out"
 merges_after=$(grep -c '^pr merge' "$gh_state/calls.log" 2>/dev/null || echo 0)
@@ -706,7 +706,7 @@ git -C "$work" push -q origin main:refs/heads/trunk
 git -C "$work" fetch -q origin 2>/dev/null
 run_mq add FIXTRK lane-trunk >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_AUTOMERGECAP=H DEVLOOP_RISK_UNATTENDEDCAP=H "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_AUTOMERGECAP=H MAXINE_AGENTS_RISK_UNATTENDEDCAP=H "$mq" process-one 2>&1); rc=$?
 check_rc "origin/HEAD -> trunk: the queue classifies against trunk, so the key is HELD (exit 16) (LOOP191)" 16 "$rc"
 check_contains "origin/HEAD -> trunk: lane -> human-gate" '"state":"human-gate"' "$(cd "$work" && "$lane" get FIXTRK)"
 # restore the remote for the cases below: main is the default branch again
@@ -736,7 +736,7 @@ git -C "$work" commit -q -m "FIXUNR card"
 git -C "$work" push -q origin main
 run_mq add FIXUNR lane-unread >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_AUTOMERGECAP=H DEVLOOP_RISK_UNATTENDEDCAP=H "$_mq_copy/scripts/merge-queue.sh" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_AUTOMERGECAP=H MAXINE_AGENTS_RISK_UNATTENDEDCAP=H "$_mq_copy/scripts/merge-queue.sh" process-one 2>&1); rc=$?
 check_rc "unreadable verdict (cap H, advisory): the lane is HELD (exit 16)" 16 "$rc"
 check_contains "unreadable verdict: the held line says why" "no readable risk-tier verdict" "$out"
 rm -rf "${_mq_copy:?}"
@@ -766,7 +766,7 @@ git -C "$work" commit -q -m "FIXO card"
 git -C "$work" push -q origin main
 run_mq add FIXO lane-o >/dev/null
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_RISK_SAMPLERATE_L=100 DEVLOOP_PULLMODE_OWNER=alice "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_RISK_SAMPLERATE_L=100 MAXINE_AGENTS_PULLMODE_OWNER=alice "$mq" process-one 2>&1); rc=$?
 check_rc "sampling: the L lane still merges (exit 0)" 0 "$rc"
 check_contains "sampling: the queue reports the sample" "sampled for human review (SAMPLE-FIXO filed" "$out"
 sample_card=$(ls "$work"/kanban/backlog/SAMPLE-FIXO*.md 2>/dev/null | head -1)
@@ -808,7 +808,7 @@ printf '[{"name":"test-linux","bucket":"fail"},{"name":"validate","bucket":"pass
 _ci_lane FIXP lane-p
 merges_before=$(grep -c '^pr merge' "$gh_state/calls.log" 2>/dev/null || echo 0)
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "ci red: exits 18" 18 "$rc"
 check_contains "ci red: names the card, branch and the failing check" "ci-failed FIXP lane-p -- PR #42 checks red: test-linux (fail)" "$out"
 merges_after=$(grep -c '^pr merge' "$gh_state/calls.log" 2>/dev/null || echo 0)
@@ -842,7 +842,7 @@ printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
 printf '[{"name":"test-linux","bucket":"pass"},{"name":"validate","bucket":"skipping"}]' > "$gh_state/pr-checks-then.json"
 _ci_lane FIXQ lane-q with-card
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_MERGE_CITIMEOUTMINUTES=1 "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_MERGE_CITIMEOUTMINUTES=1 "$mq" process-one 2>&1); rc=$?
 check_rc "ci pending->pass (merge.ciTimeoutMinutes=1): merges (exit 0)" 0 "$rc"
 calls=$(cat "$gh_state/pr-checks-calls" 2>/dev/null || echo 0)
 [ "$calls" -ge 2 ] && report "ci pending->pass: the checks were polled (>= 2 reads, got $calls)" 0 || report "ci pending->pass: expected >= 2 checks reads, got $calls" 1
@@ -952,7 +952,7 @@ w_runs=$(grep -c "at $lane_w_head" "$GATE_LOG" 2>/dev/null); w_runs=${w_runs:-0}
 _ci_reset
 _ci_lane FIXS lane-s
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_MERGE_CICHECKS=require DEVLOOP_MERGE_CITIMEOUTMINUTES=0 "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_MERGE_CICHECKS=require MAXINE_AGENTS_MERGE_CITIMEOUTMINUTES=0 "$mq" process-one 2>&1); rc=$?
 check_rc "no checks + require: exits 17" 17 "$rc"
 check_contains "no checks + require: says why" "reports no checks (none) and merge.ciChecks=require" "$out"
 lane_line=$(cd "$work" && "$lane" get FIXS)
@@ -962,7 +962,7 @@ check_contains "no checks + require: lane -> ci-wait" '"state":"ci-wait"' "$lane
 _ci_reset
 _ci_lane FIXT lane-t with-card
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "no checks + wait (default): merges (exit 0)" 0 "$rc"
 check_contains "no checks + wait: prints the notice" "reports no CI checks (none); merging on the local gate alone (merge.ciChecks=wait)" "$out"
 [ -f "$work/kanban/done/FIXT-x.md" ] && report "no checks + wait: card finalized" 0 || report "no checks + wait: FIXT should be in kanban/done" 1
@@ -974,7 +974,7 @@ _ci_reset
 _ci_lane FIXT2 lane-t2 with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "checks read fails + wait: merges (exit 0)" 0 "$rc"
 check_contains "checks read fails + wait: the notice says unavailable" "reports no CI checks (unavailable: REST checks read failed (rc=1)); merging on the local gate alone" "$out"
 grep -q '^api repos/.*/commits/[0-9a-f]*/check-runs?per_page=100&page=1 ' "$gh_state/calls.log" \
@@ -987,7 +987,7 @@ _ci_reset
 printf '[{"name":"test-linux","bucket":"fail"}]' > "$gh_state/pr-checks.json"
 _ci_lane FIXU lane-u with-card
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_MERGE_CICHECKS=off "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_MERGE_CICHECKS=off "$mq" process-one 2>&1); rc=$?
 check_rc "ciChecks=off: merges (exit 0)" 0 "$rc"
 [ ! -f "$gh_state/pr-checks-calls" ] && report "ciChecks=off: the checks were never read" 0 || report "ciChecks=off: the queue must not read checks when off" 1
 case "$out" in
@@ -1006,7 +1006,7 @@ _ci_reset
 _ci_lane FIXL136A lane-v with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP136 (a): stamped by the queue, pinned merge -> exit 0" 0 "$rc"
 mline=$(grep '^pr merge' "$gh_state/calls.log" | head -1)
 case "$mline" in
@@ -1017,7 +1017,7 @@ _ci_reset
 _ci_lane FIXL136B lane-w with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_GATE_PRREQUIRES='["tests-green","review-clean"]' "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green","review-clean"]' "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP136 (b): no review stamp -> exit 19" 19 "$rc"
 check_contains "LOOP136 (b): names the review reason" "review panel not clean" "$out"
 grep -q '^pr merge' "$gh_state/calls.log" 2>/dev/null && report "LOOP136 (b): gh pr merge must not run" 1 || report "LOOP136 (b): gh pr merge never ran" 0
@@ -1028,7 +1028,7 @@ _ci_reset
 _ci_lane FIXL136C lane-x with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_GATE_MERGE=false "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_GATE_MERGE=false "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP136 (c): merge-gate.sh red (gate.merge fails) -> exit 11, never merged" 11 "$rc"
 check_contains "LOOP136 (c): names the merge-gate" "gate-failed FIXL136C lane-x (merge-gate)" "$out"
 grep -q '^pr merge' "$gh_state/calls.log" 2>/dev/null && report "LOOP136 (c): gh pr merge must not run" 1 || report "LOOP136 (c): gh pr merge never ran" 0
@@ -1042,7 +1042,7 @@ _ci_reset
 _ci_lane FIXL136E lane-e2 with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_GATE_MERGE='exit 2' "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_GATE_MERGE='exit 2' "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP136 (c2): gate exits 2 -> merge-queue exit 11" 11 "$rc"
 lane_line=$(cd "$work" && "$lane" get FIXL136E)
 check_contains "LOOP136 (c2): lane -> rework (not queued)" '"state":"rework"' "$lane_line"
@@ -1051,16 +1051,16 @@ _ci_reset
 # (c3) LOOP384: the gate log cannot be written (a directory sits at its path) -> still exit 11, the fallback
 # message, and no shell error line ("Is a directory") leaks into the output
 _ci_lane FIXL384S lane-s3 with-card
-mkdir -p "$work/.git/devloop/swarm/gate-FIXL384S.log"
+mkdir -p "$work/.git/maxine-agents/swarm/gate-FIXL384S.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true DEVLOOP_GATE_MERGE=false "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_GATE_MERGE=false "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP384 (c3): unwritable gate log, red gate -> exit 11" 11 "$rc"
 check_contains "LOOP384 (c3): the fallback message" "gate-failed FIXL384S lane-s3 (merge-gate) -- output not saved; last line:" "$out"
 case "$out" in
     *"Is a directory"*) report "LOOP384 (c3): the shell's own error line leaked: $out" 1 ;;
     *) report "LOOP384 (c3): no shell error line in the output" 0 ;;
 esac
-rm -rf "${work:?}/.git/devloop/swarm/gate-FIXL384S.log"
+rm -rf "${work:?}/.git/maxine-agents/swarm/gate-FIXL384S.log"
 _ci_reset
 
 # (d) item 11: a refusal because main changed a path outside merge.allowedDrift is transient -> lane queued, exit 14
@@ -1080,7 +1080,7 @@ _ci_reset
 _ci_lane FIXL136D lane-d1 with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST="$tmp/gate-advance.sh" "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST="$tmp/gate-advance.sh" "$mq" process-one 2>&1); rc=$?
 check_rc "LOOP136 (d): main moved after the gate -> exit 14 (re-add)" 14 "$rc"
 check_contains "LOOP136 (d): says deferred, naming behind-main" "merge-deferred FIXL136D" "$out"
 lane_line=$(cd "$work" && "$lane" get FIXL136D)
@@ -1118,7 +1118,7 @@ chmod +x "$gh_wrap/gh"
 _ci_lane FIXFORK lane-fork with-card
 : > "$gh_state/calls.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_wrap:$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "fork: process-one merges (exit 0)" 0 "$rc"
 for want_call in \
     '^pr create -R fork-owner/proj --title ' \
@@ -1148,7 +1148,7 @@ printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
 _ci_lane FIXFORK2 lane-fork2 with-card
 : > "$tmp/gh-env.log"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_wrap:$gh_bin:$PATH" KANBAN_SOURCE=files \
-    DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+    MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
 check_rc "fork: merge-failed-but-merged still continues (exit 0)" 0 "$rc"
 grep -q '^GH_REPO=fork-owner/proj api repos/{owner}/{repo}/pulls/42 ' "$tmp/gh-env.log" \
     && report "fork: the REST merged-confirm runs with GH_REPO=fork-owner/proj" 0 \
@@ -1184,7 +1184,7 @@ _l213_case() { # _l213_case <label> <card> <branch> <mode> [state-file-to-touch]
     case "$4" in nocreate) : > "$gh_state/pr-absent" ;; *) rm -f "$gh_state/pr-absent" ;; esac
     : > "$gh_state/calls.log"
     out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" L213_MODE="$4" PATH="$_l213_wrap:$gh_bin:$PATH" KANBAN_SOURCE=files \
-        DEVLOOP_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
+        MAXINE_AGENTS_GATE_TEST=true "$mq" process-one 2>&1); rc=$?
     check_rc "LOOP213 $1: no PR number -> exit 15 (no PR plane)" 15 "$rc"
     check_contains "LOOP213 $1: says the branch is PUSHED, not merged" "PUSHED, not merged" "$out"
     [ -f "$work/kanban/done/$2-x.md" ] && report "LOOP213 $1: the card must not be moved to done" 1 || report "LOOP213 $1: the card was not moved to done" 0
@@ -1233,32 +1233,32 @@ chmod +x "$mq_gshim/git"
 git -C "$work" checkout -q main
 # the scenarios above leave the local main diverged from origin's: start this one from origin's main
 git -C "$work" fetch -q origin main && git -C "$work" reset -q --hard refs/remotes/origin/main
-mkdir -p "$work/plugins/dev-loop"
-cat "$plugin_root/defaults.json" > "$work/plugins/dev-loop/defaults.json"
-git -C "$work" add plugins/dev-loop/defaults.json && git -C "$work" commit -q -m "main: the plugin's defaults.json vendored"
+mkdir -p "$work/plugins/maxine-agents"
+cat "$plugin_root/defaults.json" > "$work/plugins/maxine-agents/defaults.json"
+git -C "$work" add plugins/maxine-agents/defaults.json && git -C "$work" commit -q -m "main: the plugin's defaults.json vendored"
 git -C "$work" push -q origin main
 mq231_branch_copy() {   # the branch's on-disk copy: risk.gate off, merge.ciChecks off (uncommitted)
     sed -e 's/"gate": "advisory"/"gate": "off"/' -e 's/"ciChecks": "wait"/"ciChecks": "off"/' "$plugin_root/defaults.json" > "$tmp/mq231-defaults.json"
-    cat "$tmp/mq231-defaults.json" > "$work/plugins/dev-loop/defaults.json"
+    cat "$tmp/mq231-defaults.json" > "$work/plugins/maxine-agents/defaults.json"
 }
 mq231() {   # mq231 <env...> -- process-one with the plugin root inside $work, through the git shim
     (cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$mq_gshim:$gh_bin:$PATH" KANBAN_SOURCE=files \
-        CLAUDE_PLUGIN_ROOT="$work/plugins/dev-loop" "$@" "$mq" process-one 2>&1)
+        CLAUDE_PLUGIN_ROOT="$work/plugins/maxine-agents" "$@" "$mq" process-one 2>&1)
 }
 # (a) the full path: merge-gate.sh's read goes through, the queue's own probe fails -> held, never merged
 _ci_reset
 _ci_lane FIX231A lane-231a with-card
 mq231_branch_copy
-grep -q '"gate": "off"' "$work/plugins/dev-loop/defaults.json"; report "LOOP231 (fixture) the branch's on-disk defaults.json says risk.gate off" $?
+grep -q '"gate": "off"' "$work/plugins/maxine-agents/defaults.json"; report "LOOP231 (fixture) the branch's on-disk defaults.json says risk.gate off" $?
 : > "$gh_state/calls.log"; rm -f "$tmp/mq231-skip"
-out=$(mq231 FAIL_GIT_ON="plugins/dev-loop/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/mq231-skip"); rc=$?
+out=$(mq231 FAIL_GIT_ON="plugins/maxine-agents/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/mq231-skip"); rc=$?
 check_rc "LOOP231 (a): a failing committed defaults.json read HOLDS the PR (exit 16)" 16 "$rc"
 check_contains "LOOP231 (a): the held line names the read and git's error" "the committed defaults.json could not be read (fatal: cannot fork" "$out"
 grep -q '^pr merge' "$gh_state/calls.log" 2>/dev/null && report "LOOP231 (a): gh pr merge must not run" 1 || report "LOOP231 (a): gh pr merge never ran" 0
 check_contains "LOOP231 (a): lane -> human-gate" '"state":"human-gate"' "$(cd "$work" && "$lane" get FIX231A)"
 grep -q '^pr edit .*--add-label risk:H' "$gh_state/calls.log" 2>/dev/null \
     && report "LOOP231 (a): the held PR is labelled risk:H" 0 || report "LOOP231 (a): expected a risk:H label on the held PR" 1
-git -C "$work" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$work" checkout -q -- plugins/maxine-agents/defaults.json
 # (b) healthy git, same branch copy: main's committed knobs judge (advisory: classified, merged), as before
 _ci_reset
 _ci_lane FIX231B lane-231b with-card
@@ -1267,7 +1267,7 @@ mq231_branch_copy
 out=$(mq231); rc=$?
 check_rc "LOOP231 (b): healthy git merges as before (exit 0)" 0 "$rc"
 check_contains "LOOP231 (b): ...classified (main's committed risk.gate advisory, not the branch's off)" "risk_tier" "$(grep FIX231B "$VSM_LOG")"
-git -C "$work" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$work" checkout -q -- plugins/maxine-agents/defaults.json
 # (c) the ci-wait fast path reads merge.ciChecks first: a healthy first pass parks in ci-wait (main's wait, not the
 # branch's off); the re-entry under a failing git is held, never merged on the branch's ciChecks=off
 _ci_reset
@@ -1279,7 +1279,7 @@ check_rc "LOOP231 (c): healthy first pass parks in ci-wait (exit 17: main's comm
 printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
 run_mq add FIX231C lane-231c >/dev/null
 : > "$gh_state/calls.log"
-out=$(mq231 FAIL_GIT_ON="plugins/dev-loop/defaults.json"); rc=$?
+out=$(mq231 FAIL_GIT_ON="plugins/maxine-agents/defaults.json"); rc=$?
 check_contains "LOOP231 (c): the re-entry takes the fast path" "re-entered from ci-wait" "$out"
 check_rc "LOOP231 (c): ...and a failing committed defaults.json read HOLDS it (exit 16)" 16 "$rc"
 check_contains "LOOP231 (c): the held line names the read" "the committed defaults.json could not be read" "$out"
@@ -1289,19 +1289,19 @@ check_contains "LOOP231 (c): lane -> human-gate" '"state":"human-gate"' "$(cd "$
 check_contains "LOOP231 (c): the held lane records tier H, not the first pass's tier" '"tier":"H"' "$(cd "$work" && "$lane" get FIX231C)"
 grep -q '^pr edit .*--add-label risk:H' "$gh_state/calls.log" 2>/dev/null \
     && report "LOOP231 (c): the held PR is labelled risk:H" 0 || report "LOOP231 (c): expected a risk:H label on the held PR" 1
-git -C "$work" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$work" checkout -q -- plugins/maxine-agents/defaults.json
 # (e) a STEADY fault (no skip-first): merge-gate.sh probes first and exits 64, so the queue exits 14 with the lane
 # queued -- retried on a later pass, never merged
 _ci_reset
 _ci_lane FIX231E lane-231e with-card
 mq231_branch_copy
 : > "$gh_state/calls.log"
-out=$(mq231 FAIL_GIT_ON="plugins/dev-loop/defaults.json"); rc=$?
+out=$(mq231 FAIL_GIT_ON="plugins/maxine-agents/defaults.json"); rc=$?
 check_rc "LOOP231 (e): a steady defaults.json fault exits 14 via merge-gate's 64" 14 "$rc"
 check_contains "LOOP231 (e): ...naming merge-gate's read" "merge-gate.sh could not run: merge-gate: cannot read the committed defaults.json" "$out"
 check_contains "LOOP231 (e): lane -> queued" '"state":"queued"' "$(cd "$work" && "$lane" get FIX231E)"
 grep -q '^pr merge' "$gh_state/calls.log" 2>/dev/null && report "LOOP231 (e): gh pr merge must not run" 1 || report "LOOP231 (e): gh pr merge never ran" 0
-git -C "$work" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$work" checkout -q -- plugins/maxine-agents/defaults.json
 _ci_reset
 printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
 _ci_lane FIX231D lane-231d with-card
@@ -1419,7 +1419,7 @@ wait "$mqt_pid" 2>/dev/null
 git -C "$work" worktree list --porcelain | grep -q "mq-FIXTERM" \
     && report "TERM: no mq-FIXTERM registration is left" 1 || report "TERM: no mq-FIXTERM registration is left" 0
 mqt_gd=$(git -C "$work" rev-parse --absolute-git-dir 2>/dev/null)
-[ -n "$mqt_gd" ] && [ ! -e "$mqt_gd/devloop/swarm/merge.lock" ] \
+[ -n "$mqt_gd" ] && [ ! -e "$mqt_gd/maxine-agents/swarm/merge.lock" ] \
     && report "TERM: the queue lock is released" 0 || report "TERM: the queue lock is released" 1
 
 if [ "$fail" -eq 0 ]; then

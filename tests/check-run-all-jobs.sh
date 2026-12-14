@@ -9,7 +9,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-. "$repo_root/plugins/dev-loop/lib/bounded.sh" || { echo "${0##*/}: cannot source bounded.sh" >&2; exit 1; }
+. "$repo_root/plugins/maxine-agents/lib/bounded.sh" || { echo "${0##*/}: cannot source bounded.sh" >&2; exit 1; }
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/run-all-jobs-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -158,9 +158,9 @@ report "a green run under -x traces no kill command (rc $rc_x)" "$([ "$rc_x" -eq
 # --- green only by count: a copy of the runner whose polling loop ends early (an arithmetic error before
 # progressed=0 discards the loop in bash 3.2, as a failed fork does) judges no check and must exit 1
 inj="$tmp/inj"
-mkdir -p "${inj:?}/tests" "${inj:?}/plugins/dev-loop/lib"
+mkdir -p "${inj:?}/tests" "${inj:?}/plugins/maxine-agents/lib"
 cp -R "$repo_root/tests/lib" "${inj:?}/tests/lib"
-cp "$repo_root/plugins/dev-loop/lib/bounded.sh" "${inj:?}/plugins/dev-loop/lib/"
+cp "$repo_root/plugins/maxine-agents/lib/bounded.sh" "${inj:?}/plugins/maxine-agents/lib/"
 awk '{ if ($0 == "    progressed=0") print "    : $((08))"; print }' "$repo_root/tests/run-all.sh" > "${inj:?}/tests/run-all.sh"
 devloop_bounded 60 env RUN_ALL_CHECKS_DIR="$fx5" RUN_ALL_JOBS=2 /bin/bash "$inj/tests/run-all.sh" > "$tmp/o-inj" 2>&1 </dev/null
 rc=$?
@@ -312,18 +312,18 @@ dt=$((SECONDS - t0))
 report "a timed-out check is reported once and not re-run (rc $rc, ${dt}s)" "$([ "$rc" -eq 1 ] && [ "$dt" -lt 30 ] && [ "$(grep -c 'TIMEOUT after' "$out")" -eq 1 ] && ! grep -q 're-running' "$out" && grep -qx 'failed: check-hangs.sh' "$out" && grep -qx '1 checks, 1 failed' "$out" && echo 0 || echo 1)"
 
 # --- a caller's resolved config never reaches a check: the dev-loop libs cache what they resolved in
-# exported _DEVLOOP_* variables, and a caller that resolved its own repo before starting the suite (the
+# exported _MAXINE_AGENTS_* variables, and a caller that resolved its own repo before starting the suite (the
 # merge queue does) must not hand them on, or every fixture reads the caller's real config. The fixture
-# passes only when no _DEVLOOP_* name is in its environment (this pins that the runner sources the shield
+# passes only when no _MAXINE_AGENTS_* name is in its environment (this pins that the runner sources the shield
 # before it starts a check; two of the names are ones no list could know); the root points at scratch, so a leak can
 # never write into a real checkout.
 fxleak="$tmp/cache-leak"
 mkdir -p "${fxleak:?}" "${tmp:?}/leak-root"
-printf '#!/bin/bash\nif env | grep -q "^_DEVLOOP_"; then env | grep "^_DEVLOOP_" | cut -d= -f1; exit 1; fi\nexit 0\n' > "$fxleak/check-no-cache.sh"
-run_all "$fxleak" RUN_ALL_JOBS=1 _DEVLOOP_ROOT_CACHE="$tmp/leak-root" _DEVLOOP_CFG_LOADED=1 _DEVLOOP_CFG_EXISTS=1 \
-    _DEVLOOP_CFG_JSON='{"kanban":{"source":"issues"}}' _DEVLOOP_HAS_JQ=1 _DEVLOOP_SESSION_NONCE_CACHE=leaked _DEVLOOP_AWK_JSON_PATH="$tmp/leak-root/x.awk" \
-    _DEVLOOP_PROBE_GH=0 _DEVLOOP_FUTURE_CACHE=1
-report "no exported _DEVLOOP_* cache of the caller reaches a check (rc $rc)" "$([ "$rc" -eq 0 ] && grep -qx '1 checks, 0 failed' "$out" && echo 0 || { sed -n '1,12p' "$out" >&2; echo 1; })"
+printf '#!/bin/bash\nif env | grep -q "^_MAXINE_AGENTS_"; then env | grep "^_MAXINE_AGENTS_" | cut -d= -f1; exit 1; fi\nexit 0\n' > "$fxleak/check-no-cache.sh"
+run_all "$fxleak" RUN_ALL_JOBS=1 _MAXINE_AGENTS_ROOT_CACHE="$tmp/leak-root" _MAXINE_AGENTS_CFG_LOADED=1 _MAXINE_AGENTS_CFG_EXISTS=1 \
+    _MAXINE_AGENTS_CFG_JSON='{"kanban":{"source":"issues"}}' _MAXINE_AGENTS_HAS_JQ=1 _MAXINE_AGENTS_SESSION_NONCE_CACHE=leaked _MAXINE_AGENTS_AWK_JSON_PATH="$tmp/leak-root/x.awk" \
+    _MAXINE_AGENTS_PROBE_GH=0 _MAXINE_AGENTS_FUTURE_CACHE=1
+report "no exported _MAXINE_AGENTS_* cache of the caller reaches a check (rc $rc)" "$([ "$rc" -eq 0 ] && grep -qx '1 checks, 0 failed' "$out" && echo 0 || { sed -n '1,12p' "$out" >&2; echo 1; })"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-run-all-jobs: ok"

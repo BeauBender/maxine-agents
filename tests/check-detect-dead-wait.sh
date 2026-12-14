@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-detect-dead-wait.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-detect-dead-wait.sh -- selftest for plugins/maxine-agents/scripts/
 # detect-dead-wait.sh (LOOP5, ported from the upstream repository's
 # scripts/check-detect-dead-wait.sh). Fixture transcripts under mktemp -d,
 # never touches a real transcript. Asserts the real dead-wait incident text
@@ -12,7 +12,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-under_test="$repo_root/plugins/dev-loop/scripts/detect-dead-wait.sh"
+under_test="$repo_root/plugins/maxine-agents/scripts/detect-dead-wait.sh"
 
 fail=0
 report() {

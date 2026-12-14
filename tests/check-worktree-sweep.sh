@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/check-worktree-sweep.sh -- selftest for plugins/dev-loop/scripts/worktree-sweep.sh and
-# plugins/dev-loop/lib/worktree-sweep.sh: the one sweep of loop-owned worktrees and its SessionStart entry.
+# tests/check-worktree-sweep.sh -- selftest for plugins/maxine-agents/scripts/worktree-sweep.sh and
+# plugins/maxine-agents/lib/worktree-sweep.sh: the one sweep of loop-owned worktrees and its SessionStart entry.
 #
 # Every repository is a scratch one under this test's own temp dir; "stale" is made by backdating the
 # tip commit (GIT_COMMITTER_DATE) and the worktree directory's mtime (touch -t), never by a switch that
@@ -11,7 +11,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 sweep="$plugin_root/scripts/worktree-sweep.sh"
 hook="$plugin_root/hooks/cleanup-agent-worktrees.sh"
 . "$script_dir/lib/fixture-repo.sh"
@@ -38,7 +38,7 @@ yes_if() { if "$@"; then echo 0; else echo 1; fi; }
 OLD_DATE="2000-01-01T00:00:00Z"
 OLD_TOUCH="200001010000"
 
-# new_repo <dir> [<dev-loop.json>]: one commit dated far in the past, so every worktree made at HEAD has a stale tip.
+# new_repo <dir> [<maxine-agents.json>]: one commit dated far in the past, so every worktree made at HEAD has a stale tip.
 new_repo() {
     git init -q "$1"
     git -C "$1" config user.email test@example.com
@@ -46,7 +46,7 @@ new_repo() {
     printf 'x\n' > "$1/f.txt"
     if [ "$#" -ge 2 ]; then
         mkdir -p "$1/.claude/worktrees"
-        printf '%s' "$2" > "$1/.claude/dev-loop.json"
+        printf '%s' "$2" > "$1/.claude/maxine-agents.json"
         printf '.claude/.*\n.claude/worktrees/\n' > "$1/.gitignore"
     fi
     git -C "$1" add -A
@@ -216,10 +216,10 @@ detached "$r0" "$tmp/review-noconfig-eee"; mark "$tmp/review-noconfig-eee"; back
 before=$(git -C "$r0" status --porcelain --ignored)
 out=$(cd "$r0" && "$sweep" run --hook 2>&1)
 rc=$?
-report "no dev-loop.json: exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-report "no dev-loop.json: prints nothing" "$([ -z "$out" ] && echo 0 || echo 1)"
-report "no dev-loop.json: writes nothing" "$([ ! -e "$r0/.claude" ] && [ "$(git -C "$r0" status --porcelain --ignored)" = "$before" ] && echo 0 || echo 1)"
-report "no dev-loop.json: removes nothing" "$(yes_if kept "$tmp/review-noconfig-eee" "$r0")"
+report "no maxine-agents.json: exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "no maxine-agents.json: prints nothing" "$([ -z "$out" ] && echo 0 || echo 1)"
+report "no maxine-agents.json: writes nothing" "$([ ! -e "$r0/.claude" ] && [ "$(git -C "$r0" status --porcelain --ignored)" = "$before" ] && echo 0 || echo 1)"
+report "no maxine-agents.json: removes nothing" "$(yes_if kept "$tmp/review-noconfig-eee" "$r0")"
 
 rc2="$tmp/rc"
 new_repo "$rc2" '{"enabled": true, "worktree": {"reaper": "consumer"}}'

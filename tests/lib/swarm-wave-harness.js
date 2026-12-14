@@ -176,7 +176,7 @@ const CARDS = [
   { id: 'FIX1', brief: 'brief for FIX1', model: 'sonnet' },
   { id: 'FIX2', brief: 'brief for FIX2' },
 ]
-const ARGS = { pluginRoot: '/plugins/dev-loop', cards: CARDS }
+const ARGS = { pluginRoot: '/plugins/maxine-agents', cards: CARDS }
 
 async function runScenario(name, scenario, args) {
   const rt = makeRuntime(scenario)

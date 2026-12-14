@@ -12,7 +12,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
 # shellcheck source=/dev/null

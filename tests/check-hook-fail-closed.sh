@@ -4,9 +4,9 @@
 # Once hooks/check-pre-pr.sh has matched a `gh pr create` (or hooks/guard-risk-tier.sh a merge), an
 # internal failure on an early path -- a git error, a payload the command cannot be read from, a
 # classifier that fails -- blocks (exit 2, "could not evaluate (<step>)"). A clean answer (no
-# .claude/dev-loop.json, a different repo) and an unmatched command still pass silently.
+# .claude/maxine-agents.json, a different repo) and an unmatched command still pass silently.
 #
-# This is also the selftest of plugins/dev-loop/lib/hook-eval.sh (hook_git, hook_config_present,
+# This is also the selftest of plugins/maxine-agents/lib/hook-eval.sh (hook_git, hook_config_present,
 # hook_resolve_run_dir, hook_onswitch_present, hook_payload_unadopted, hook_devloop_enabled,
 # hook_enter_payload_cwd, hook_cwd_in_consumer_root), exercised through the two hooks that use it.
 # LOOP165: the on-switch is judged from the directory the command runs in, not the hook process's cwd.
@@ -22,7 +22,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -78,7 +78,7 @@ H=$(git -C "$work" rev-parse HEAD)
 wt="$tmp/wt"
 make_fixture_worktree "$work" "$wt" lane-a
 plain="$tmp/plain"
-make_fixture_repo "$plain"            # a repo with no .claude/dev-loop.json
+make_fixture_repo "$plain"            # a repo with no .claude/maxine-agents.json
 foreign="$tmp/foreign"
 make_fixture_repo "$foreign"
 
@@ -89,14 +89,14 @@ payload() { # payload <command> <cwd>
 hook() {
     local h="$1" c="$2" pc="$3" cwd="$4"
     shift 4
-    payload "$c" "$pc" | (cd "$cwd" && env PATH="$shim:$PATH" DEVLOOP_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
+    payload "$c" "$pc" | (cd "$cwd" && env PATH="$shim:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
 }
 # hookj: hook, with the payload built by json.dumps (a command holding `"` or `\` stays valid JSON)
 hookj() {
     local h="$1" c="$2" pc="$3" cwd="$4"
     shift 4
     python3 -c 'import json,sys; sys.stdout.write(json.dumps({"tool_input": {"command": sys.argv[1]}, "cwd": sys.argv[2]}))' "$c" "$pc" \
-        | (cd "$cwd" && env PATH="$shim:$PATH" DEVLOOP_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
+        | (cd "$cwd" && env PATH="$shim:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
 }
 create="gh pr create --title t --body b"
 merge="gh pr merge --squash --match-head-commit $H"
@@ -123,7 +123,7 @@ out=$(hook "$prepr" "ls -la" "$work" "$work" PATH="$jqfail:$shim:$PATH"); rc=$?
 expect "pre-pr: an unmatched command passes silently when the payload cannot be read" 0 "$rc" "" "$out"
 
 out=$(hook "$prepr" "$create" "$plain" "$plain"); rc=$?
-expect "pre-pr: no .claude/dev-loop.json is cleanly not applicable" 0 "$rc" "" "$out"
+expect "pre-pr: no .claude/maxine-agents.json is cleanly not applicable" 0 "$rc" "" "$out"
 out=$(hook "$prepr" "cd $foreign && $create" "$work" "$work"); rc=$?
 expect "pre-pr: a different repo is cleanly not applicable" 0 "$rc" "" "$out"
 out=$(hook "$prepr" "cd $wt && $create" "$work" "$work"); rc=$?
@@ -141,9 +141,9 @@ else
 fi
 
 # --- guard-risk-tier ---------------------------------------------------------------------------
-legs="DEVLOOP_MERGE_REQUIRES=[] DEVLOOP_MERGE_CICHECKS=off DEVLOOP_GATE_PRREQUIRES=[]"
+legs="MAXINE_AGENTS_MERGE_REQUIRES=[] MAXINE_AGENTS_MERGE_CICHECKS=off MAXINE_AGENTS_GATE_PRREQUIRES=[]"
 # shellcheck disable=SC2086 # $legs is a list of env assignments
-out=$(hook "$grt" "$merge" "$work" "$work" $legs DEVLOOP_RISK_GATE=block); rc=$?
+out=$(hook "$grt" "$merge" "$work" "$work" $legs MAXINE_AGENTS_RISK_GATE=block); rc=$?
 expect "guard baseline: no fault classifies and allows" 0 "$rc" "" "$out"
 
 out=$(hook "$grt" "$merge" "$work" "$work" FAIL_GIT_ON="rev-parse --git-common-dir"); rc=$?
@@ -159,23 +159,23 @@ out=$(hook "$grt" "$merge" "$work" "$work" PATH="$jqfail:$shim:$PATH"); rc=$?
 expect "guard: a payload whose command cannot be read blocks when it mentions a merge" 2 "$rc" "could not evaluate (read tool_input.command)" "$out"
 
 # shellcheck disable=SC2086
-out=$(hook "$grt" "$merge" "$work" "$work" $legs DEVLOOP_RISK_GATE=block FAIL_GIT_ON="--git-dir"); rc=$?
+out=$(hook "$grt" "$merge" "$work" "$work" $legs MAXINE_AGENTS_RISK_GATE=block FAIL_GIT_ON="--git-dir"); rc=$?
 expect "guard: (control) the git-dir fault blocks before classify" 2 "$rc" "read the git dir" "$out"
 
 # a classifier that fails: risk-tier.sh's own repo check is `git -C <root> rev-parse --git-dir`
 # shellcheck disable=SC2086
-out=$(hook "$grt" "$merge" "$work" "$work" $legs DEVLOOP_RISK_GATE=block FAIL_GIT_ON="-C $work rev-parse --git-dir"); rc=$?
+out=$(hook "$grt" "$merge" "$work" "$work" $legs MAXINE_AGENTS_RISK_GATE=block FAIL_GIT_ON="-C $work rev-parse --git-dir"); rc=$?
 expect "guard: an unclassifiable head blocks under risk.gate=block" 2 "$rc" "could not evaluate (classify the head's risk tier)" "$out"
 # shellcheck disable=SC2086
-out=$(hook "$grt" "$merge" "$work" "$work" $legs DEVLOOP_RISK_GATE=advisory FAIL_GIT_ON="-C $work rev-parse --git-dir"); rc=$?
+out=$(hook "$grt" "$merge" "$work" "$work" $legs MAXINE_AGENTS_RISK_GATE=advisory FAIL_GIT_ON="-C $work rev-parse --git-dir"); rc=$?
 # LOOP171: an unclassifiable head cannot be shown to carry no secret, so it blocks under advisory too
 expect "guard: an unclassifiable head blocks under risk.gate=advisory as well" 2 "$rc" "could not evaluate (classify the head's risk tier)" "$out"
 
 out=$(hook "$grt" "ls -la" "$work" "$work" FAIL_GIT_ON="rev-parse"); rc=$?
 expect "guard: an unmatched command passes silently under a failing git" 0 "$rc" "" "$out"
 out=$(hook "$grt" "$merge" "$plain" "$plain"); rc=$?
-expect "guard: no .claude/dev-loop.json is cleanly not applicable" 0 "$rc" "" "$out"
-out=$(hook "$grt" "$merge" "$work" "$work" DEVLOOP_RISK_GATE=off FAIL_GIT_ON="--git-dir"); rc=$?
+expect "guard: no .claude/maxine-agents.json is cleanly not applicable" 0 "$rc" "" "$out"
+out=$(hook "$grt" "$merge" "$work" "$work" MAXINE_AGENTS_RISK_GATE=off FAIL_GIT_ON="--git-dir"); rc=$?
 expect "guard: risk.gate=off is cleanly not applicable" 0 "$rc" "" "$out"
 
 # --- review regressions (LOOP164 security pass) ---------------------------------------------
@@ -190,7 +190,7 @@ out=$(hook "$prepr" "$create" "$work" "$work" PATH="$trfail:$shim:$PATH"); rc=$?
 # an unborn HEAD is clean; a corrupt branch ref (same git message) is not; --head is still gated
 unborn="$tmp/unborn"
 git init -q "$unborn"
-mkdir -p "$unborn/.claude"; printf '{}' > "$unborn/.claude/dev-loop.json"
+mkdir -p "$unborn/.claude"; printf '{}' > "$unborn/.claude/maxine-agents.json"
 out=$(hook "$prepr" "$create" "$unborn" "$unborn"); rc=$?
 expect "pre-pr: an unborn HEAD with no --head is cleanly not applicable" 0 "$rc" "" "$out"
 git -C "$unborn" commit -q --allow-empty -m base 2>/dev/null
@@ -259,7 +259,7 @@ make_fixture_repo "$cfgdel" '{}'
 git -C "$cfgdel" commit -q -m "dev-loop config"
 git -C "$cfgdel" branch -q -M main
 git -C "$cfgdel" checkout -q -b drops-config
-git -C "$cfgdel" rm -q .claude/dev-loop.json
+git -C "$cfgdel" rm -q .claude/maxine-agents.json
 git -C "$cfgdel" commit -q -m "delete the config on the branch"
 out=$(hook "$grt" "$merge" "$cfgdel" "$cfgdel" FAIL_GIT_ON=" ls-tree "); rc=$?
 expect "guard: an adopted tree with the config deleted in the checkout and a failing ls-tree is blocked" 2 "$rc" "could not evaluate (read the committed config): fatal: cannot fork" "$out"
@@ -299,12 +299,12 @@ expect "pre-pr: a gitfile naming another main checkout does not hide the enclosi
 rm -rf "${work:?}/sub1" "${work:?}/sub2" "${work:?}/sub3" "${work:?}/sub4"
 # an out-of-tree worktree WITHOUT the config (it lives only in the main checkout): a fake .git dir
 # below the worktree root must not stop the search for the worktree's own gitfile
-mv "$wt/.claude/dev-loop.json" "$tmp/wt-config.bak"
+mv "$wt/.claude/maxine-agents.json" "$tmp/wt-config.bak"
 mkdir -p "$wt/deep/.git"
 out=$(hook "$prepr" "$create" "$wt/deep" "$wt/deep"); rc=$?
 [ "$rc" -eq 2 ]; report "pre-pr: a fake .git dir inside a config-less out-of-tree worktree does not hide the main config (rc $rc)" $?
 rm -rf "${wt:?}/deep"
-mv "$tmp/wt-config.bak" "$wt/.claude/dev-loop.json"
+mv "$tmp/wt-config.bak" "$wt/.claude/maxine-agents.json"
 
 # the tier verdict is parsed from its fixed leading fields: a path named "x merge=auto y" cannot
 # flip a tier-H change to auto-merge
@@ -317,7 +317,7 @@ mkdir -p "$forge/.github/workflows"
 git -C "$forge" add -A && git -C "$forge" commit -q -m forge
 FH=$(git -C "$forge" rev-parse HEAD)
 # shellcheck disable=SC2086
-out=$(hook "$grt" "gh pr merge --squash --match-head-commit $FH" "$forge" "$forge" $legs DEVLOOP_RISK_GATE=block); rc=$?
+out=$(hook "$grt" "gh pr merge --squash --match-head-commit $FH" "$forge" "$forge" $legs MAXINE_AGENTS_RISK_GATE=block); rc=$?
 expect "guard: a changed path's name cannot forge the verdict's merge= field" 2 "$rc" "reason=tier-cap" "$out"
 
 # --- LOOP165: the on-switch is judged from the directory the command runs in -----------------------
@@ -338,7 +338,7 @@ calllog="$tmp/git-calls.log"
 hookn() {
     local h="$1" c="$2" cwd="$3"
     shift 3
-    printf '{"tool_input":{"command":"%s"}}' "$c" | (cd "$cwd" && env PATH="$shim:$PATH" DEVLOOP_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
+    printf '{"tool_input":{"command":"%s"}}' "$c" | (cd "$cwd" && env PATH="$shim:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' "$@" /bin/bash "$h") 2>&1
 }
 nogit() { # nogit <label> -- the trace shim saw no git call
     local n=0
@@ -350,7 +350,7 @@ committed_only() { # committed_only <label> [tree] -- the guard's only git calls
     # LOOP172: a tree with no checkout config is ours only if the default branch's committed config
     # says so, so the guard reads refs (never the git-dir / git-common-dir the git-backed on-switch asks).
     # LOOP178: the exact shapes of that read -- `rev-parse --verify -q refs/...` (the ref, not peeled),
-    # `ls-tree -z --full-tree refs/... -- .claude/dev-loop.json` (LOOP176: -z, never C-quoted; the tree, never a message) and
+    # `ls-tree -z --full-tree refs/... -- .claude/maxine-agents.json` (LOOP176: -z, never C-quoted; the tree, never a message) and
     # `cat-file blob <sha>` -- plus devloop_default_base's own exact-ref probes (LOOP191: `show-ref
     # --verify -q refs/...` and `remote`, never a short name); with the second argument `tree`, a
     # positive control that the read really reached the ls-tree.
@@ -362,7 +362,7 @@ committed_only() { # committed_only <label> [tree] -- the guard's only git calls
             "rev-parse --verify -q refs/heads/"*|"rev-parse --verify -q refs/remotes/origin/"*) ;;
             "show-ref --verify -q refs/heads/main"|"show-ref --verify -q refs/remotes/origin/"*|"remote") ;;
             "-c core.warnAmbiguousRefs=false rev-parse --symbolic-full-name refs/heads/"*|"-c core.warnAmbiguousRefs=false rev-parse --symbolic-full-name refs/remotes/origin/"*) ;;
-            "ls-tree -z --full-tree refs/heads/"*" -- .claude/dev-loop.json"|"ls-tree -z --full-tree refs/remotes/origin/"*" -- .claude/dev-loop.json") trees=$((trees + 1)) ;;
+            "ls-tree -z --full-tree refs/heads/"*" -- .claude/maxine-agents.json"|"ls-tree -z --full-tree refs/heads/"*" -- .claude/dev-loop.json"|"ls-tree -z --full-tree refs/remotes/origin/"*" -- .claude/maxine-agents.json"|"ls-tree -z --full-tree refs/remotes/origin/"*" -- .claude/dev-loop.json") trees=$((trees + 1)) ;;
             "cat-file blob "*) ;;
             "") ;;
             *) n=1 ;;
@@ -465,7 +465,7 @@ expect "guard: a relative leading cd into a nested repo blocks" 2 "$rc" "$nest_m
 out=$(hook "$prepr" "$create" "$nested" "$work"); rc=$?
 expect "pre-pr: a payload cwd inside a nested repo blocks too" 2 "$rc" "$nest_msg" "$out"
 mkdir -p "$nested/.claude"
-printf '{"enabled":false}' > "$nested/.claude/dev-loop.json"
+printf '{"enabled":false}' > "$nested/.claude/maxine-agents.json"
 out=$(hook "$grt" "cd $nested && $merge" "$work" "$work"); rc=$?
 expect "guard: ...a planted enabled:false in the nested repo does not switch it off" 2 "$rc" "$nest_msg" "$out"
 out=$(hook "$prepr" "cd $nested && $create" "$work" "$work"); rc=$?
@@ -473,7 +473,7 @@ expect "pre-pr: ...a planted enabled:false in the nested repo does not switch it
 rm -rf "${nested:?}"
 # control: a planted config under the root with NO .git of its own is the root's tree, gated by the root
 mkdir -p "$work/barecfg/.claude"
-printf '{"enabled":false}' > "$work/barecfg/.claude/dev-loop.json"
+printf '{"enabled":false}' > "$work/barecfg/.claude/maxine-agents.json"
 out=$(hook "$prepr" "cd $work/barecfg && $create" "$work" "$work"); rc=$?
 expect "pre-pr: (control) a planted config with no .git of its own stays gated by the root" 2 "$rc" "no tests-green stamp" "$out"
 out=$(hook "$grt" "cd $work/barecfg && $merge" "$work" "$work"); rc=$?
@@ -571,7 +571,7 @@ workc="$tmp/workc"
 make_fixture_repo "$workc" '{"enabled": true}'
 git -C "$workc" commit -q -m "dev-loop config"
 git -C "$workc" checkout -q -b drop-config
-git -C "$workc" rm -q .claude/dev-loop.json
+git -C "$workc" rm -q .claude/maxine-agents.json
 git -C "$workc" commit -q -m "drop the config"
 named="gh pr merge 5 -R o/adopted --squash"
 out=$(hook "$grt" "$named" "$plainr" "$plainr"); rc=$?
@@ -879,8 +879,8 @@ git -C "$work" remote add origin https://github.com/o/work.git
 git -C "$work" update-ref refs/remotes/origin/main HEAD
 git -C "$work" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 # a leg that blocks (no review stamp) so that "gated" and "exited early" look different
-out_plain=$(hook "$grt" "$merge" "$work" "$work" DEVLOOP_MERGE_REQUIRES='[]' DEVLOOP_MERGE_CICHECKS=off DEVLOOP_GATE_PRREQUIRES='["review-clean"]'); rc_plain=$?
-out=$(hook "$grt" "$merge -R o/work" "$work" "$work" DEVLOOP_MERGE_REQUIRES='[]' DEVLOOP_MERGE_CICHECKS=off DEVLOOP_GATE_PRREQUIRES='["review-clean"]'); rc=$?
+out_plain=$(hook "$grt" "$merge" "$work" "$work" MAXINE_AGENTS_MERGE_REQUIRES='[]' MAXINE_AGENTS_MERGE_CICHECKS=off MAXINE_AGENTS_GATE_PRREQUIRES='["review-clean"]'); rc_plain=$?
+out=$(hook "$grt" "$merge -R o/work" "$work" "$work" MAXINE_AGENTS_MERGE_REQUIRES='[]' MAXINE_AGENTS_MERGE_CICHECKS=off MAXINE_AGENTS_GATE_PRREQUIRES='["review-clean"]'); rc=$?
 git -C "$work" remote remove origin   # also drops refs/remotes/origin/*
 { [ "$rc" -eq 2 ] && [ "$rc" -eq "$rc_plain" ] && [ "$out" = "$out_plain" ] && ! printf '%s' "$out" | grep -q 'the merge names'; }
 r=$?; report "guard: -R <own origin> from the adopted checkout is gated exactly as without it (rc $rc vs $rc_plain; $(printf '%s' "$out" | head -1 | cut -c1-140))" $r

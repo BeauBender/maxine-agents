@@ -17,8 +17,8 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-hook="$repo_root/plugins/dev-loop/hooks/check-pre-pr.sh"
-lib="$repo_root/plugins/dev-loop/lib"
+hook="$repo_root/plugins/maxine-agents/hooks/check-pre-pr.sh"
+lib="$repo_root/plugins/maxine-agents/lib"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/check-prepr-fastpaths.XXXXXX") || exit 1
 trap 'rm -rf "${tmp:?}"' EXIT
@@ -111,9 +111,9 @@ report "_jur_lex (ASCII, C locale) equals the lexer in the caller's locale ($nj 
 # lexrun <knob or -> <locale> <text>: prints the records, then rc=<rc> and budget=<_JUR_LEX_SECS>
 lexrun() {
     if [ "$1" = - ]; then
-        env -u DEVLOOP_TEST_LEX_SECS LC_ALL="$2" /bin/bash -c '. "$1"; _jur_lex "$2"; echo "rc=$?"; echo "budget=$_JUR_LEX_SECS"' _ "$lib/jurisdiction.sh" "$3"
+        env -u MAXINE_AGENTS_TEST_LEX_SECS LC_ALL="$2" /bin/bash -c '. "$1"; _jur_lex "$2"; echo "rc=$?"; echo "budget=$_JUR_LEX_SECS"' _ "$lib/jurisdiction.sh" "$3"
     else
-        env DEVLOOP_TEST_LEX_SECS="$1" LC_ALL="$2" /bin/bash -c '. "$1"; _jur_lex "$2"; echo "rc=$?"; echo "budget=$_JUR_LEX_SECS"' _ "$lib/jurisdiction.sh" "$3"
+        env MAXINE_AGENTS_TEST_LEX_SECS="$1" LC_ALL="$2" /bin/bash -c '. "$1"; _jur_lex "$2"; echo "rc=$?"; echo "budget=$_JUR_LEX_SECS"' _ "$lib/jurisdiction.sh" "$3"
     fi
 }
 big=$(awk 'BEGIN { for (i = 1; i <= 1700; i++) printf "caf\303\251 w%d ", i }')
@@ -137,9 +137,9 @@ for v in 'x[$(touch '"$tmp"'/pwned)]' 99999 100 5 07; do
     out=$(lexrun "$v" en_US.UTF-8 "echo caf$(printf '\303\251') $pad $pad $pad" 2>/dev/null)
     case "$v" in 5) want=5 ;; 07) want=7 ;; *) want=20 ;; esac
     got=${out##*budget=}
-    report "DEVLOOP_TEST_LEX_SECS='$v' gives a budget of $want s (got $got)" "$([ "$got" = "$want" ] && echo 0 || echo 1)"
+    report "MAXINE_AGENTS_TEST_LEX_SECS='$v' gives a budget of $want s (got $got)" "$([ "$got" = "$want" ] && echo 0 || echo 1)"
 done
-report "DEVLOOP_TEST_LEX_SECS never runs what it holds (no $tmp/pwned)" "$([ ! -e "$tmp/pwned" ] && echo 0 || echo 1)"
+report "MAXINE_AGENTS_TEST_LEX_SECS never runs what it holds (no $tmp/pwned)" "$([ ! -e "$tmp/pwned" ] && echo 0 || echo 1)"
 
 if [ "$fail" -eq 0 ]; then echo "check-prepr-fastpaths: ok"; exit 0; fi
 echo "check-prepr-fastpaths: $fail check(s) FAILED" >&2

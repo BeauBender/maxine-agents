@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-pull-mode.sh -- selftest for the pull-mode toggle (LOOP8):
-# plugins/dev-loop/scripts/pull-mode.sh (the on/off/status write side) and
-# plugins/dev-loop/lib/pull-mode.sh (the precedence resolver it shares with
+# plugins/maxine-agents/scripts/pull-mode.sh (the on/off/status write side) and
+# plugins/maxine-agents/lib/pull-mode.sh (the precedence resolver it shares with
 # hooks/check-still-actionable.sh, LOOP6's read side).
 #
 # Covers:
@@ -22,13 +22,13 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 helper="$plugin_root/scripts/pull-mode.sh"
 hook="$plugin_root/hooks/check-still-actionable.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
-# the runner's own session is not a fixture (DEVLOOP_* is scrubbed above)
-unset DEVLOOP_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID
+# the runner's own session is not a fixture (MAXINE_AGENTS_* is scrubbed above)
+unset MAXINE_AGENTS_SESSION_ID CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-pull-mode-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -298,7 +298,7 @@ caps() { # <label> <want rc> <committed risk json> [working-tree risk json]
     rm -rf "${w8c:?}"
     make_fixture_repo "$w8c" "{\"enabled\": true, \"risk\": $3}"
     git -C "$w8c" commit -q -m config
-    [ -z "${4:-}" ] || printf '{"enabled": true, "risk": %s}' "$4" > "$w8c/.claude/dev-loop.json"
+    [ -z "${4:-}" ] || printf '{"enabled": true, "risk": %s}' "$4" > "$w8c/.claude/maxine-agents.json"
     capcmp "$1" "$2"
 }
 same='{"unattendedCap": "H", "autoMergeCap": "H"}'; differ='{"unattendedCap": "L", "autoMergeCap": "H"}'
@@ -330,7 +330,7 @@ git -C "$w8" commit -q -m config
 # and the lane is old enough that the hook reports it stalled
 printf '.claude/.*\n' >> "$w8/.git/info/exclude"
 (cd "$w8" && "$plugin_root/scripts/swarm-lane.sh" set L428 state=implementing >/dev/null 2>&1)
-lane8="${w8:?}/.git/devloop/swarm/lanes/L428.json"
+lane8="${w8:?}/.git/maxine-agents/swarm/lanes/L428.json"
 sed 's/"updated_ts":"[^"]*"/"updated_ts":"2020-01-01T00:00:00Z"/' "$lane8" > "$lane8.new" && mv "$lane8.new" "$lane8"
 for c in orchestrate swarm-pull; do
     # the verb is the one the command file runs, so the check follows the doc

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-groom.sh -- selftest for
-# plugins/dev-loop/scripts/kanban-groom.sh (AI-team T1): the
+# plugins/maxine-agents/scripts/kanban-groom.sh (AI-team T1): the
 # deterministic backlog-groom probes, files backend + fake-gh issues
 # backend, plus the read-only guarantee.
 #
@@ -24,7 +24,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 groom="$plugin_root/scripts/kanban-groom.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -79,7 +79,7 @@ git init -q "$work"
 git -C "$work" config user.email t@example.com
 git -C "$work" config user.name "Groom Test"
 mkdir -p "$work/.claude" "$work/kanban/backlog" "$work/docs/plans"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 printf '# plan\n' > "$work/docs/plans/real-epic.md"
 
 mkcard "$work" FIX1 "Retry the gate!" "## Acceptance criteria
@@ -228,7 +228,7 @@ git init -q "$iwork"
 git -C "$iwork" config user.email t@example.com
 git -C "$iwork" config user.name "Groom Test"
 mkdir -p "$iwork/.claude"
-printf '{"enabled":true,"kanban":{"source":"issues","repo":"fake/fake"}}' > "$iwork/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"issues","repo":"fake/fake"}}' > "$iwork/.claude/maxine-agents.json"
 : > "$iwork/.keep"
 git -C "$iwork" add .keep && git -C "$iwork" commit -q -m init
 
@@ -276,7 +276,7 @@ git -C "$rwork" config user.name "Groom Refs Test"
 git -C "$rwork" config commit.gpgsign false
 git -C "$rwork" remote add origin "$rorigin"
 mkdir -p "$rwork/.claude"
-printf '{"enabled":true,"kanban":{"source":"refs"}}' > "$rwork/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"refs"}}' > "$rwork/.claude/maxine-agents.json"
 : > "$rwork/.keep"
 git -C "$rwork" add .keep && git -C "$rwork" commit -q -m init
 

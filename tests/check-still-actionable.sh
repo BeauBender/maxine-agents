@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-still-actionable.sh -- selftest for
-# plugins/dev-loop/hooks/check-still-actionable.sh (LOOP6, Stop hook).
+# plugins/maxine-agents/hooks/check-still-actionable.sh (LOOP6, Stop hook).
 # Covers the safety half (always reports; never blocks by itself) and the
 # PULL-MODE-GATED continuation-nudge half (LOOP8 ships the toggle skills;
 # this card lands the gated read side: state file -> pullMode.default ->
@@ -12,7 +12,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/check-still-actionable.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -35,14 +35,14 @@ report() {
 [ -x "$hook" ] || report "check-still-actionable.sh is executable" 1
 
 # ===========================================================================
-# 1. On-switch: no dev-loop.json -> exit 0, zero output.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output.
 # ===========================================================================
 work="$tmp/work"
 make_fixture_repo "$work"
 echo dirty > "$work/dirty.txt"
 out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
 rc=$?
-report "on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
 # ===========================================================================
@@ -86,7 +86,7 @@ esac
 # ===========================================================================
 work4="$tmp/work4"
 make_fixture_repo "$work4" '{"enabled": true, "pullMode": {"default": "on"}}'
-# make_fixture_repo stages (but does not commit) dev-loop.json -- commit it
+# make_fixture_repo stages (but does not commit) maxine-agents.json -- commit it
 # so the tree is TRULY clean for this "nothing actionable" case.
 git -C "$work4" commit -q -m "config"
 out=$(printf '{}' | (cd "$work4" && "$hook") 2>&1)
@@ -198,19 +198,19 @@ has "pull-mode ON block also gives the arm command" "\"$plugin_root/scripts/agen
 w3="$tmp/w-spawn3"
 mkspawn "$w3" '{"enabled": true}' s3
 (cd "$w3" && AGENT_WATCHDOG_NOW=$((1000000000 + 700)) "$wd" watch --once >/dev/null 2>&1)
-printf '%s\n' "$$" > "$w3/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$$" > "$w3/.git/maxine-agents/agents/.watchdog.pid"
 runhook "$w3"
 rcis "a pending verdict BLOCKS even when a watchdog pid is live" 2
 has "pending-verdict block names the verdict" "s3: pending-verdict=never-started"
 has "pending-verdict block names the ack command" 'agent-watchdog.sh" ack s3 <nudged|took-over|abandoned>'
 runnable "pending-verdict ack command names an absolute, existing path with no \$" agent-watchdog.sh
 has "pending-verdict block says what a never-started verdict calls for" "nudge it once"
-rm -f "$w3/.git/devloop/agents/.watchdog.pid"
+rm -f "$w3/.git/maxine-agents/agents/.watchdog.pid"
 
 # a live watchdog pid and no verdict: nothing to enforce
 w4="$tmp/w-spawn4"
 mkspawn "$w4" '{"enabled": true}' s4
-printf '%s\n' "$$" > "$w4/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$$" > "$w4/.git/maxine-agents/agents/.watchdog.pid"
 runhook "$w4"
 rcis "a live watchdog pid and no verdict does NOT block" 0
 hasnt "... and prints no watchdog line" "no-watchdog"
@@ -336,9 +336,9 @@ lrepo() {
     printf '%s\n' ".claude/.iteration-blocked" >> "$1/.gitignore"
     git -C "$1" add -A >/dev/null 2>&1
     git -C "$1" commit -q -m "config"
-    mkdir -p "$1/.git/devloop/agents"
-    printf '%s\n' "$$" > "$1/.git/devloop/agents/.watchdog.pid"
-    printf '%s\n' "$$" > "$1/.git/devloop/agents/.watchdog.$L_SESS.pid"
+    mkdir -p "$1/.git/maxine-agents/agents"
+    printf '%s\n' "$$" > "$1/.git/maxine-agents/agents/.watchdog.pid"
+    printf '%s\n' "$$" > "$1/.git/maxine-agents/agents/.watchdog.$L_SESS.pid"
 }
 # lspawn <dir> <id> <session> -- one live spawn: a linked worktree + a ledger record
 lspawn() {
@@ -498,9 +498,9 @@ make_fixture_repo "$wl" '{"enabled": true}'
 git -C "$wl" commit -q -m "config"
 (cd "$wl" && "$plugin_root/scripts/swarm-lane.sh" set L252 state=implementing >/dev/null 2>&1)
 l252_old=$(date -u -d "-1441 minutes" +%FT%TZ 2>/dev/null || date -u -v -1441M +%FT%TZ 2>/dev/null)
-l252_f="$wl/.git/devloop/swarm/lanes/L252.json"
+l252_f="$wl/.git/maxine-agents/swarm/lanes/L252.json"
 sed 's/"updated_ts":"[^"]*"/"updated_ts":"'"$l252_old"'"/' "$l252_f" > "$l252_f.new" && mv "$l252_f.new" "$l252_f"
-out=$(printf '{}' | (cd "$wl" && DEVLOOP_SWARM_STALLSOFTMINUTES=99999 "$hook") 2>&1)
+out=$(printf '{}' | (cd "$wl" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=99999 "$hook") 2>&1)
 has "LOOP252: soft=99999 is capped at 1440 -> the stall line says quiet past 1440m" "1 quiet past 1440m"
 
 # ===========================================================================
@@ -548,7 +548,7 @@ git -C "$bpw" remote add origin "$tmp/bp-remote.git"
 git -C "$bpw" push -q origin main
 git -C "$bpw" remote set-head origin main >/dev/null
 # the first tick records the baseline; only a branch made after it counts as unpushed
-(cd "$bpw" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$plugin_root/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1)
+(cd "$bpw" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$plugin_root/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1)
 git -C "$bpw" worktree add -q "$tmp/bp-wt" -b feat-u main >/dev/null 2>&1
 echo work > "$tmp/bp-wt/u.txt"; git -C "$tmp/bp-wt" add u.txt; git -C "$tmp/bp-wt" commit -q -m work
 runhook "$bpw"

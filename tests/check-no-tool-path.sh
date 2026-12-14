@@ -28,10 +28,10 @@ tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 # Every shadow dir this run makes is recorded in shadow_list (the lib appends
 # to it; $(...) subshells and bash -c children inherit the exported name).
 # The trap removes exactly those dirs, never a glob. Set after
-# hermetic-git.sh, which scrubs inherited DEVLOOP_* vars.
+# hermetic-git.sh, which scrubs inherited MAXINE_AGENTS_* vars.
 shadow_list="$tmp/shadows.list"
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -rf "${tmp:?}"' EXIT
 # Run-private TMPDIR: every shadow dir a case makes lands here (or in a
 # per-case TMPDIR below), so the leftover assertion at the end looks at the
@@ -227,10 +227,10 @@ devloop_remove_shadows "$hard_list"
     && report "hardening: a clean absolute line is removed" 1 \
     || report "hardening: a clean absolute line is removed" 0
 
-# 8. An unwritable DEVLOOP_SHADOW_LIST (LOOP217 security pass): the lib's
+# 8. An unwritable MAXINE_AGENTS_SHADOW_LIST (LOOP217 security pass): the lib's
 # redirection error must not reach stderr and a set -e caller must survive.
 unw_err="$tmp/unw.err"
-unw_out=$(DEVLOOP_SHADOW_LIST=/nonexistent/x PATH="$bin" /bin/bash -c '
+unw_out=$(MAXINE_AGENTS_SHADOW_LIST=/nonexistent/x PATH="$bin" /bin/bash -c '
     set -e
     . "$1/lib/no-tool-path.sh"
     devloop_path_sans_tool jq > "$2"
@@ -238,10 +238,10 @@ unw_out=$(DEVLOOP_SHADOW_LIST=/nonexistent/x PATH="$bin" /bin/bash -c '
 ' _ "$script_dir" "$tmp/unw.path" 2>"$unw_err")
 unw_text=$(cat "$unw_err")
 [ "$unw_out" = "SURVIVED" ] \
-    && report "an unwritable DEVLOOP_SHADOW_LIST does not fail a set -e caller" 0 \
+    && report "an unwritable MAXINE_AGENTS_SHADOW_LIST does not fail a set -e caller" 0 \
     || report "an unwritable list must not fail the caller (got: $unw_out)" 1
 [ -z "$unw_text" ] \
-    && report "an unwritable DEVLOOP_SHADOW_LIST prints no error text" 0 \
+    && report "an unwritable MAXINE_AGENTS_SHADOW_LIST prints no error text" 0 \
     || report "expected no stderr for an unwritable list (got: $unw_text)" 1
 # That child made a shadow it could not record; remove it by name from the
 # path the child printed (it is under shadow_tmp and ours to clean).
@@ -268,7 +268,7 @@ unwired_checks() {
 }
 # B1 (LOOP217 r2): the EXIT trap must END with the helper call, followed only
 # by the list removal. The helper deletes the shadow dir a global
-# PATH="$DEVLOOP_PATH_SANS_GH" resolves rm through, so any cleanup after it
+# PATH="$MAXINE_AGENTS_PATH_SANS_GH" resolves rm through, so any cleanup after it
 # would fail. badtrap_checks <dir> prints every check whose trap line that
 # mentions the helper does not end that way. The two lib selftests keep their
 # list inside their own temp dir and are exempt by name.
@@ -339,7 +339,7 @@ after=$(count_shadows "$shadow_tmp" "$stale_tmp" "$notyet_tmp")
 
 # 11. B1 (LOOP217 r2): the real-world environment. gh sits in the SAME PATH dir
 # as rm (an apt-installed gh, /bin -> usr/bin), so a check that sets
-# PATH="$DEVLOOP_PATH_SANS_GH" globally resolves rm THROUGH the shadow dir and
+# PATH="$MAXINE_AGENTS_PATH_SANS_GH" globally resolves rm THROUGH the shadow dir and
 # bash hashes that location. Deleting that dir first used to break every later
 # rm. F is the only PATH: symlinks to every /usr/bin entry plus gh and jq
 # stubs. All of it lives under $tmp, which this check made.
@@ -366,11 +366,11 @@ fi
 b1_list="$tmp/b1.list"
 b1_out=$(PATH="$fsys" TMPDIR="$b1_tmp" /bin/bash -c '
     list="$2"
-    DEVLOOP_SHADOW_LIST="$list"; export DEVLOOP_SHADOW_LIST
+    MAXINE_AGENTS_SHADOW_LIST="$list"; export MAXINE_AGENTS_SHADOW_LIST
     . "$1/lib/shadow-dirs.sh"
     . "$1/lib/no-gh-path.sh"
     . "$1/lib/no-tool-path.sh"
-    PATH="$DEVLOOP_PATH_SANS_GH"
+    PATH="$MAXINE_AGENTS_PATH_SANS_GH"
     nojq=$(devloop_path_sans_tool jq)
     PATH="$nojq"
     hash -r

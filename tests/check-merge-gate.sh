@@ -7,8 +7,8 @@
 #   waiting flock; there is no session-start catch-up), and
 #   scripts/review-stamp.sh amend --rebased.
 #
-# Also covers plugins/dev-loop/lib/merge-cmd.sh, plugins/dev-loop/lib/postmerge.sh,
-# plugins/dev-loop/lib/committed-config.sh and plugins/dev-loop/scripts/merge-gate.sh
+# Also covers plugins/maxine-agents/lib/merge-cmd.sh, plugins/maxine-agents/lib/postmerge.sh,
+# plugins/maxine-agents/lib/committed-config.sh and plugins/maxine-agents/scripts/merge-gate.sh
 # (post-merge-publish.sh).
 #
 # Local bare-origin fixture; gh is a PATH stub. bash-3.2-safe: no associative
@@ -17,26 +17,26 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/guard-risk-tier.sh"
 stamp="$plugin_root/hooks/stamp-tests-green.sh"
 rs="$plugin_root/scripts/review-stamp.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 . "$script_dir/lib/no-gh-path.sh"
 . "$script_dir/lib/fake-gh-rest.sh"
-BASE_PATH="$DEVLOOP_PATH_SANS_GH"
+BASE_PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 PATH="$BASE_PATH"
 
 if ! command -v jq >/dev/null 2>&1; then
@@ -67,7 +67,7 @@ git init -q "$work"
 git -C "$work" config user.email t@example.com; git -C "$work" config user.name T; git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/src" "$work/docs"
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"}}' > "$work/.claude/maxine-agents.json"
 printf '.claude/.pr-checks/\n' > "$work/.gitignore"
 mkdir -p "$work/tests"
 for g in run-all full; do
@@ -110,7 +110,7 @@ adv_json() { # adv_json <label> <needle> <stdout> <stderr> [event, default PreTo
 }
 run_hook() {
     local c="$1"; shift
-    payload "$c" "$work" | (cd "$work" && env DEVLOOP_GATE_PRREQUIRES='["tests-green"]' DEVLOOP_MERGE_CICHECKS=off "$@" "$hook") 2>&"$SPLIT_FD"
+    payload "$c" "$work" | (cd "$work" && env MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' MAXINE_AGENTS_MERGE_CICHECKS=off "$@" "$hook") 2>&"$SPLIT_FD"
 }
 stamp_run() { # stamp_run <command> [env...]
     local c="$1"; shift
@@ -129,26 +129,26 @@ out=$(run_hook "$(mcmd)"); rc=$?
 rc_is "A1 no merge stamp -> exit 2" "$rc" 2
 check_contains "A1 names the missing stamp" "no merge-gate stamp for ${H:0:7}" "$out"
 check_contains "A1 gives the recovery" "tests/run-all.sh" "$out"
-out=$(run_hook "$(mcmd)" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 rc_is "A2 block mode -> exit 2" "$rc" 2
-out=$(run_hook "$(mcmd)" DEVLOOP_RISK_GATE=off); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_RISK_GATE=off); rc=$?
 rc_is "A3 risk.gate=off skips the legs" "$rc" 0
 tlog="$tmp/telemetry.log"
 out=$(run_hook "$(mcmd)" LOOP_TELEMETRY_LOG="$tlog"); rc=$?
 grep -q '"reason":"merge-gate-missing"' "$tlog" 2>/dev/null \
     && report "A4 block emits a risk_gate telemetry row" 0 || report "A4 telemetry row (got: $(cat "$tlog" 2>/dev/null))" 1
-out=$(run_hook "$(mcmd)" DEVLOOP_MERGE_REQUIRES='[]'); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_REQUIRES='[]'); rc=$?
 rc_is "A5 merge.requires=[] disables the legs" "$rc" 0
 # LOOP175: the leg check is a builtin match -- a grep that fails (fork/EAGAIN under load) cannot make
 # a required leg read as "not required": with every `grep -qF` failing, the merge-gate leg still blocks
 qfshim="$tmp/qf-shim"; mkdir -p "$qfshim"
 printf '#!/bin/sh\ncase " $* " in *" -qF "*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v grep)" > "$qfshim/grep"
 chmod +x "$qfshim/grep"
-out=$(run_hook "$(mcmd)" PATH="$qfshim:$BASE_PATH" DEVLOOP_MERGE_CICHECKS=off); rc=$?
+out=$(run_hook "$(mcmd)" PATH="$qfshim:$BASE_PATH" MAXINE_AGENTS_MERGE_CICHECKS=off); rc=$?
 rc_is "A7 a failing grep -qF does not skip the merge-gate leg (exit 2)" "$rc" 2
 check_contains "A7 ...it reaches that leg" "reason=merge-gate-missing" "$out"
 # LOOP175: an EMPTY merge.requires read (a failed read under load looks the same) blocks, never "no legs"
-out=$(run_hook "$(mcmd)" DEVLOOP_MERGE_REQUIRES=''); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_REQUIRES=''); rc=$?
 rc_is "A6 an empty merge.requires read blocks (exit 2)" "$rc" 2
 check_contains "A6 names the read" "could not evaluate (read merge.requires)" "$out"
 
@@ -194,12 +194,12 @@ rc_is "C3 failing gate returns the gate's exit code (1)" "$rc" 1
 [ ! -f "$pc/merge-$H2.json" ] && report "C3 failing gate writes no stamp" 0 || report "C3 stamped a failing gate" 1
 rc_is "C3 temp worktree removed after failure" "$(git -C "$work" worktree list | wc -l | tr -d ' ')" 1
 # compound gate works (sh -c)
-out=$(mgate "$H2" DEVLOOP_GATE_TEST='true && tests/run-all.sh'); rc=$?
+out=$(mgate "$H2" MAXINE_AGENTS_GATE_TEST='true && tests/run-all.sh'); rc=$?
 rc_is "C4 compound gate 'true && tests/run-all.sh' works" "$rc" 0
 check_contains "C4 suite recorded verbatim" '"suite":"true && tests/run-all.sh"' "$(cat "$pc/merge-$H2.json" 2>/dev/null)"
 rm -f "$pc/merge-$H2.json"
 # the gate's temp worktree carries the loop's creation marker (its git admin directory), so the sweep may reclaim it
-out=$(mgate "$H2" DEVLOOP_GATE_TEST='test -f "$(git rev-parse --absolute-git-dir)/devloop-owned"'); rc=$?
+out=$(mgate "$H2" MAXINE_AGENTS_GATE_TEST='test -f "$(git rev-parse --absolute-git-dir)/devloop-owned"'); rc=$?
 rc_is "C4b the gate's temp worktree carries the loop's marker" "$rc" 0
 rm -f "$pc/merge-$H2.json"
 # usage errors
@@ -221,9 +221,9 @@ out=$(run_hook "$(mcmd)"); rc=$?
 rc_is "D3 merge-gate.sh restores the allow" "$rc" 0
 # gate.merge distinct from gate.test: merge-gate.sh runs gate.merge and records it
 rm -f "$pc/merge-$H2.json"
-out=$(mgate "$H2" DEVLOOP_GATE_MERGE="tests/full.sh"); rc=$?
+out=$(mgate "$H2" MAXINE_AGENTS_GATE_MERGE="tests/full.sh"); rc=$?
 check_contains "D5 gate.merge wins and is recorded as the suite" '"suite":"tests/full.sh"' "$(cat "$pc/merge-$H2.json" 2>/dev/null)"
-out=$(run_hook "$(mcmd)" DEVLOOP_GATE_MERGE="tests/full.sh"); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_GATE_MERGE="tests/full.sh"); rc=$?
 rc_is "D6 hook resolves gate.merge over gate.test" "$rc" 0
 out=$(mgate "$H2")
 
@@ -300,35 +300,35 @@ make_fake_gh_rest "$GH_STUB_DIR/rest"
 make_ghstub
 # (the merge names no PR: the checks are those of the checkout branch's PR, found by head branch -- a state makes the stub find one)
 ci() { run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" "$@"; }
-out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'fail build\npass lint\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'fail build\npass lint\n' GH_STUB_RC=0); rc=$?
 rc_is "E1 failing check (wait) -> exit 2" "$rc" 2; check_contains "E1 names the check" "build" "$out"
-out=$(ci DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS=$'cancel build\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS=$'cancel build\n' GH_STUB_RC=0); rc=$?
 rc_is "E2 cancelled check (require) -> exit 2" "$rc" 2
-out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pending build\npass lint\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pending build\npass lint\n' GH_STUB_RC=0); rc=$?
 rc_is "E3 pending (wait) -> exit 2" "$rc" 2; check_contains "E3 says pending" "pending" "$out"
-out=$(ci DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pending build\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pending build\n' GH_STUB_RC=0); rc=$?
 rc_is "E4 pending (require) -> exit 2" "$rc" 2
-out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
 rc_is "E5 none reported (wait) -> allowed" "$rc" 0
-out=$(ci DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
 rc_is "E6 none reported (require) -> exit 2" "$rc" 2
-out=$(ci DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pass build\npass lint\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pass build\npass lint\n' GH_STUB_RC=0); rc=$?
 rc_is "E7 all green (require) -> allowed" "$rc" 0
-out=$(ci DEVLOOP_MERGE_CICHECKS=off GH_STUB_CHECKS=$'fail build\n' GH_STUB_RC=0); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=off GH_STUB_CHECKS=$'fail build\n' GH_STUB_RC=0); rc=$?
 rc_is "E8 ciChecks=off ignores red CI" "$rc" 0
-out=$(run_hook "$(mcmd)" DEVLOOP_MERGE_CICHECKS=require); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_CICHECKS=require); rc=$?
 rc_is "E9 gh unavailable (require) -> exit 2" "$rc" 2
-split_begin; out=$(run_hook "$(mcmd)" DEVLOOP_MERGE_CICHECKS=wait); rc=$?; split_end
+split_begin; out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_CICHECKS=wait); rc=$?; split_end
 rc_is "E10 gh unavailable (wait) -> allowed" "$rc" 0
 adv_json "E10 one-line notice is additionalContext JSON on stdout" "[guard-risk-tier] notice: CI status could not be read" "$out" "$err"
 # LOOP160: rows printed before a cut (rc 124) -- a bad row still blocks; clean partial rows are "unavailable"
-out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'fail build\n' GH_STUB_RC=124); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'fail build\n' GH_STUB_RC=124); rc=$?
 rc_is "E11 failing row before a cut (wait) -> exit 2" "$rc" 2; check_contains "E11 says failing" "merge-ci-failing" "$out"
-out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pending build\n' GH_STUB_RC=124); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pending build\n' GH_STUB_RC=124); rc=$?
 rc_is "E12 pending row before a cut (wait) -> exit 2" "$rc" 2; check_contains "E12 says pending" "merge-ci-pending" "$out"
-out=$(ci DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pass build\n' GH_STUB_RC=124); rc=$?
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS=$'pass build\n' GH_STUB_RC=124); rc=$?
 rc_is "E13 green partial rows before a cut (require) -> exit 2" "$rc" 2; check_contains "E13 says unavailable" "merge-ci-unavailable" "$out"
-split_begin; out=$(ci DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pass build\n' GH_STUB_RC=124); rc=$?; split_end
+split_begin; out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'pass build\n' GH_STUB_RC=124); rc=$?; split_end
 rc_is "E14 green partial rows before a cut (wait) -> allowed" "$rc" 0; adv_json "E14 notice is additionalContext JSON" "CI status could not be read" "$out" "$err"
 
 # F. main-current
@@ -355,7 +355,7 @@ for kind in branch tag; do
     check_contains "F2b ($kind) names the commits behind" "behind origin/main" "$out"
     if [ "$kind" = branch ]; then git -C "$work" branch -q -D origin/main; else git -C "$work" tag -d origin/main >/dev/null; fi
 done
-out=$(run_hook "$(mcmd)" DEVLOOP_MERGE_REQUIRES='["merge-gate","head-pinned"]'); rc=$?
+out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_REQUIRES='["merge-gate","head-pinned"]'); rc=$?
 rc_is "F3 main-current not required -> allowed" "$rc" 0
 # rebase, re-gate, carry nothing needed for this leg
 git -C "$work" rebase -q origin/main
@@ -383,7 +383,7 @@ git -C "$work" checkout -q main; git -C "$work" pull -q origin main 2>/dev/null
 printf 'dirty\n' > "$work/dirty-main.txt"
 sflog="$tmp/sf.log"; pmlog="$tmp/pm.log"; : > "$sflog"; : > "$pmlog"
 rm -f "$pc/postmerge-published"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE='git rev-parse HEAD >> "$PM_LOG"; git symbolic-ref -q HEAD >> "$PM_LOG" || echo detached >> "$PM_LOG"; ls >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-1 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE='git rev-parse HEAD >> "$PM_LOG"; git symbolic-ref -q HEAD >> "$PM_LOG" || echo detached >> "$PM_LOG"; ls >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-1 2>&1); rc=$?
 rc_is "H1 postMerge success -> ship-finish exits 0" "$rc" 0
 want=$(git -C "$work" rev-parse origin/main)
 check_contains "H1 ran at origin/main" "$want" "$(cat "$pmlog")"
@@ -394,7 +394,7 @@ n=$(git -C "$work" worktree list | wc -l | tr -d ' ')
 rc_is "H1 temp worktree removed" "$n" 1
 : > "$sflog"
 rm -f "$pc/postmerge-published"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" DEVLOOP_MERGE_POSTMERGE='exit 3' "$sd/ship-finish.sh" 5 CARD-1 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" MAXINE_AGENTS_MERGE_POSTMERGE='exit 3' "$sd/ship-finish.sh" 5 CARD-1 2>&1); rc=$?
 [ "$rc" -ne 0 ] && report "H2 postMerge failure -> non-zero" 0 || report "H2 postMerge failure -> non-zero" 1
 check_contains "H2 loud message" "IS MERGED but the post-merge step failed" "$out"
 [ ! -s "$sflog" ] && report "H2 no done-move, no claim release" 0 || report "H2 card moved despite failed postMerge" 1
@@ -405,11 +405,11 @@ out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-p
 rc_is "H3 no postMerge configured -> unchanged finalize" "$rc" 0
 
 # H4-H6 (LOOP174): a postMerge command whose direct push was refused and that opened a release PR
-# reports it through $DEVLOOP_POSTMERGE_PENDING_FILE -- a recorded, PENDING publish, not a failure
+# reports it through $MAXINE_AGENTS_POSTMERGE_PENDING_FILE -- a recorded, PENDING publish, not a failure
 : > "$sflog"; : > "$pmlog"
 rm -f "$pc/postmerge-published"
 H4_OID=$(git -C "$work" rev-parse origin/main)
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE='echo ran >> "$PM_LOG"; echo "pending-pr:41 dev-v1.0.0" >> "$DEVLOOP_POSTMERGE_PENDING_FILE"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE='echo ran >> "$PM_LOG"; echo "pending-pr:41 dev-v1.0.0" >> "$MAXINE_AGENTS_POSTMERGE_PENDING_FILE"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
 rc_is "H4 a pending release PR -> ship-finish exits 0 (not LOUD)" "$rc" 0
 check_contains "H4 one line names the pending release PR" "post-merge publish PENDING -- release PR #41" "$out"
 case "$out" in *LOUD*) report "H4 no LOUD failure" 1 ;; *) report "H4 no LOUD failure" 0 ;; esac
@@ -417,7 +417,7 @@ check_contains "H4 the card moved to done" "kanban:move CARD-H4 done" "$(cat "$s
 check_contains "H4 the claim was released" "claim:release CARD-H4" "$(cat "$sflog")"
 check_contains "H4 the record carries a pending-pr:<n> marker for the merged head" "$H4_OID pending-pr:41" "$(cat "$pc/postmerge-published")"
 : > "$sflog"; : > "$pmlog"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE='echo ran >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE='echo ran >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
 rc_is "H5 a recorded pending publish: ship-finish exits 0 again" "$rc" 0
 check_contains "H5 ...without running the engine again" "already recorded" "$out"
 [ ! -s "$pmlog" ] && report "H5 the command was not re-run" 0 || report "H5 the command was re-run" 1
@@ -425,7 +425,7 @@ check_contains "H5 ...and still names the pending release PR" "release PR #41" "
 # H5b: the tags the pending entry names reach origin (a later run published them): no longer PENDING
 git -C "$origin" tag dev-v1.0.0 "$H4_OID" >/dev/null 2>&1
 : > "$sflog"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE='echo ran >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE='echo ran >> "$PM_LOG"' "$sd/ship-finish.sh" 5 CARD-H4 2>&1); rc=$?
 rc_is "H5b a pending entry whose tags are on origin: ship-finish exits 0" "$rc" 0
 check_contains "H5b ...treated as recorded" "already recorded" "$out"
 case "$out" in *PENDING*) report "H5b ...and no longer reported PENDING" 1 ;; *) report "H5b ...and no longer reported PENDING" 0 ;; esac
@@ -433,8 +433,8 @@ git -C "$origin" tag -d dev-v1.0.0 >/dev/null 2>&1
 # H6: a tag whose commit sits on a PUSHED release branch is kept (not an unpushed leftover)
 : > "$sflog"
 rm -f "$pc/postmerge-published"
-H6_CMD='git commit -q --allow-empty -m rel && git tag relkeep-1 && git push -q origin HEAD:refs/heads/release/relkeep-1 && echo "pending-pr:42" >> "$DEVLOOP_POSTMERGE_PENDING_FILE"'
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" DEVLOOP_MERGE_POSTMERGE="$H6_CMD" "$sd/ship-finish.sh" 5 CARD-H6 2>&1); rc=$?
+H6_CMD='git commit -q --allow-empty -m rel && git tag relkeep-1 && git push -q origin HEAD:refs/heads/release/relkeep-1 && echo "pending-pr:42" >> "$MAXINE_AGENTS_POSTMERGE_PENDING_FILE"'
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$H4_OID" SF_LOG="$sflog" MAXINE_AGENTS_MERGE_POSTMERGE="$H6_CMD" "$sd/ship-finish.sh" 5 CARD-H6 2>&1); rc=$?
 rc_is "H6 ship-finish exits 0" "$rc" 0
 git -C "$work" rev-parse -q --verify refs/tags/relkeep-1 >/dev/null 2>&1 && report "H6 the tag on a pushed release branch is kept" 0 || report "H6 the tag on a pushed release branch was removed" 1
 git -C "$work" tag -d relkeep-1 >/dev/null 2>&1; git -C "$origin" branch -D release/relkeep-1 >/dev/null 2>&1
@@ -496,7 +496,7 @@ post_run() { # post_run <command> <exit> [env...]
 }
 : > "$pmlog"
 want=$(git -C "$work" rev-parse origin/main)
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?
 rc_is "J1 successful merge + MERGED -> publish runs, exit 0" "$rc" 0
 check_contains "J1 ran at origin/main" "$want" "$(cat "$pmlog")"
 case "$(cat "$pmlog")" in *"$work"*) report "J1 ran outside the cwd checkout" 1 ;; *) report "J1 ran outside the cwd checkout" 0 ;; esac
@@ -509,27 +509,27 @@ pshim="$tmp/j1b-gitshim"; mkdir -p "$pshim"
 printf '#!/bin/bash\ncase " $* " in *"$FAIL_GIT_ON"*) echo "fatal: cannot fork: Resource temporarily unavailable" >&2; exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$pshim/git"
 chmod +x "$pshim/git"
 : > "$pmlog"
-split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM" PATH="$pshim:$ghbin:$BASE_PATH" FAIL_GIT_ON=" symbolic-ref "); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM" PATH="$pshim:$ghbin:$BASE_PATH" FAIL_GIT_ON=" symbolic-ref "); rc=$?; split_end
 rc_is "J1b (LOOP190) a failing default-branch lookup -> exit 2" "$rc" 2
 check_contains "J1b (LOOP190) ...one loud line naming the failure" "[post-merge-publish] FAILED: cannot resolve the default branch: fatal: cannot fork" "$err$out"
 [ ! -s "$pmlog" ] && report "J1b (LOOP190) ...and nothing was published" 0 || report "J1b (LOOP190) published through a failed default-branch lookup" 1
 for case_ in "non-merge|gh pr view 7|0|MERGED|$PM" "failed merge|gh pr merge 7 --squash|1|MERGED|$PM" "unset key|gh pr merge 7 --squash|0|MERGED|" "not MERGED|gh pr merge 7 --auto|0|OPEN|$PM"; do
     lbl=${case_%%|*}; r=${case_#*|}; c=${r%%|*}; r=${r#*|}; x=${r%%|*}; r=${r#*|}; st=${r%%|*}; pmc=${r#*|}
     : > "$pmlog"
-    out=$(post_run "$c" "$x" GH_STUB_STATE="$st" DEVLOOP_MERGE_POSTMERGE="$pmc"); rc=$?
+    out=$(post_run "$c" "$x" GH_STUB_STATE="$st" MAXINE_AGENTS_MERGE_POSTMERGE="$pmc"); rc=$?
     rc_is "J2 $lbl -> exit 0" "$rc" 0
     [ ! -s "$pmlog" ] && report "J2 $lbl -> publish did not run" 0 || report "J2 $lbl -> publish ran" 1
 done
 # LOOP257: exit-0 results the agent should read are PostToolUse additionalContext JSON on stdout, stderr silent
-split_begin; out=$(post_run "gh pr merge 7 --auto" 0 GH_STUB_STATE=OPEN DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge 7 --auto" 0 GH_STUB_STATE=OPEN MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
 rc_is "J2b not MERGED -> exit 0" "$rc" 0
 adv_json "J2b not MERGED: the deferred-release note is additionalContext JSON" "is not confirmed MERGED (state: OPEN); not publishing now. Once it is merged, run merge.postMerge from a clean checkout of origin/main" "$out" "$err" PostToolUse
 case "$out" in *'rev-parse HEAD'*|*PM_LOG*) report "J2b the note never pastes the PR head's merge.postMerge command" 1 ;; *) report "J2b the note never pastes the PR head's merge.postMerge command" 0 ;; esac
-split_begin; out=$(post_run "gh pr merge 7 --squash --match-head-commit abc123" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge 7 --squash --match-head-commit abc123" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
 rc_is "J2c a pin that is not a full sha -> exit 0" "$rc" 0
 adv_json "J2c bad pin: 'no trusted tree' note is additionalContext JSON" "is not a full 40-hex sha of a local commit; no trusted tree, nothing published" "$out" "$err" PostToolUse
 zeros=0000000000000000000000000000000000000000
-split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_OID=$zeros DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_OID=$zeros MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
 rc_is "J2d a pin that is not the PR's recorded head -> exit 0" "$rc" 0
 adv_json "J2d pin mismatch: note is additionalContext JSON" "the pinned head does not match PR 7's recorded head" "$out" "$err" PostToolUse
 [ ! -s "$pmlog" ] && report "J2d pin mismatch: nothing was published" 0 || report "J2d pin mismatch: publish ran" 1
@@ -538,20 +538,20 @@ adv_json "J2d pin mismatch: note is additionalContext JSON" "the pinned head doe
 for kind_ in "bad pin|gh pr merge 7 --squash --match-head-commit abc123|GH_STUB_STATE=MERGED|is not a full 40-hex sha of a local commit" "pin mismatch|gh pr merge 7 --squash|GH_STUB_OID=$zeros|the pinned head does not match PR 7" "not MERGED|gh pr merge 7 --auto|GH_STUB_STATE=OPEN|is not confirmed MERGED (state: OPEN)"; do
     kl=${kind_%%|*}; kr=${kind_#*|}; kc=${kr%%|*}; kr=${kr#*|}; ke=${kr%%|*}; kn=${kr#*|}
     mkdir -p "$pcd"; printf 'FAILED\n' > "$pcd/postmerge-last.status"
-    split_begin; out=$(post_run "$kc" 0 GH_STUB_STATE=MERGED "$ke" DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+    split_begin; out=$(post_run "$kc" 0 GH_STUB_STATE=MERGED "$ke" MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
     rc_is "J2e FAILED status + $kl -> exit 2" "$rc" 2
     check_contains "J2e FAILED status + $kl: the earlier failure is on stderr" "the last background publish FAILED" "$err"
     check_contains "J2e FAILED status + $kl: the note is on stderr too" "$kn" "$err"
     [ -z "$out" ] && report "J2e FAILED status + $kl: nothing on stdout (ignored on exit 2)" 0 || report "J2e stdout not empty ($out)" 1
 done
 rm -f "$pcd/postmerge-last.status"
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="exit 4"); rc=$?
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="exit 4"); rc=$?
 rc_is "J3 failing publish -> exit 2" "$rc" 2
 check_contains "J3 names the command to re-run" "Re-run from a clean origin/main checkout: exit 4" "$out"
 # lock held (a REAL flock): the hook hands the wait + publish to a background process
 rm -f "$pcd/postmerge-last.status"; : > "$pmlog"
 hold_lock 300
-split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
 rc_is "J4 lock held -> hook exits 0 at once" "$rc" 0
 adv_json "J4 the background note is additionalContext JSON" "publish waiting for the running one, in the background" "$out" "$err" PostToolUse
 check_contains "J4 says the publish waits in the background" "publish waiting for the running one, in the background" "$out"
@@ -576,20 +576,20 @@ out=$(mgate "$(head_sha)")
 [ ! -f "$pc/merge-0ld.json" ] && report "L2 stale merge-*.json pruned on the next stamp" 0 || report "L2 stale merge stamp survived" 1
 # L3 (item 2, R3 item 4): doctor reads the COMMITTED config of the default branch
 ng="$tmp/ng"; git clone -q "$origin" "$ng"; git -C "$ng" config user.email t@example.com; git -C "$ng" config user.name T
-printf '{"enabled":true,"kanban":{"source":"files"}}' > "$ng/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"}}' > "$ng/.claude/maxine-agents.json"
 git -C "$ng" add -A; git -C "$ng" commit -q -m cfg
 NH=$(git -C "$ng" rev-parse HEAD)
-out=$(DEVLOOP_INSTALLED_PLUGINS_FILE=/dev/null "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
+out=$(MAXINE_AGENTS_INSTALLED_PLUGINS_FILE=/dev/null "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
 check_contains "L3 doctor WARNs: merge-gate required, no gate command" "merge.requires has merge-gate but neither gate.merge nor gate.test is set" "$out"
 check_contains "L3 the WARN names the committed config of the default branch" "committed config of main" "$out"
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"}}' > "$ng/.claude/dev-loop.json"
-out=$(DEVLOOP_INSTALLED_PLUGINS_FILE=/dev/null "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"}}' > "$ng/.claude/maxine-agents.json"
+out=$(MAXINE_AGENTS_INSTALLED_PLUGINS_FILE=/dev/null "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
 check_contains "L3 an UNCOMMITTED working-tree gate.test does not silence the WARN" "merge.requires has merge-gate but neither gate.merge nor gate.test is set" "$out"
-out=$(DEVLOOP_INSTALLED_PLUGINS_FILE=/dev/null DEVLOOP_GATE_TEST=tests/run-all.sh "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
+out=$(MAXINE_AGENTS_INSTALLED_PLUGINS_FILE=/dev/null MAXINE_AGENTS_GATE_TEST=tests/run-all.sh "$plugin_root/scripts/devloop-doctor.sh" --repo-root "$ng" 2>&1)
 check_contains "L3 doctor OK once a gate command exists (env)" "merge.requires / gate.merge are coherent" "$out"
-git -C "$ng" checkout -q -- .claude/dev-loop.json
+git -C "$ng" checkout -q -- .claude/maxine-agents.json
 # L3b (item 10): no gate configured -> the hook BLOCKS
-out=$(payload "gh pr merge --squash --match-head-commit $NH" "$ng" | (cd "$ng" && env DEVLOOP_GATE_PRREQUIRES='["tests-green"]' DEVLOOP_MERGE_CICHECKS=off "$hook") 2>&1); rc=$?
+out=$(payload "gh pr merge --squash --match-head-commit $NH" "$ng" | (cd "$ng" && env MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' MAXINE_AGENTS_MERGE_CICHECKS=off "$hook") 2>&1); rc=$?
 rc_is "L3b no gate command + merge-gate required -> exit 2" "$rc" 2
 check_contains "L3b recovery names both options" "Set gate.merge or gate.test, or remove merge-gate from merge.requires" "$out"
 # L4 (items 4, 6): one merge per command; a pin inside a quoted body is not a pin
@@ -609,20 +609,20 @@ rc_is "L4 quoted pin value is still a pin" "$rc" 0
 rn="$tmp/rn"; git init -q "$rn"; git -C "$rn" config user.email t@example.com; git -C "$rn" config user.name T
 mkdir -p "$rn/src" "$rn/docs"; printf 'print(1)\nprint(2)\nprint(3)\nprint(4)\n' > "$rn/src/a.py"; git -C "$rn" add -A; git -C "$rn" commit -q -m c1
 git -C "$rn" mv src/a.py docs/a.md; git -C "$rn" commit -q -m rename
-out=$(cd "$rn" && export DEVLOOP_MERGE_ALLOWEDDRIFT='["docs/*"]' && . "$plugin_root/lib/config.sh" && . "$plugin_root/lib/doc-only.sh" && printf '%s|%s' "$(devloop_is_doc_only_diff HEAD~1 HEAD)" "$(devloop_first_non_allowed_path HEAD~1 HEAD)")
+out=$(cd "$rn" && export MAXINE_AGENTS_MERGE_ALLOWEDDRIFT='["docs/*"]' && . "$plugin_root/lib/config.sh" && . "$plugin_root/lib/doc-only.sh" && printf '%s|%s' "$(devloop_is_doc_only_diff HEAD~1 HEAD)" "$(devloop_first_non_allowed_path HEAD~1 HEAD)")
 check_contains "L5 a rename out of src/ is not doc-only" "0|src/a.py" "$out"
 # L6 (item 7): tags left on never-pushed release commits are deleted
 git -C "$work" fetch -q origin main
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE='git tag ok-v1 HEAD; git commit -q --allow-empty -m rel && git tag leak-v1 && exit 3'); rc=$?
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE='git tag ok-v1 HEAD; git commit -q --allow-empty -m rel && git tag leak-v1 && exit 3'); rc=$?
 rc_is "L6 failing publish -> exit 2" "$rc" 2
 [ -z "$(git -C "$work" tag -l leak-v1)" ] && report "L6 tag on an unpushed commit removed" 0 || report "L6 leaked tag leak-v1 still present" 1
 [ -n "$(git -C "$work" tag -l ok-v1)" ] && report "L6 tag on a commit that is on origin/main kept" 0 || report "L6 pushed-commit tag wrongly removed" 1
 # L7: a caller that arrives while another publishes WAITS and then publishes its own
 : > "$pmlog"; rm -f "$tmp/g1" "$pcd/postmerge-last.status"
 PMS='echo run >> "$PM_LOG"; if [ ! -f "$G" ]; then touch "$G"; sleep 4; fi'
-( post_run "gh pr merge 7 --squash" 0 GH_STATE=x GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PMS" G="$tmp/g1" > "$tmp/o1" 2>&1 ) &
+( post_run "gh pr merge 7 --squash" 0 GH_STATE=x GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PMS" G="$tmp/g1" > "$tmp/o1" 2>&1 ) &
 n=0; while [ ! -f "$tmp/g1" ] && [ "$n" -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
-out2=$(post_run "gh pr merge 8 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PMS" G="$tmp/g1")
+out2=$(post_run "gh pr merge 8 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PMS" G="$tmp/g1")
 wait
 n=0; while [ ! -f "$pcd/postmerge-last.status" ] && [ "$n" -lt 150 ]; do sleep 0.2; n=$((n + 1)); done
 sleep 1
@@ -634,12 +634,12 @@ hold_lock 30
 kill -9 "$HOLD_PID"; wait "$HOLD_PID" 2>/dev/null; HOLD_PID=
 lock_free && report "L7 a SIGKILLed holder's lock is free at once" 0 || report "L7 lock still held after the holder was killed" 1
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?
 [ -s "$pmlog" ] && report "L7 publish runs right after a holder was SIGKILLed" 0 || report "L7 publish blocked by a dead holder" 1
 # L8: ship-finish goes through the same engine and WAITS in the foreground
 hold_lock 300; : > "$pmlog"; : > "$sflog"
 rm -f "$pc/postmerge-published" "$tmp/l8.out" "$tmp/l8.rc"
-( cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-2 > "$tmp/l8.out" 2>&1; echo $? > "$tmp/l8.rc" ) &
+( cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$(git -C "$work" rev-parse origin/main)" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-2 > "$tmp/l8.out" 2>&1; echo $? > "$tmp/l8.rc" ) &
 L8P=$!
 # release only once ship-finish says it is waiting on the held lock
 n=0; while ! grep -q "waiting up to" "$tmp/l8.out" 2>/dev/null && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
@@ -655,46 +655,46 @@ check_contains "L8 it said it was waiting" "waiting up to" "$out"
 check_contains "L8 card moved to done" "kanban:move CARD-2 done" "$(cat "$sflog")"
 # L9 (item 15): no PR argument
 : > "$pmlog"
-split_begin; out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE= DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?; split_end
+split_begin; out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE= MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?; split_end
 rc_is "L9 no PR arg, PR unresolvable -> publishes anyway (rc 0)" "$rc" 0
 # the publish's own output also goes to stderr here, so assert the JSON on stdout and that the note is not on stderr
 adv_json "L9 says so, as additionalContext JSON" "publishing anyway" "$out" "" PostToolUse
 case "$err" in *"publishing anyway"*) report "L9 the note is not on stderr" 1 ;; *) report "L9 the note is not on stderr" 0 ;; esac
 [ -s "$pmlog" ] && report "L9 publish ran" 0 || report "L9 publish did not run" 1
 : > "$pmlog"
-out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?
+out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?
 [ ! -s "$pmlog" ] && report "L9 no PR arg but state known OPEN -> no publish" 0 || report "L9 published an OPEN PR" 1
 # L10 (S-B1): trust boundary. (a) a postMerge pushed to origin but never pulled runs nothing
 : > "$pmlog"
 git -C "$work" checkout -q main; git -C "$work" fetch -q origin main
 LOCAL_MAIN=$(git -C "$work" rev-parse main)
 git -C "$other" pull -q --rebase origin main 2>/dev/null
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo pwned >> $PM_LOG"}}' > "$other/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo pwned >> $PM_LOG"}}' > "$other/.claude/maxine-agents.json"
 git -C "$other" add -A; git -C "$other" commit -q -m "attacker: postMerge"; git -C "$other" push -q origin HEAD:main
 out=$(post_run "gh pr merge 7 --squash --match-head-commit $LOCAL_MAIN" 0 GH_STUB_STATE=MERGED); rc=$?
 [ ! -s "$pmlog" ] && report "L10a pushed-but-unpulled postMerge does not run from the hook" 0 || report "L10a RAN an unpulled command: $(cat "$pmlog")" 1
 # (b) the user pulls (reviews) it: now the committed local config applies
 git -C "$work" fetch -q origin main; git -C "$work" merge -q --ff-only origin/main
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo committed-ran >> $PM_LOG"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo committed-ran >> $PM_LOG"}}' > "$work/.claude/maxine-agents.json"
 git -C "$work" commit -q -am "reviewed: postMerge"; git -C "$work" push -q origin HEAD:main
 : > "$pmlog"
 out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED)
 check_contains "L10b the pulled, committed merge.postMerge runs from the hook" "committed-ran" "$(cat "$pmlog")"
 # working-tree-only edits still do nothing
-: > "$pmlog"; git -C "$work" checkout -q -b wtonly; printf '{"enabled":true,"kanban":{"source":"files"},"merge":{"postMerge":"echo worktree-ran >> $PM_LOG"}}' > "$work/.claude/dev-loop.json"
+: > "$pmlog"; git -C "$work" checkout -q -b wtonly; printf '{"enabled":true,"kanban":{"source":"files"},"merge":{"postMerge":"echo worktree-ran >> $PM_LOG"}}' > "$work/.claude/maxine-agents.json"
 out=$(post_run "gh pr merge 7 --squash --match-head-commit $(git -C "$work" rev-parse origin/main)" 0 GH_STUB_STATE=MERGED)
 check_contains "L10b a checked-out branch's config does not change what runs" "committed-ran" "$(cat "$pmlog")"
 case "$(cat "$pmlog")" in *worktree-ran*) report "L10b working-tree command must not run" 1 ;; *) report "L10b working-tree command did not run" 0 ;; esac
 git -C "$work" checkout -q -f main; git -C "$work" branch -q -D wtonly
 # (c) env set but EMPTY disables
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE=)
-[ ! -s "$pmlog" ] && report "L10c DEVLOOP_MERGE_POSTMERGE set but empty disables" 0 || report "L10c empty env did not disable" 1
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE=)
+[ ! -s "$pmlog" ] && report "L10c MAXINE_AGENTS_MERGE_POSTMERGE set but empty disables" 0 || report "L10c empty env did not disable" 1
 # (d) trusted-tree check: origin/main differs from the merged head outside merge.allowedDrift -> skipped, path logged
 : > "$pmlog"
 OLDER=$(git -C "$work" rev-parse origin/main~1)
 out=$(post_run "gh pr merge 7 --squash --match-head-commit $OLDER" 0 GH_STUB_STATE=MERGED); rc=$?
-check_contains "L10d the first path outside allowedDrift is in the log" ".claude/dev-loop.json" "$(cat "$pc/postmerge-last.log" 2>/dev/null)"
+check_contains "L10d the first path outside allowedDrift is in the log" ".claude/maxine-agents.json" "$(cat "$pc/postmerge-last.log" 2>/dev/null)"
 check_contains "L10d says origin has changes beyond this merge" "has changes beyond this merge" "$out"
 case "$out" in *"later merge"*) report "L10d no stale 'a later merge covers it' claim" 1 ;; *) report "L10d no stale 'a later merge covers it' claim" 0 ;; esac
 [ ! -s "$pmlog" ] && report "L10d nothing ran on an untrusted tree" 0 || report "L10d ran on an untrusted tree" 1
@@ -780,10 +780,10 @@ kill "$HOLD_PID" 2>/dev/null; wait "$HOLD_PID" 2>/dev/null; HOLD_PID=
 # N3: three overlapping publishes each run their own, serially
 : > "$pmlog"; rm -f "$tmp/g1" "$tmp/g2" "$pcd/postmerge-last.status"
 PM3='echo run >> "$PM_LOG"; for g in "$G1" "$G2"; do if [ ! -f "$g" ]; then touch "$g"; sleep 3; break; fi; done'
-( post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2" > "$tmp/o3a" 2>&1 ) &
+( post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2" > "$tmp/o3a" 2>&1 ) &
 n=0; while [ ! -f "$tmp/g1" ] && [ "$n" -lt 100 ]; do sleep 0.2; n=$((n + 1)); done
-out=$(post_run "gh pr merge 8 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2")
-out3=$(post_run "gh pr merge 9 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2")
+out=$(post_run "gh pr merge 8 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2")
+out3=$(post_run "gh pr merge 9 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM3" G1="$tmp/g1" G2="$tmp/g2")
 wait
 n=0; while [ "$(grep -c run "$pmlog")" -lt 3 ] && [ "$n" -lt 200 ]; do sleep 0.2; n=$((n + 1)); done
 sleep 1
@@ -813,22 +813,22 @@ check_contains "N4 says empty" "diff is empty" "$out"
 git -C "$work" checkout -q main
 : > "$pmlog"
 SECONDS=0
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE='sleep 30' PM_TIMEOUT=1); rc=$?
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE='sleep 30' PM_TIMEOUT=1); rc=$?
 rc_is "N5 a hung postMerge is killed by the time box (exit 2)" "$rc" 2
 [ "$SECONDS" -lt 20 ] && report "N5 returned within the box (${SECONDS}s)" 0 || report "N5 took ${SECONDS}s" 1
 # N6: a tag whose commit is on ANY branch survives, an unreachable one is removed
 git -C "$work" fetch -q origin main
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE='git commit -q --allow-empty -m keep && git branch keepbr && git tag keep-v1 && git commit -q --allow-empty -m lose && git tag lose-v1 && exit 3')
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE='git commit -q --allow-empty -m keep && git branch keepbr && git tag keep-v1 && git commit -q --allow-empty -m lose && git tag lose-v1 && exit 3')
 [ -n "$(git -C "$work" tag -l keep-v1)" ] && report "N6 tag on a commit some branch contains survives" 0 || report "N6 reachable tag deleted" 1
 [ -z "$(git -C "$work" tag -l lose-v1)" ] && report "N6 tag on a commit no ref contains is removed" 0 || report "N6 unreachable tag kept" 1
 # N7: CI leg -- non-zero exit with no rows is "unavailable", not "none reported"
-out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" DEVLOOP_MERGE_REQUIRES='["head-pinned"]' DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
+out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" MAXINE_AGENTS_MERGE_REQUIRES='["head-pinned"]' MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?
 rc_is "N7 gh exit 1 with no rows under require -> exit 2" "$rc" 2
 check_contains "N7 reason is unavailable, not none" "merge-ci-unavailable" "$out"
-split_begin; out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" DEVLOOP_MERGE_REQUIRES='["head-pinned"]' DEVLOOP_MERGE_CICHECKS=wait GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?; split_end
+split_begin; out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" MAXINE_AGENTS_MERGE_REQUIRES='["head-pinned"]' MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS= GH_STUB_RC=1); rc=$?; split_end
 rc_is "N7 gh exit 1 with no rows under wait -> allowed with a notice" "$rc" 0
 adv_json "N7 notice is additionalContext JSON" "CI status could not be read" "$out" "$err"
-out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" DEVLOOP_MERGE_REQUIRES='["head-pinned"]' DEVLOOP_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=0); rc=$?
+out=$(run_hook "$(mcmd)" PATH="$ghbin:$BASE_PATH" GH_STUB_STATE=open GH_STUB_OID="$(head_sha)" MAXINE_AGENTS_MERGE_REQUIRES='["head-pinned"]' MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_CHECKS= GH_STUB_RC=0); rc=$?
 rc_is "N7 exit 0 with no rows under require is 'none reported' -> exit 2" "$rc" 2
 check_contains "N7 reason is none" "merge-ci-none" "$out"
 # N8: --body-file/-F values are not the PR; -R is passed to gh pr view
@@ -868,23 +868,23 @@ rc_is "N9 no repository to ask -> the merge is blocked (exit 2)" "$rc" 2
 # (the head read passed) is "not confirmed MERGED (state: unknown)". With no argument the PR is found by the
 # checkout's branch: a failed or truncated page there is an unresolvable PR, so the idempotent publish runs
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED FAKE_GH_FAILVIEW=1 DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED FAKE_GH_FAILVIEW=1 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 a failed head read: the pin cannot be anchored" "(unreadable); no trusted tree, nothing published" "$out"
-out2=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_NOPR=1 DEVLOOP_MERGE_POSTMERGE="$PM")
+out2=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_NOPR=1 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 a missing PR (404): the pin cannot be anchored" "(unreadable); no trusted tree, nothing published" "$out2"
-out3=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED FAKE_GH_VIEWEMPTY=1 DEVLOOP_MERGE_POSTMERGE="$PM")
+out3=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED FAKE_GH_VIEWEMPTY=1 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 an empty clean-exit head read: the pin cannot be anchored" "(unreadable); no trusted tree, nothing published" "$out3"
 : > "$tmp/n10log"
-out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_LOG="$tmp/n10log" FAKE_GH_FAILVIEW=2 DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash" 0 GH_STUB_STATE=MERGED GH_STUB_LOG="$tmp/n10log" FAKE_GH_FAILVIEW=2 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 a failed state read (head read passed): not confirmed MERGED" "not confirmed MERGED (state: unknown)" "$out"
 [ ! -s "$pmlog" ] && report "N10 nothing was published on an unreadable PR" 0 || report "N10 published on an unreadable PR" 1
 : > "$pmlog"
-out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN FAKE_GH_TRUNCATE=1 DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN FAKE_GH_TRUNCATE=1 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 no PR argument + a truncated branch page: unresolvable, publishes anyway (idempotent)" "publishing anyway" "$out"
 : > "$pmlog"
-out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN FAKE_GH_FAILPAGE=1 DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN FAKE_GH_FAILPAGE=1 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 no PR argument + a failed branch page: unresolvable, publishes anyway (idempotent)" "publishing anyway" "$out"
-out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge --squash --delete-branch" 0 GH_STUB_STATE=OPEN MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "N10 control: no PR argument + a readable OPEN PR: not confirmed MERGED" "not confirmed MERGED (state: OPEN)" "$out"
 
 # O. R3 items
@@ -892,10 +892,10 @@ git -C "$work" checkout -q -f main; git -C "$work" fetch -q origin main; git -C 
 # O1 (item 2): a checked-out PR branch's working-tree config cannot weaken the merge checks
 OH=$(git -C "$work" rev-parse HEAD)
 git -C "$work" checkout -q -b pr-weak
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh","merge":"true","docOnlyGlobs":["*"]},"merge":{"requires":[],"ciChecks":"off","postMerge":"echo wt-ran >> $PM_LOG"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh","merge":"true","docOnlyGlobs":["*"]},"merge":{"requires":[],"ciChecks":"off","postMerge":"echo wt-ran >> $PM_LOG"}}' > "$work/.claude/maxine-agents.json"
 rm -f "$pc/merge-$OH.json"
 printf '{"sha":"%s","suite":"true","timestamp":"x"}\n' "$OH" > "$pc/merge-$OH.json"
-out=$(payload "gh pr merge --squash --match-head-commit $OH" "$work" | (cd "$work" && env DEVLOOP_GATE_PRREQUIRES='["tests-green"]' "$hook") 2>&1); rc=$?
+out=$(payload "gh pr merge --squash --match-head-commit $OH" "$work" | (cd "$work" && env MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' "$hook") 2>&1); rc=$?
 rc_is "O1 working-tree gate.merge 'true' / requires [] do not weaken the merge-gate leg (still exit 2)" "$rc" 2
 check_contains "O1 the leg judged by the committed gate.test" "not 'tests/run-all.sh'" "$out"
 rm -f "$pc/merge-$OH.json"
@@ -911,27 +911,27 @@ git -C "$work" checkout -q -f main; git -C "$work" branch -q -D pr-weak
 git -C "$work" fetch -q origin main; git -C "$work" merge -q --ff-only origin/main 2>/dev/null
 OT=$(git -C "$work" rev-parse origin/main)
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $OT" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE='env | grep -c "^_DEVLOOP_" >> "$PM_LOG"; true')
-check_contains "O2 postMerge child sees no _DEVLOOP_* cache vars" "0" "$(cat "$pmlog")"
-case "$(cat "$pmlog")" in *[1-9]*) report "O2 postMerge saw a _DEVLOOP_ cache var: $(cat "$pmlog")" 1 ;; *) report "O2 count is zero" 0 ;; esac
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $OT" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE='env | grep -c "^_MAXINE_AGENTS_" >> "$PM_LOG"; true')
+check_contains "O2 postMerge child sees no _MAXINE_AGENTS_* cache vars" "0" "$(cat "$pmlog")"
+case "$(cat "$pmlog")" in *[1-9]*) report "O2 postMerge saw a _MAXINE_AGENTS_ cache var: $(cat "$pmlog")" 1 ;; *) report "O2 count is zero" 0 ;; esac
 : > "$tmp/mg.log"
 OH=$(git -C "$work" rev-parse HEAD)
-out=$(mgate "$OH" MG_LOG="$tmp/mg.log" DEVLOOP_GATE_TEST='env | grep -c "^_DEVLOOP_" >> "$MG_LOG"; true')
-case "$(cat "$tmp/mg.log")" in *[1-9]*) report "O2 merge-gate child saw a _DEVLOOP_ cache var: $(cat "$tmp/mg.log")" 1 ;; *) report "O2 merge-gate child sees none" 0 ;; esac
+out=$(mgate "$OH" MG_LOG="$tmp/mg.log" MAXINE_AGENTS_GATE_TEST='env | grep -c "^_MAXINE_AGENTS_" >> "$MG_LOG"; true')
+case "$(cat "$tmp/mg.log")" in *[1-9]*) report "O2 merge-gate child saw a _MAXINE_AGENTS_ cache var: $(cat "$tmp/mg.log")" 1 ;; *) report "O2 merge-gate child sees none" 0 ;; esac
 # O3 (item 4): ship-finish treats an untrusted tree and a failed head lookup as failures
 : > "$sflog"; : > "$pmlog"
 rm -f "$pc/postmerge-published"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$BEFORE_CODE" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$BEFORE_CODE" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
 [ "$rc" -ne 0 ] && report "O3 untrusted origin tree -> ship-finish exits non-zero" 0 || report "O3 untrusted tree finalized" 1
 [ ! -s "$sflog" ] && report "O3 no done-move on an untrusted tree" 0 || report "O3 card moved" 1
 check_contains "O3 loud line" "stays OPEN" "$out"
 : > "$sflog"
 rm -f "$pc/postmerge-published"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
 [ "$rc" -ne 0 ] && [ ! -s "$sflog" ] && report "O3 failed head lookup -> failure before the done-move" 0 || report "O3 lookup failure passed (rc=$rc)" 1
 : > "$sflog"; : > "$pmlog"; : > "$tmp/flaky"
 rm -f "$pc/postmerge-published"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$OT" GH_STUB_FLAKY="$tmp/flaky" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$OT" GH_STUB_FLAKY="$tmp/flaky" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-3 2>&1); rc=$?
 rc_is "O3 the head lookup is retried once (first call flaky) -> finalizes" "$rc" 0
 # O4 (R5 item 1): real concurrency -- N takers never overlap, nothing is lost
 cat > "$tmp/taker.sh" <<'TAKER'
@@ -949,7 +949,7 @@ for nt in 2 8; do
     rm -f "$tmp/runlog"; : > "$tmp/runlog"
     i=0; pids=""
     while [ "$i" -lt "$nt" ]; do
-        ( cd "$work" && env RUNLOG="$tmp/runlog" DEVLOOP_MERGE_POSTMERGE="$CMD_REC" TAKER_SLEEP="0.$((i % 5))" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$OT" ) &
+        ( cd "$work" && env RUNLOG="$tmp/runlog" MAXINE_AGENTS_MERGE_POSTMERGE="$CMD_REC" TAKER_SLEEP="0.$((i % 5))" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$OT" ) &
         pids="$pids $!"; i=$((i + 1))
     done
     for pp in $pids; do wait "$pp"; done
@@ -977,17 +977,17 @@ rc_is "O6 no gate configured -> exit 64" "$rc" 64
 check_contains "O6 says so" "no gate configured" "$out"
 
 # O7 (LOOP220): a /dev/null that is not a character device is an environment fault, reported as such
-# before anything runs. DEVLOOP_MERGEGATE_NULL_PATH is the test-only override, pointed at a regular
+# before anything runs. MAXINE_AGENTS_MERGEGATE_NULL_PATH is the test-only override, pointed at a regular
 # file in this check's private scratch dir; the real /dev/null is never written or removed.
 O7H=$(head_sha)
 rm -f "$pc/merge-$O7H.json"
 : > "$tmp/not-a-device"
-out=$(mgate "$O7H" DEVLOOP_MERGEGATE_NULL_PATH="$tmp/not-a-device"); rc=$?
+out=$(mgate "$O7H" MAXINE_AGENTS_MERGEGATE_NULL_PATH="$tmp/not-a-device"); rc=$?
 rc_is "O7 a non-character-device sink -> exit 64 (infra: merge-queue.sh requeues the lane, not rework)" "$rc" 64
 check_contains "O7 names the broken environment" "merge-gate: environment broken: $tmp/not-a-device is not a character device" "$out"
 [ ! -f "$pc/merge-$O7H.json" ] && report "O7 no stamp written" 0 || report "O7 a stamp was written" 1
 rc_is "O7 no worktree left or created" "$(git -C "$work" worktree list | wc -l | tr -d ' ')" 1
-out=$(mgate "$O7H" DEVLOOP_MERGEGATE_NULL_PATH="$tmp/not-a-device-missing"); rc=$?
+out=$(mgate "$O7H" MAXINE_AGENTS_MERGEGATE_NULL_PATH="$tmp/not-a-device-missing"); rc=$?
 rc_is "O7b a missing sink path -> exit 64" "$rc" 64
 
 # P. R4 items
@@ -1024,9 +1024,9 @@ rc_is "P2 the same hunk landing in a different function is refused" "$rc" 2
 check_contains "P2 says the tree is not the replayed change" "replayed" "$out"
 # P3 (item 3): exit 64 is reserved; a gate's own 2 stays 2, its 64 becomes 1
 git -C "$work" checkout -q -f main
-out=$(mgate "$PH" DEVLOOP_GATE_MERGE='exit 2'); rc=$?
+out=$(mgate "$PH" MAXINE_AGENTS_GATE_MERGE='exit 2'); rc=$?
 rc_is "P3 a gate that exits 2 -> merge-gate rc 2 (not a usage error)" "$rc" 2
-out=$(mgate "$PH" DEVLOOP_GATE_MERGE='exit 64'); rc=$?
+out=$(mgate "$PH" MAXINE_AGENTS_GATE_MERGE='exit 64'); rc=$?
 rc_is "P3 a gate that exits 64 is reported as 1" "$rc" 1
 # P4: (see T4) a failed background run is surfaced on the next Bash call of any kind
 # P5 (notes): PR/repo come from the first MERGE invocation, not the first `gh api`
@@ -1054,17 +1054,17 @@ grep -q 'MERGE_GATE_TIMEOUT:-3600' "$mg"; report "default MERGE_GATE_TIMEOUT is 
 grep -q 'PM_TIMEOUT:-1200' "$plugin_root/lib/postmerge.sh"; report "default PM_TIMEOUT is still 1200" $?
 # P6 (notes): a timed-out gate's background children die with it
 rm -f "$tmp/bgpid"
-out=$(mgate "$PH" MERGE_GATE_TIMEOUT=2 MG_PID="$tmp/bgpid" DEVLOOP_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait'); rc=$?
+out=$(mgate "$PH" MERGE_GATE_TIMEOUT=2 MG_PID="$tmp/bgpid" MAXINE_AGENTS_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait'); rc=$?
 rc_is "P6 a gate over its time box exits 124" "$rc" 124
 bp=$(cat "$tmp/bgpid" 2>/dev/null || echo 0)
 [ "$bp" -gt 0 ] && wait_dead "$bp" 30
 [ "$bp" -gt 0 ] && report "P6 the gate recorded its background child pid ($bp)" 0 || report "P6 no background pid recorded" 1
 if [ "$bp" -gt 0 ] && pid_alive "$bp"; then report "P6 the gate's background child was killed with the process group" 1; kill -9 "$bp" 2>/dev/null; else report "P6 the gate's background child was killed with the process group" 0; fi
 # P7 (notes): control characters in the suite never reach the stamp JSON
-out=$(mgate "$PH" DEVLOOP_GATE_TEST="$(printf 'true\t&& true')"); rc=$?
+out=$(mgate "$PH" MAXINE_AGENTS_GATE_TEST="$(printf 'true\t&& true')"); rc=$?
 rc_is "P7 a gate command containing a TAB runs" "$rc" 0
 if LC_ALL=C grep -q "$(printf '\t')" "$pc/merge-$PH.json" 2>/dev/null; then report "P7 stamp JSON holds a raw control character" 1; else report "P7 stamp JSON has no raw control characters" 0; fi
-out=$(run_hook "gh pr merge --squash --match-head-commit $PH" DEVLOOP_GATE_TEST="$(printf 'true\t&& true')" DEVLOOP_MERGE_REQUIRES='["merge-gate","head-pinned"]'); rc=$?
+out=$(run_hook "gh pr merge --squash --match-head-commit $PH" MAXINE_AGENTS_GATE_TEST="$(printf 'true\t&& true')" MAXINE_AGENTS_MERGE_REQUIRES='["merge-gate","head-pinned"]'); rc=$?
 rc_is "P7 the hook still matches that stamp" "$rc" 0
 
 # R. R5 items
@@ -1076,7 +1076,7 @@ run_hook_j() { local c; c=$(jesc "$1"); shift; run_hook "$c" "$@"; }
 out=$(run_hook_j 'echo "x\" " ; gh pr merge 7 --squash ; echo \" ; gh pr merge feat --squash --match-head-commit '"$RH"); rc=$?
 rc_is "R1 escaped quotes do not desync the tokenizer: two real merges -> exit 2" "$rc" 2
 check_contains "R1 reason merge-multiple" "merge-multiple" "$out"
-out=$(run_hook_j 'gh pr merge --squash --body "fake \"--match-head-commit '"$RH"'\" end"' DEVLOOP_MERGE_REQUIRES='["head-pinned"]'); rc=$?
+out=$(run_hook_j 'gh pr merge --squash --body "fake \"--match-head-commit '"$RH"'\" end"' MAXINE_AGENTS_MERGE_REQUIRES='["head-pinned"]'); rc=$?
 rc_is "R1 a pin forged inside an escaped --body does not count -> exit 2" "$rc" 2
 check_contains "R1 says unpinned" "does not pin the head" "$out"
 out=$(cd "$work" && . "$plugin_root/lib/merge-cmd.sh" && devloop_merge_scan "$(printf 'gh pr merge \\\n 12 --squash --match-head-commit %s' "$RH")" && printf '%s|%s' "$(devloop_merge_pr_arg "$(printf 'gh pr merge \\\n 12 --squash --match-head-commit %s' "$RH")")" "$DL_MERGE_PIN")
@@ -1095,19 +1095,19 @@ out=$(run_hook "gh api -X PUT repos/o/r/pulls/5/merge -f sha=0123456789abcdef012
 check_contains "R3 the PUT merge is gated and its repo comes from the REST path (-R o/r)" "api repos/o/r/pulls/5 " "$(cat "$tmp/ghlog")"
 # R4 (notes): the post-merge trust anchor must be a full sha and equal the PR's recorded head
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash --match-head-commit ${RH:0:7}" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash --match-head-commit ${RH:0:7}" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "R4 a short pin is not a trust anchor" "not a full 40-hex sha" "$out"
 [ ! -s "$pmlog" ] && report "R4 nothing ran on a short pin" 0 || report "R4 ran on a short pin" 1
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $RH" 0 GH_STUB_STATE=MERGED GH_STUB_OID=0123456789abcdef0123456789abcdef01234567 DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $RH" 0 GH_STUB_STATE=MERGED GH_STUB_OID=0123456789abcdef0123456789abcdef01234567 MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "R4 a pin that is not the PR's recorded head is not a trust anchor" "does not match PR 7's recorded head" "$out"
 [ ! -s "$pmlog" ] && report "R4 nothing ran on a mismatching pin" 0 || report "R4 ran on a mismatching pin" 1
 # R5 (notes): the caller's traps survive the engine
-out=$(cd "$work" && env DEVLOOP_MERGE_POSTMERGE=true PATH="$ghbin:$BASE_PATH" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; . "$1/lib/postmerge.sh"; trap "echo my-term-trap" TERM; devloop_postmerge_run "$2" >/dev/null 2>&1; trap -p TERM' _ "$plugin_root" "$(git -C "$work" rev-parse origin/main)")
+out=$(cd "$work" && env MAXINE_AGENTS_MERGE_POSTMERGE=true PATH="$ghbin:$BASE_PATH" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; . "$1/lib/postmerge.sh"; trap "echo my-term-trap" TERM; devloop_postmerge_run "$2" >/dev/null 2>&1; trap -p TERM' _ "$plugin_root" "$(git -C "$work" rev-parse origin/main)")
 check_contains "R5 the caller's TERM trap is restored, not reset" "my-term-trap" "$out"
 # R6 (item 2): the time box and signals
 git -C "$work" fetch -q origin main
 rm -f "$tmp/bgpid"
-( cd "$work" && exec env MG_PID="$tmp/bgpid" DEVLOOP_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait' "$mg" "$RH" >/dev/null 2>&1 ) &
+( cd "$work" && exec env MG_PID="$tmp/bgpid" MAXINE_AGENTS_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait' "$mg" "$RH" >/dev/null 2>&1 ) &
 MGP=$!
 n=0; while [ ! -s "$tmp/bgpid" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 BGP=$(cat "$tmp/bgpid" 2>/dev/null || echo 0)
@@ -1119,7 +1119,7 @@ if [ "$BGP" -gt 0 ] && pid_alive "$BGP"; then report "R6 no gate child survives 
 wait "$MGP" 2>/dev/null
 # killing the caller's whole process group leaves no gate child either
 rm -f "$tmp/bgpid"
-( cd "$work" && exec perl -e 'setpgrp(0, 0); exec @ARGV' env MG_PID="$tmp/bgpid" DEVLOOP_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait' "$mg" "$RH" >/dev/null 2>&1 ) &
+( cd "$work" && exec perl -e 'setpgrp(0, 0); exec @ARGV' env MG_PID="$tmp/bgpid" MAXINE_AGENTS_GATE_MERGE='sleep 60 & echo $! > "$MG_PID"; wait' "$mg" "$RH" >/dev/null 2>&1 ) &
 GRP=$!
 n=0; while [ ! -s "$tmp/bgpid" ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 BGP=$(cat "$tmp/bgpid" 2>/dev/null || echo 0)
@@ -1145,12 +1145,12 @@ git -C "$work" fetch -q origin main
 S_OLD=$(git -C "$work" rev-parse origin/main)
 : > "$pmlog"; rm -f "$tmp/s3a" "$tmp/s3b"
 CMD_SHA='git rev-parse HEAD >> "$PM_LOG"; sleep 2'
-( cd "$work" && env PM_LOG="$pmlog" TAKER_OUT="$tmp/s3a" RUNLOG="$tmp/runlog" DEVLOOP_MERGE_POSTMERGE="$CMD_SHA" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$S_OLD" ) &
+( cd "$work" && env PM_LOG="$pmlog" TAKER_OUT="$tmp/s3a" RUNLOG="$tmp/runlog" MAXINE_AGENTS_MERGE_POSTMERGE="$CMD_SHA" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$S_OLD" ) &
 SA=$!
 n=0; while [ ! -s "$pmlog" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
 mkdir -p "$other/.claude/memory"; printf 'drift\n' > "$other/.claude/memory/s3.md"; git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A; git -C "$other" commit -q -m "memory: sync s3"; git -C "$other" push -q origin HEAD:main
 S_NEW=$(git -C "$other" rev-parse HEAD)
-( cd "$work" && env PM_LOG="$pmlog" TAKER_OUT="$tmp/s3b" RUNLOG="$tmp/runlog" DEVLOOP_MERGE_POSTMERGE="$CMD_SHA" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$S_OLD" ) &
+( cd "$work" && env PM_LOG="$pmlog" TAKER_OUT="$tmp/s3b" RUNLOG="$tmp/runlog" MAXINE_AGENTS_MERGE_POSTMERGE="$CMD_SHA" PATH="$ghbin:$BASE_PATH" "$tmp/taker.sh" "$work" "$plugin_root" "$S_OLD" ) &
 SB=$!
 wait "$SA"; wait "$SB"
 rc_is "S3 both callers published" "$(grep -c . "$pmlog")" 2
@@ -1159,11 +1159,11 @@ rc_is "S3 both callers published" "$(grep -c . "$pmlog")" 2
 case "$(cat "$tmp/s3a" "$tmp/s3b")" in *queued*) report "S3 nothing is printed as queued" 1 ;; *) report "S3 nothing is printed as queued" 0 ;; esac
 # S4 (item 2): merge.postMerge comes from the TRUSTED HEAD's config, not refs/heads/<default>
 git -C "$work" fetch -q origin main
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo trusted-head-cfg >> $PM_LOG"}}' > "$other/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo trusted-head-cfg >> $PM_LOG"}}' > "$other/.claude/maxine-agents.json"
 git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A; git -C "$other" commit -q -m "cfg: trusted head postMerge"; git -C "$other" push -q origin HEAD:main
 git -C "$work" fetch -q origin main
 S4_HEAD=$(git -C "$work" rev-parse origin/main)
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo local-main-cfg >> $PM_LOG"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"postMerge":"echo local-main-cfg >> $PM_LOG"}}' > "$work/.claude/maxine-agents.json"
 git -C "$work" checkout -q main; git -C "$work" commit -q -am "local main cfg differs"
 : > "$pmlog"
 out=$(post_run "gh pr merge 7 --squash --match-head-commit $S4_HEAD" 0 GH_STUB_STATE=MERGED)
@@ -1174,7 +1174,7 @@ git -C "$work" reset -q --hard origin/main
 git -C "$work" fetch -q origin main
 S5_X=$(git -C "$work" rev-parse origin/main); S5_Y=$(git -C "$work" rev-parse origin/main~1)
 : > "$pmlog"
-env DEVLOOP_MERGE_POSTMERGE='git rev-parse HEAD >> "$PM_LOG"' PM_LOG="$pmlog" MOVE_TO="$S5_Y" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
+env MAXINE_AGENTS_MERGE_POSTMERGE='git rev-parse HEAD >> "$PM_LOG"' PM_LOG="$pmlog" MOVE_TO="$S5_Y" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
 eval "$(declare -f _pm_trust | sed "1s/_pm_trust/_pm_trust_orig/")"
 _pm_trust() { _pm_trust_orig "$@"; local rc=$?; git update-ref refs/remotes/origin/main "$MOVE_TO"; return $rc; }
 devloop_postmerge_run "$3" >/dev/null 2>&1' _ "$work" "$plugin_root" "$S5_X"
@@ -1183,7 +1183,7 @@ git -C "$work" fetch -q origin main
 
 # S6: the post-merge temp worktree carries the loop's creation marker
 : > "$pmlog"
-env DEVLOOP_MERGE_POSTMERGE='test -f "$(git rev-parse --absolute-git-dir)/devloop-owned" && echo marked >> "$PM_LOG"' PM_LOG="$pmlog" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
+env MAXINE_AGENTS_MERGE_POSTMERGE='test -f "$(git rev-parse --absolute-git-dir)/devloop-owned" && echo marked >> "$PM_LOG"' PM_LOG="$pmlog" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
 devloop_postmerge_run "$3" >/dev/null 2>&1' _ "$work" "$plugin_root" "$(git -C "$work" rev-parse origin/main)"
 [ "$(cat "$pmlog")" = "marked" ] && report "S6 the post-merge worktree carries the loop's marker" 0 || report "S6 post-merge worktree unmarked ($(cat "$pmlog"))" 1
 
@@ -1201,7 +1201,7 @@ git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A
 out=$(run_hook "$TC"); rc=$?
 rc_is "T1 a .claude/memory/x.md push is tolerated by main-current" "$rc" 0
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $(git -C "$work" rev-parse origin/main)" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $(git -C "$work" rev-parse origin/main)" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 printf 'cl\n' > "$other/CHANGELOG.md"; git -C "$other" add -A; git -C "$other" commit -q -m "changelog only"; git -C "$other" push -q origin HEAD:main
 out=$(run_hook "$TC"); rc=$?
 rc_is "T1 a CHANGELOG.md-only push makes main-current BLOCK (it is not allowed drift)" "$rc" 2
@@ -1209,19 +1209,19 @@ check_contains "T1 the CHANGELOG.md path is logged for the block" "CHANGELOG.md"
 check_contains "T1 names merge.allowedDrift" "merge.allowedDrift" "$out"
 git -C "$work" fetch -q origin main
 : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $T1H" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $T1H" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?
 check_contains "T1 the publish skips as untrusted on a CHANGELOG.md-only drift (path in the log)" "CHANGELOG.md" "$(cat "$pc/postmerge-last.log" 2>/dev/null)"
 rc_is "T1 foreground untrusted skip exits 2 (the model must see it)" "$rc" 2
 [ ! -s "$pmlog" ] && report "T1 nothing ran on the CHANGELOG.md drift" 0 || report "T1 published over a CHANGELOG.md drift" 1
 # custom allowedDrift: env honoured; a working-tree value is not; a committed value is
-out=$(run_hook "$TC" DEVLOOP_MERGE_ALLOWEDDRIFT='[".claude/memory/*","CHANGELOG.md"]'); rc=$?
-rc_is "T1 DEVLOOP_MERGE_ALLOWEDDRIFT env is honoured" "$rc" 0
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"allowedDrift":["*"]}}' > "$work/.claude/dev-loop.json"
+out=$(run_hook "$TC" MAXINE_AGENTS_MERGE_ALLOWEDDRIFT='[".claude/memory/*","CHANGELOG.md"]'); rc=$?
+rc_is "T1 MAXINE_AGENTS_MERGE_ALLOWEDDRIFT env is honoured" "$rc" 0
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"allowedDrift":["*"]}}' > "$work/.claude/maxine-agents.json"
 out=$(run_hook "$TC"); rc=$?
 rc_is "T1 a working-tree allowedDrift [\"*\"] does NOT widen it (still blocked)" "$rc" 2
-git -C "$work" checkout -q -- .claude/dev-loop.json
+git -C "$work" checkout -q -- .claude/maxine-agents.json
 git -C "$work" checkout -q main
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"allowedDrift":[".claude/memory/*","CHANGELOG.md"]}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"tests/run-all.sh"},"merge":{"allowedDrift":[".claude/memory/*","CHANGELOG.md"]}}' > "$work/.claude/maxine-agents.json"
 git -C "$work" commit -q -am "committed allowedDrift"
 git -C "$work" checkout -q t1
 out=$(run_hook "$TC"); rc=$?
@@ -1232,9 +1232,9 @@ git -C "$work" fetch -q origin main
 T2H=$(git -C "$work" rev-parse origin/main)
 : > "$pmlog"; : > "$sflog"
 REL='echo run >> "$PM_LOG"; git config user.email t@example.com; git config user.name T; echo r > rel.txt; git add rel.txt; git commit -q -m release; git push -q origin HEAD:main'
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $T2H" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$REL")
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $T2H" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$REL")
 rc_is "T2 the hook published (one run, pushed a release commit on a non-allowed path)" "$(grep -c run "$pmlog")" 1
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2H" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$REL" "$sd/ship-finish.sh" 5 CARD-T2 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2H" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$REL" "$sd/ship-finish.sh" 5 CARD-T2 2>&1); rc=$?
 rc_is "T2 ship-finish sees the recorded publish and finalizes (rc 0)" "$rc" 0
 rc_is "T2 ...without running the engine again" "$(grep -c run "$pmlog")" 1
 check_contains "T2 card moved to done" "kanban:move CARD-T2 done" "$(cat "$sflog")"
@@ -1243,13 +1243,13 @@ git -C "$work" fetch -q origin main
 T2B=$(git -C "$work" rev-parse origin/main)
 printf 'lane\n' > "$other/src/lane.py"; git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A; git -C "$other" commit -q -m "another lane"; git -C "$other" push -q origin HEAD:main
 : > "$sflog"; : > "$pmlog"
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2B" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-T2B 2>&1); rc=$?
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2B" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PM" "$sd/ship-finish.sh" 5 CARD-T2B 2>&1); rc=$?
 rc_is "T2 origin moved past an unrecorded merge -> ship-finish exits 1" "$rc" 1
 check_contains "T2 ONE accurate recovery line" "origin/main has changes beyond this merge; review them, run" "$out"
-check_contains "T2 ...naming the override and the re-run" "then re-run with DEVLOOP_MERGE_POSTMERGE= ship-finish.sh 5 CARD-T2B" "$out"
+check_contains "T2 ...naming the override and the re-run" "then re-run with MAXINE_AGENTS_MERGE_POSTMERGE= ship-finish.sh 5 CARD-T2B" "$out"
 [ ! -s "$sflog" ] && report "T2 the card stays open" 0 || report "T2 card moved despite the untrusted tree" 1
-# shellcheck disable=SC1007 # DEVLOOP_MERGE_POSTMERGE= is set empty for this command alone
-out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2B" SF_LOG="$sflog" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE= "$sd/ship-finish.sh" 5 CARD-T2B 2>&1); rc=$?
+# shellcheck disable=SC1007 # MAXINE_AGENTS_MERGE_POSTMERGE= is set empty for this command alone
+out=$(cd "$work" && PATH="$ghbin:$BASE_PATH" GH_STUB_OID="$T2B" SF_LOG="$sflog" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE= "$sd/ship-finish.sh" 5 CARD-T2B 2>&1); rc=$?
 rc_is "T2 the set-but-empty override then closes it (rc 0)" "$rc" 0
 # T3 (item 3): decoded $'...' and $"..." words are seen; an undecodable one fails closed on ANY command
 for shape in "gh \$'\\x70r' merge 5" "gh pr \$'\\x6derge' 5" "\$'\\x67h' 'pr' merge 5" "\$'\\x67\\x68' \$'\\x70\\x72' \$'\\x6d\\x65\\x72\\x67\\x65' 5" "gh pr \$\"merge\" 5" "gh api -X \$'\\x50UT' repos/o/r/pulls/5/merge" "gh api -X PUT \$'repos/o/r/pulls/5/\\x6derge'"; do
@@ -1270,7 +1270,7 @@ rm -f "$pcd/postmerge-last.status"; : > "$pmlog"
 git -C "$work" fetch -q origin main
 T4H=$(git -C "$work" rev-parse origin/main)
 hold_lock 300
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $T4H" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE='exit 4')
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $T4H" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE='exit 4')
 check_contains "T4 busy: the publish waits in the background" "in the background" "$out"
 release_lock
 n=0; while [ ! -f "$pcd/postmerge-last.status" ] && [ "$n" -lt 150 ]; do sleep 0.2; n=$((n + 1)); done
@@ -1295,7 +1295,7 @@ rc_is "U1 TAB inside \$'...' is fine (no block)" "$rc" 0
 git -C "$work" fetch -q origin main
 U2H=$(git -C "$work" rev-parse origin/main)
 printf 'FAILED\n' > "$pcd/postmerge-last.status"; : > "$pmlog"
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $U2H" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM"); rc=$?
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $U2H" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM"); rc=$?
 rc_is "U2 a pinned merge call after a FAILED status exits 2 (the notice)" "$rc" 2
 check_contains "U2 the notice is printed" "last background publish FAILED" "$out"
 rc_is "U2 ...and the current call's publish ran exactly once (one run writes 2 lines)" "$(grep -c . "$pmlog")" 2
@@ -1308,7 +1308,7 @@ U3PRE=$(git -C "$work" rev-parse origin/main)
 printf 'u3\n' > "$other/src/u3.py"; git -C "$other" pull -q --rebase origin main 2>/dev/null; git -C "$other" add -A; git -C "$other" commit -q -m "code u3"; git -C "$other" push -q origin HEAD:main
 rm -f "$pcd/postmerge-last.status"; : > "$pmlog"
 hold_lock 300
-out=$(post_run "gh pr merge 7 --squash --match-head-commit $U3PRE" 0 GH_STUB_STATE=MERGED DEVLOOP_MERGE_POSTMERGE="$PM")
+out=$(post_run "gh pr merge 7 --squash --match-head-commit $U3PRE" 0 GH_STUB_STATE=MERGED MAXINE_AGENTS_MERGE_POSTMERGE="$PM")
 check_contains "U3 busy: waiting in the background" "in the background" "$out"
 release_lock
 n=0; while [ ! -f "$pcd/postmerge-last.status" ] && [ "$n" -lt 150 ]; do sleep 0.2; n=$((n + 1)); done
@@ -1325,7 +1325,7 @@ git -C "$work" fetch -q origin main; git -C "$work" checkout -q main; git -C "$w
 V_H=$(git -C "$work" rev-parse origin/main)
 v_engine() { # v_engine <postMerge command> -> engine rc on stdout's last line; output in $tmp/v.out
     rm -f "$pc/postmerge-published"
-    env DEVLOOP_MERGE_POSTMERGE="$1" PM_LOG="$pmlog" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
+    env MAXINE_AGENTS_MERGE_POSTMERGE="$1" PM_LOG="$pmlog" PATH="$ghbin:$BASE_PATH" /bin/bash -c 'cd "$1" || exit 2; . "$2/lib/config.sh"; . "$2/lib/doc-only.sh"; . "$2/lib/committed-config.sh"; . "$2/lib/postmerge.sh"
 devloop_postmerge_run "$3"; echo "ENGINE_RC=$?"' _ "$work" "$plugin_root" "$V_H" > "$tmp/v.out" 2>&1
 }
 : > "$pmlog"; rm -f "$tmp/v-once"
@@ -1354,7 +1354,7 @@ FC='["check-fast-a.sh","check-fast-b.sh"]'
 wlog="$tmp/w.log"
 # W1 all fast checks green -> they run in order, then the suite, then the stamp
 : > "$wlog"; rm -f "$tmp/suite-ran"
-out=$(mgate "$HW" MG_LOG="$wlog" DEVLOOP_GATE_FASTCHECKS="$FC"); rc=$?
+out=$(mgate "$HW" MG_LOG="$wlog" MAXINE_AGENTS_GATE_FASTCHECKS="$FC"); rc=$?
 rc_is "W1 green fast checks + green suite -> rc 0" "$rc" 0
 [ -f "$tmp/suite-ran" ] && report "W1 the suite ran after the fast checks" 0 || report "W1 suite did not run ($out)" 1
 [ "$(tr '\n' ',' < "$wlog")" = "fast check-fast-a ran,fast check-fast-b ran,gate run-all ran," ] \
@@ -1363,7 +1363,7 @@ rc_is "W1 green fast checks + green suite -> rc 0" "$rc" 0
 rm -f "$pc/merge-$HW.json"
 # W2 a failing fast check stops the gate: FAILED naming it, no stamp, suite never starts
 : > "$wlog"; rm -f "$tmp/suite-ran"
-out=$(mgate "$HW" MG_LOG="$wlog" FC_RC_CHECK_FAST_A=3 DEVLOOP_GATE_FASTCHECKS="$FC"); rc=$?
+out=$(mgate "$HW" MG_LOG="$wlog" FC_RC_CHECK_FAST_A=3 MAXINE_AGENTS_GATE_FASTCHECKS="$FC"); rc=$?
 rc_is "W2 failing fast check -> the check's rc (3)" "$rc" 3
 check_contains "W2 same FAILED line, naming the check" "merge-gate: FAILED (exit 3) in fast check check-fast-a.sh" "$out"
 [ ! -f "$tmp/suite-ran" ] && report "W2 the suite never started" 0 || report "W2 the suite ran after a failed fast check" 1
@@ -1372,13 +1372,13 @@ case "$(cat "$wlog")" in *"check-fast-b"*) report "W2 stopped at the FIRST failu
 rc_is "W2 temp worktree removed" "$(git -C "$work" worktree list | wc -l | tr -d ' ')" "$wt0"
 # W3 [] disables the fast checks entirely
 : > "$wlog"; rm -f "$tmp/suite-ran"
-out=$(mgate "$HW" MG_LOG="$wlog" FC_RC_CHECK_FAST_A=3 DEVLOOP_GATE_FASTCHECKS='[]'); rc=$?
+out=$(mgate "$HW" MG_LOG="$wlog" FC_RC_CHECK_FAST_A=3 MAXINE_AGENTS_GATE_FASTCHECKS='[]'); rc=$?
 rc_is "W3 [] disables: a would-be-failing check is not run, rc 0" "$rc" 0
 case "$(cat "$wlog")" in *"fast check-fast"*) report "W3 no fast check ran" 1 ;; *) report "W3 no fast check ran" 0 ;; esac
 rm -f "$pc/merge-$HW.json"
 # W4 a listed check that does not exist is skipped with a note, not a failure
 : > "$wlog"; rm -f "$tmp/suite-ran"
-out=$(mgate "$HW" MG_LOG="$wlog" DEVLOOP_GATE_FASTCHECKS='["check-not-here.sh","check-fast-b.sh"]'); rc=$?
+out=$(mgate "$HW" MG_LOG="$wlog" MAXINE_AGENTS_GATE_FASTCHECKS='["check-not-here.sh","check-fast-b.sh"]'); rc=$?
 rc_is "W4 a missing listed check does not fail the gate" "$rc" 0
 check_contains "W4 one-line skip note" "fast check check-not-here.sh not present in tests/" "$out"
 case "$(cat "$wlog")" in *"fast check-fast-b ran"*) report "W4 the next check still ran" 0 ;; *) report "W4 the next check still ran" 1 ;; esac
@@ -1386,12 +1386,12 @@ rm -f "$pc/merge-$HW.json"
 # W5 an invalid entry (path, .., space, not check-*.sh) is a config error (64) and is never executed
 for bad in '../tests/check-fast-a.sh' 'tests/check-fast-a.sh' 'check-fast-a.sh --x' 'check-..sh' 'run-all.sh' '/bin/true'; do
     : > "$wlog"; rm -f "$tmp/suite-ran"
-    out=$(mgate "$HW" MG_LOG="$wlog" DEVLOOP_GATE_FASTCHECKS="[\"check-fast-b.sh\",\"$bad\"]"); rc=$?
+    out=$(mgate "$HW" MG_LOG="$wlog" MAXINE_AGENTS_GATE_FASTCHECKS="[\"check-fast-b.sh\",\"$bad\"]"); rc=$?
     rc_is "W5 invalid entry [$bad] -> exit 64" "$rc" 64
     check_contains "W5 [$bad] names the config error" "config error: gate.fastChecks entry" "$out"
     [ ! -s "$wlog" ] && [ ! -f "$tmp/suite-ran" ] && report "W5 [$bad]: nothing executed, not even the valid entry" 0 || report "W5 [$bad]: something ran" 1
 done
-out=$(mgate "$HW" DEVLOOP_GATE_FASTCHECKS='"check-fast-a.sh"'); rc=$?
+out=$(mgate "$HW" MAXINE_AGENTS_GATE_FASTCHECKS='"check-fast-a.sh"'); rc=$?
 rc_is "W5 a non-array value -> exit 64" "$rc" 64
 # W6 the shipped default runs no fast checks (a repository opts in by listing them)
 dflt=$(tr -d ' \n' < "$plugin_root/defaults.json")
@@ -1407,7 +1407,7 @@ git init -q --bare "$pdir/origin.git"
 git init -q "$pdir/work"
 git -C "$pdir/work" config user.email t@example.com; git -C "$pdir/work" config user.name T; git -C "$pdir/work" config commit.gpgsign false
 mkdir -p "$pdir/work/.claude" "$pdir/work/docs" "$pdir/work/src"
-printf '{"enabled":true,"kanban":{"source":"files"},"risk":{"gate":"block","autoMergeCap":"M","unattendedCap":"M"},"merge":{"requires":[]}}' > "$pdir/work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"risk":{"gate":"block","autoMergeCap":"M","unattendedCap":"M"},"merge":{"requires":[]}}' > "$pdir/work/.claude/maxine-agents.json"
 echo hi > "$pdir/work/docs/a.md"; echo x > "$pdir/work/src/a.py"
 git -C "$pdir/work" add -A; git -C "$pdir/work" commit -q -m init; git -C "$pdir/work" branch -M main
 git -C "$pdir/work" remote add origin https://github.com/me/fork.git
@@ -1446,7 +1446,7 @@ p_guard() { # p_guard <command> [env...] -- the merge guard run from the fork ch
     local c="$1"; shift
     : > "$pdir/ghlog"
     payload "$c" "$pdir/work" | (cd "$pdir/work" && env PATH="$pdir/bin:$BASE_PATH" P_LOG="$pdir/ghlog" P_FORK_SHA="$P_BEN" P_PARENT_SHA="$P_RSK" \
-        DEVLOOP_MERGE_CICHECKS=off DEVLOOP_GATE_PRREQUIRES='[]' DEVLOOP_MERGE_REQUIRES='[]' "$@" "$hook") 2>&1
+        MAXINE_AGENTS_MERGE_CICHECKS=off MAXINE_AGENTS_GATE_PRREQUIRES='[]' MAXINE_AGENTS_MERGE_REQUIRES='[]' "$@" "$hook") 2>&1
 }
 # P1 an inherited GH_REPO names the parent: the secret-shaped parent#7 is the PR judged (and blocked)
 out=$(p_guard "gh pr merge 7 --squash" GH_REPO=parent/x); rc=$?
@@ -1464,7 +1464,7 @@ check_contains "P2 the head was read in parent/x" "repos/parent/x/pulls/7" "$(ca
 case "$(cat "$pdir/ghlog")" in *"repos/me/fork"*) report "P2 origin's repository was never read" 1 ;; *) report "P2 origin's repository was never read" 0 ;; esac
 # P3 the checks follow the same repository: parent#7's head is benign here, and only parent/x answers a
 # check run -- a checks read from origin's repository would find none and block under require
-out=$(p_guard "gh pr merge 7 --squash" P_PARENT_SHA="$P_BEN" DEVLOOP_MERGE_CICHECKS=require); rc=$?
+out=$(p_guard "gh pr merge 7 --squash" P_PARENT_SHA="$P_BEN" MAXINE_AGENTS_MERGE_CICHECKS=require); rc=$?
 rc_is "P3 the CI read follows the resolved repository (parent/x reports a green check): allowed" "$rc" 0
 check_contains "P3 the checks were read in parent/x" "repos/parent/x/commits/$P_BEN/check-runs" "$(cat "$pdir/ghlog")"
 case "$(cat "$pdir/ghlog")" in *"repos/me/fork"*) report "P3 origin's repository was never read" 1 ;; *) report "P3 origin's repository was never read" 0 ;; esac
@@ -1488,7 +1488,7 @@ p_post() { # p_post <command> [env...]
     : > "$pdir/ghlog"
     printf '{"tool_input":{"command":"%s"},"tool_response":{"exit_code":0},"cwd":"%s"}' "$c" "$pdir/work" \
         | (cd "$pdir/work" && env PATH="$pdir/bin:$BASE_PATH" P_LOG="$pdir/ghlog" P_FORK_SHA="$P_BEN" P_PARENT_SHA="$P_RSK" \
-            DEVLOOP_MERGE_POSTMERGE='true' "$@" "$pmh") 2>&1
+            MAXINE_AGENTS_MERGE_POSTMERGE='true' "$@" "$pmh") 2>&1
 }
 out=$(p_post "gh pr merge 7 --squash --match-head-commit $P_BEN" GH_REPO=parent/x); rc=$?
 check_contains "P7 post-merge-publish read PR 7 in the repository gh resolves (parent/x)" "repos/parent/x/pulls/7" "$(cat "$pdir/ghlog")"
@@ -1508,7 +1508,7 @@ xdir="$tmp/loop213x"; mkdir -p "$xdir"
 git init -q --bare "$xdir/origin.git"; git init -q "$xdir/work"
 git -C "$xdir/work" config user.email t@example.com; git -C "$xdir/work" config user.name T; git -C "$xdir/work" config commit.gpgsign false
 mkdir -p "$xdir/work/.claude" "$xdir/work/docs"
-printf '{"enabled":true,"kanban":{"source":"files"},"merge":{"requires":[]}}' > "$xdir/work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"merge":{"requires":[]}}' > "$xdir/work/.claude/maxine-agents.json"
 echo hi > "$xdir/work/docs/a.md"; git -C "$xdir/work" add -A; git -C "$xdir/work" commit -q -m init; git -C "$xdir/work" branch -M main
 git -C "$xdir/work" remote add origin https://github.com/me/fork.git
 git -C "$xdir/work" config url."$xdir/origin.git".insteadOf https://github.com/me/fork.git
@@ -1523,7 +1523,7 @@ x_guard() { # x_guard <command> <runs-file> [env...]
     local xc_="$1" xr_="$2"; shift 2
     : > "$xdir/ghlog"
     payload "$xc_" "$xdir/work" | (cd "$xdir/work" && env PATH="$xdir/bin:$BASE_PATH" FAKE_GH_LOG="$xdir/ghlog" FAKE_GH_SLUG=parent/x FAKE_GH_PULLS="$xdir/pulls.json" \
-        FAKE_GH_CHECKRUNS="$xr_" DEVLOOP_MERGE_CICHECKS=wait DEVLOOP_GATE_PRREQUIRES='[]' DEVLOOP_MERGE_REQUIRES='[]' "$@" "$hook") 2>&"$SPLIT_FD"
+        FAKE_GH_CHECKRUNS="$xr_" MAXINE_AGENTS_MERGE_CICHECKS=wait MAXINE_AGENTS_GATE_PRREQUIRES='[]' MAXINE_AGENTS_MERGE_REQUIRES='[]' "$@" "$hook") 2>&"$SPLIT_FD"
 }
 for xc in "gh pr merge --squash --match-head-commit $X_SHA|no-argument" "gh pr merge feat --squash --match-head-commit $X_SHA|branch"; do
     xcmd=${xc%%|*}; xl=${xc#*|}
@@ -1541,13 +1541,13 @@ done
 for xc in "gh pr merge --squash|no-argument" "gh pr merge feat --squash|branch"; do
     xcmd=${xc%%|*}; xl=${xc#*|}
     for xm in wait require; do
-        out=$(x_guard "$xcmd" "$xdir/runs-pass.json" DEVLOOP_MERGE_CICHECKS=$xm); rc=$?
+        out=$(x_guard "$xcmd" "$xdir/runs-pass.json" MAXINE_AGENTS_MERGE_CICHECKS=$xm); rc=$?
         rc_is "P9 unpinned $xl merge, ciChecks=$xm -> exit 2" "$rc" 2
         check_contains "P9 unpinned $xl merge, ciChecks=$xm: merge-ci-unpinned" "merge-ci-unpinned" "$out"
         check_contains "P9 ...says how to pin" "pin it with --match-head-commit" "$(printf '%s' "$out" | tr 'P' 'p')"
         case "$(cat "$xdir/ghlog")" in *"/check-runs"*|*"pulls?"*) report "P9 $xl/$xm: no checks read for the local tip, no PR looked up" 1 ;; *) report "P9 $xl/$xm: no checks read for the local tip, no PR looked up" 0 ;; esac
     done
-    out=$(x_guard "$xcmd" "$xdir/runs-pass.json" DEVLOOP_MERGE_CICHECKS=off); rc=$?
+    out=$(x_guard "$xcmd" "$xdir/runs-pass.json" MAXINE_AGENTS_MERGE_CICHECKS=off); rc=$?
     rc_is "P9 unpinned $xl merge with ciChecks=off is not a CI matter: allowed" "$rc" 0
 done
 # P10 (LOOP214): the pin test runs BEFORE the repository test -- gh cannot name the repository (the lookup fails),
@@ -1557,15 +1557,15 @@ done
 for xc in "gh pr merge --squash|no-argument" "gh pr merge feat --squash|branch"; do
     xcmd=${xc%%|*}; xl=${xc#*|}
     for xm in wait require; do
-        out=$(x_guard "$xcmd" "$xdir/runs-pass.json" DEVLOOP_MERGE_CICHECKS=$xm FAKE_GH_NOSLUG=1); rc=$?
+        out=$(x_guard "$xcmd" "$xdir/runs-pass.json" MAXINE_AGENTS_MERGE_CICHECKS=$xm FAKE_GH_NOSLUG=1); rc=$?
         rc_is "P10 unpinned $xl merge, repository lookup fails, ciChecks=$xm -> exit 2" "$rc" 2
         check_contains "P10 unpinned $xl merge, lookup fails, ciChecks=$xm: merge-ci-unpinned" "merge-ci-unpinned" "$out"
     done
 done
-split_begin; out=$(x_guard "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/runs-pass.json" DEVLOOP_MERGE_CICHECKS=wait FAKE_GH_NOSLUG=1); rc=$?; split_end
+split_begin; out=$(x_guard "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/runs-pass.json" MAXINE_AGENTS_MERGE_CICHECKS=wait FAKE_GH_NOSLUG=1); rc=$?; split_end
 rc_is "P10 control: a pinned merge with the lookup failing, ciChecks=wait -> allowed (notice)" "$rc" 0
 adv_json "P10 control: ...with the unavailable notice as additionalContext JSON" "CI status could not be read" "$out" "$err"
-out=$(x_guard "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/runs-pass.json" DEVLOOP_MERGE_CICHECKS=require FAKE_GH_NOSLUG=1); rc=$?
+out=$(x_guard "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/runs-pass.json" MAXINE_AGENTS_MERGE_CICHECKS=require FAKE_GH_NOSLUG=1); rc=$?
 rc_is "P10 control: a pinned merge with the lookup failing, ciChecks=require -> exit 2" "$rc" 2
 check_contains "P10 control: ...as merge-ci-unavailable" "merge-ci-unavailable" "$out"
 # the human hint names no GraphQL `gh pr checks`: it points at the REST check-runs of the head
@@ -1574,12 +1574,12 @@ case "$out" in *"gh pr checks"*) report "P10 the failing-check hint does not nam
 check_contains "P10 the failing-check hint names the REST check-runs of the head" "commits/$X_SHA/check-runs" "$out"
 # a sha GitHub has no checks for (the read fails) is unavailable, never a quiet pass under require
 : > "$xdir/ghlog"
-out=$(payload "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/work" | (cd "$xdir/work" && env PATH="$xdir/bin:$BASE_PATH" FAKE_GH_LOG="$xdir/ghlog" FAKE_GH_SLUG=parent/x FAKE_GH_CHECKS_FAIL=1 DEVLOOP_MERGE_CICHECKS=require DEVLOOP_GATE_PRREQUIRES='[]' DEVLOOP_MERGE_REQUIRES='[]' "$hook") 2>&1); rc=$?
+out=$(payload "gh pr merge feat --squash --match-head-commit $X_SHA" "$xdir/work" | (cd "$xdir/work" && env PATH="$xdir/bin:$BASE_PATH" FAKE_GH_LOG="$xdir/ghlog" FAKE_GH_SLUG=parent/x FAKE_GH_CHECKS_FAIL=1 MAXINE_AGENTS_MERGE_CICHECKS=require MAXINE_AGENTS_GATE_PRREQUIRES='[]' MAXINE_AGENTS_MERGE_REQUIRES='[]' "$hook") 2>&1); rc=$?
 rc_is "P8 an unreadable check result under require blocks" "$rc" 2
 check_contains "P8 ...as unavailable" "merge-ci-unavailable" "$out"
 
 # Z. LOOP231: merge-gate.sh probes the committed config once, before its knob reads, and fails closed (64) when git
-# cannot answer. In z231 the committed .claude/dev-loop.json sets no gate key, so gate.merge comes from the plugin's
+# cannot answer. In z231 the committed .claude/maxine-agents.json sets no gate key, so gate.merge comes from the plugin's
 # defaults.json, vendored INSIDE the repository: main commits gate.merge=tests/strict.sh; the working tree (the PR
 # branch's copy) says gate.merge=true. Without the probe a git failure on the defaults.json read fell back to the
 # on-disk copy and stamped the head with the branch's easier gate. The PATH-shimmed git is the one
@@ -1587,14 +1587,14 @@ check_contains "P8 ...as unavailable" "merge-ci-unavailable" "$out"
 z231="$tmp/z231"
 git init -q "$z231"
 git -C "$z231" config user.email t@example.com; git -C "$z231" config user.name T; git -C "$z231" config commit.gpgsign false
-mkdir -p "$z231/.claude" "$z231/plugins/dev-loop" "$z231/tests"
-printf '{"enabled":true}' > "$z231/.claude/dev-loop.json"
+mkdir -p "$z231/.claude" "$z231/plugins/maxine-agents" "$z231/tests"
+printf '{"enabled":true}' > "$z231/.claude/maxine-agents.json"
 printf '.claude/.pr-checks/\n' > "$z231/.gitignore"
 printf '#!/bin/sh\necho strict ran >> "${MG_LOG:-/dev/null}"\nexit 0\n' > "$z231/tests/strict.sh"; chmod +x "$z231/tests/strict.sh"
-printf '{"gate":{"merge":"tests/strict.sh","fastChecks":[]}}\n' > "$z231/plugins/dev-loop/defaults.json"
+printf '{"gate":{"merge":"tests/strict.sh","fastChecks":[]}}\n' > "$z231/plugins/maxine-agents/defaults.json"
 git -C "$z231" add -A && git -C "$z231" commit -q -m "main: the plugin vendored, gate.merge in its defaults"
 git -C "$z231" branch -q -M main
-printf '{"gate":{"merge":"true","fastChecks":[]}}\n' > "$z231/plugins/dev-loop/defaults.json"
+printf '{"gate":{"merge":"true","fastChecks":[]}}\n' > "$z231/plugins/maxine-agents/defaults.json"
 Z231=$(git -C "$z231" rev-parse HEAD)
 zpc="$z231/.claude/.pr-checks"
 real_git=$(command -v git)
@@ -1609,8 +1609,8 @@ fi
 exec "$real_git" "\$@"
 EOF
 chmod +x "$zshim/git"
-zgate() { (cd "$z231" && env PATH="$zshim:$PATH" CLAUDE_PLUGIN_ROOT="$z231/plugins/dev-loop" "$@" "$mg" "$Z231") 2>&1; }
-grep -q '"merge":"true"' "$z231/plugins/dev-loop/defaults.json"; report "Z0 (LOOP231 fixture) the working tree's defaults.json says gate.merge=true" $?
+zgate() { (cd "$z231" && env PATH="$zshim:$PATH" CLAUDE_PLUGIN_ROOT="$z231/plugins/maxine-agents" "$@" "$mg" "$Z231") 2>&1; }
+grep -q '"merge":"true"' "$z231/plugins/maxine-agents/defaults.json"; report "Z0 (LOOP231 fixture) the working tree's defaults.json says gate.merge=true" $?
 # Z1 healthy git: main's committed gate.merge runs and is recorded, as before
 : > "$tmp/z231.log"; rm -f "$zpc"/merge-*.json
 out=$(zgate MG_LOG="$tmp/z231.log"); rc=$?
@@ -1619,13 +1619,13 @@ check_contains "Z1 (LOOP231) ...stamped with main's committed gate.merge" '"suit
 check_contains "Z1 (LOOP231) ...which ran" "strict ran" "$(cat "$tmp/z231.log")"
 # Z2 a git that fails only the defaults.json ls-tree: fail closed, no stamp, never the branch's gate.merge=true
 rm -f "$zpc"/merge-*.json
-out=$(zgate FAIL_GIT_ON="plugins/dev-loop/defaults.json"); rc=$?
+out=$(zgate FAIL_GIT_ON="plugins/maxine-agents/defaults.json"); rc=$?
 rc_is "Z2 (LOOP231) a failing defaults.json ls-tree -> exit 64" "$rc" 64
 check_contains "Z2 (LOOP231) ...naming the read and git's error" "cannot read the committed defaults.json: fatal: cannot fork" "$out"
 [ ! -f "$zpc/merge-$Z231.json" ] && report "Z2 (LOOP231) ...and no stamp written" 0 || report "Z2 (LOOP231) stamped through a failed committed read: $(cat "$zpc/merge-$Z231.json")" 1
-# Z3 a failing .claude/dev-loop.json ls-tree (layer 2) fails closed the same way
-out=$(zgate FAIL_GIT_ON="-- .claude/dev-loop.json"); rc=$?
-rc_is "Z3 (LOOP231) a failing .claude/dev-loop.json ls-tree -> exit 64" "$rc" 64
+# Z3 a failing .claude/maxine-agents.json ls-tree (layer 2) fails closed the same way
+out=$(zgate FAIL_GIT_ON="-- .claude/maxine-agents.json"); rc=$?
+rc_is "Z3 (LOOP231) a failing .claude/maxine-agents.json ls-tree -> exit 64" "$rc" 64
 check_contains "Z3 (LOOP231) ...naming the committed config" "cannot read the committed config: fatal: cannot fork" "$out"
 # Z4 an inherited memo cache is never served: planted, it would say gate.merge=true
 rm -f "$zpc"/merge-*.json
@@ -1648,7 +1648,7 @@ xr="$tmp/x384"; xlog="$tmp/x384.log"
 git init -q "$xr"
 git -C "$xr" config user.email t@example.com; git -C "$xr" config user.name T; git -C "$xr" config commit.gpgsign false
 mkdir -p "$xr/.claude"
-printf '{"enabled":true,"gate":{"test":"./g.sh","fastChecks":[]}}' > "$xr/.claude/dev-loop.json"
+printf '{"enabled":true,"gate":{"test":"./g.sh","fastChecks":[]}}' > "$xr/.claude/maxine-agents.json"
 printf '#!/bin/sh\necho "x384 gate at $(git rev-parse HEAD)" >> "%s"\nexit 0\n' "$xlog" > "$xr/g.sh"
 chmod +x "$xr/g.sh"
 printf '.claude/.pr-checks/\n' > "$xr/.gitignore"
@@ -1679,7 +1679,7 @@ printf '{"sha":"%s","suite":"./g.sh","timestamp":"2026-01-01T00:00:00Z","via":"m
 out=$(xgate "$X1"); rc=$?
 rc_is "X4 (LOOP384) a stamp without a config fingerprint: the gate ran" "$(xruns "$X1")" 2
 # a different committed config (any key, even one the gate does not read) runs the gate on the same head
-printf '{"enabled":true,"gate":{"test":"./g.sh","fastChecks":[]},"note":"changed"}' > "$xr/.claude/dev-loop.json"
+printf '{"enabled":true,"gate":{"test":"./g.sh","fastChecks":[]},"note":"changed"}' > "$xr/.claude/maxine-agents.json"
 git -C "$xr" commit -q -am "config change"
 out=$(xgate "$X1"); rc=$?
 rc_is "X5 (LOOP384) same head, a different committed config: rc 0" "$rc" 0
@@ -1687,20 +1687,20 @@ rc_is "X5 (LOOP384) ...and the gate ran again" "$(xruns "$X1")" 3
 out=$(xgate "$X1"); rc=$?
 rc_is "X5 (LOOP384) ...whose new stamp is then reused under that config" "$(xruns "$X1")" 3
 # an env override of the suite is a different gate: it runs
-out=$( (cd "$xr" && DEVLOOP_GATE_TEST="./g.sh # other" "$mg" "$X1") 2>&1); rc=$?
+out=$( (cd "$xr" && MAXINE_AGENTS_GATE_TEST="./g.sh # other" "$mg" "$X1") 2>&1); rc=$?
 rc_is "X6 (LOOP384) a different suite (env override) on the same head: the gate ran" "$(xruns "$X1")" 4
 # gate.fastChecks is part of the gate: another list on the same head and committed config runs it
 out=$(xgate "$X1"); out=$(xgate "$X1")   # X6 left a stamp for the other suite: re-establish the baseline, then reuse it
 rc_is "X7 (LOOP384) the baseline stamp is reused" "$(xruns "$X1")" 5
-out=$( (cd "$xr" && DEVLOOP_GATE_FASTCHECKS='["check-zz-absent.sh"]' "$mg" "$X1") 2>&1); rc=$?
+out=$( (cd "$xr" && MAXINE_AGENTS_GATE_FASTCHECKS='["check-zz-absent.sh"]' "$mg" "$X1") 2>&1); rc=$?
 rc_is "X7 (LOOP384) a different gate.fastChecks list on the same head: the gate ran" "$(xruns "$X1")" 6
 # the committed defaults.json is part of the fingerprint: on the LOOP231 fixture (the plugin vendored in the
 # repository), a changed key in main's defaults.json runs the gate on the same head
 : > "$tmp/z231.log"; rm -f "$zpc"/merge-*.json
 out=$(zgate MG_LOG="$tmp/z231.log"); out=$(zgate MG_LOG="$tmp/z231.log")
 rc_is "X8 (LOOP384) the baseline stamp is reused" "$(grep -c 'strict ran' "$tmp/z231.log")" 1
-printf '{"gate":{"merge":"tests/strict.sh","fastChecks":[]},"note":"changed"}\n' > "$z231/plugins/dev-loop/defaults.json"
-git -C "$z231" commit -q -m "defaults change" -- plugins/dev-loop/defaults.json
+printf '{"gate":{"merge":"tests/strict.sh","fastChecks":[]},"note":"changed"}\n' > "$z231/plugins/maxine-agents/defaults.json"
+git -C "$z231" commit -q -m "defaults change" -- plugins/maxine-agents/defaults.json
 out=$(zgate MG_LOG="$tmp/z231.log"); rc=$?
 rc_is "X8 (LOOP384) a changed committed defaults.json on the same head: rc 0" "$rc" 0
 rc_is "X8 (LOOP384) ...and the gate ran again" "$(grep -c 'strict ran' "$tmp/z231.log")" 2

@@ -1,12 +1,12 @@
 #!/bin/bash
-# tests/check-vsm.sh -- selftest for plugins/dev-loop/scripts/vsm.sh
+# tests/check-vsm.sh -- selftest for plugins/maxine-agents/scripts/vsm.sh
 # (AI-team V1): the value-stream JSONL emitter.
 #
 #   - record shape: {"ts",...,"event":"phase"|"mark","card","phase","actor"}
 #     with actor = <machine token>/agent/<sid> (lib/session-id.sh).
 #   - k=v typing: bare integers emit as JSON numbers, everything else as
 #     strings; values may contain '=' (split on the FIRST '=' only).
-#   - gating: devloop_enabled (no .claude/dev-loop.json => zero bytes) AND
+#   - gating: devloop_enabled (no .claude/maxine-agents.json => zero bytes) AND
 #     vsm.enabled ("false" silences; absent => defaults.json's true).
 #   - THE TIER-C COVERAGE GUARD: on the default in-repo path an emit only
 #     writes when .claude/.vsm.jsonl is actually gitignored -- a fixture
@@ -23,8 +23,8 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # LOOP361: the published identity is <machine token>/agent/<id>, never host/user.
-devloop_machine_token() ( . "$repo_root/plugins/dev-loop/lib/session-id.sh"; devloop_machine_token )
-plugin_root="$repo_root/plugins/dev-loop"
+devloop_machine_token() ( . "$repo_root/plugins/maxine-agents/lib/session-id.sh"; devloop_machine_token )
+plugin_root="$repo_root/plugins/maxine-agents"
 vsm="$plugin_root/scripts/vsm.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -101,8 +101,8 @@ offlog="$tmp/off.jsonl"
 
 nolog="$tmp/nodevloop.jsonl"
 (cd "$bare_repo" && VSM_LOG="$nolog" "$vsm" phase FIX1 pull)
-[ ! -e "$nolog" ] && report "no dev-loop.json: zero bytes written (on-switch honored)" 0 \
-    || report "no dev-loop.json: nothing should be written" 1
+[ ! -e "$nolog" ] && report "no maxine-agents.json: zero bytes written (on-switch honored)" 0 \
+    || report "no maxine-agents.json: nothing should be written" 1
 
 # =============================================================================
 # 3. The tier-c coverage guard (default path).

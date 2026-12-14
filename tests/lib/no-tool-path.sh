@@ -47,14 +47,14 @@
 # search the current directory.
 #
 # Cleanup: each shadow dir is appended as one line to the file named by
-# DEVLOOP_SHADOW_LIST, when the caller has set it. A file, not a variable,
+# MAXINE_AGENTS_SHADOW_LIST, when the caller has set it. A file, not a variable,
 # because devloop_path_sans_tool runs in $( ) and a variable set there dies
 # with the subshell. The caller owns the file and its EXIT trap; see
-# tests/lib/shadow-dirs.sh. A check sets DEVLOOP_SHADOW_LIST after sourcing
-# hermetic-git.sh, which scrubs inherited DEVLOOP_* vars.
+# tests/lib/shadow-dirs.sh. A check sets MAXINE_AGENTS_SHADOW_LIST after sourcing
+# hermetic-git.sh, which scrubs inherited MAXINE_AGENTS_* vars.
 #
 # no-gh-path.sh stays as it is: five checks source it for its exported
-# DEVLOOP_PATH_SANS_GH baseline, and this lib deliberately does not touch
+# MAXINE_AGENTS_PATH_SANS_GH baseline, and this lib deliberately does not touch
 # that contract -- it is the function-shaped sibling for the next tool.
 
 devloop_path_sans_tool() {
@@ -72,14 +72,14 @@ devloop_path_sans_tool() {
             _npt_shadow=$(mktemp -d "${TMPDIR:-/tmp}/devloop-no-$_npt_tool.XXXXXX") || _npt_shadow=""
             if [ -n "$_npt_shadow" ]; then
                 # Record the dir for the caller's cleanup before anything else.
-                if [ -n "${DEVLOOP_SHADOW_LIST:-}" ]; then
+                if [ -n "${MAXINE_AGENTS_SHADOW_LIST:-}" ]; then
                     # Record the PHYSICAL path (cd -P) so the cleanup helper can
                     # tell a real parent from a symlinked one. The brace group
                     # keeps the shell's own error for an unwritable list off
                     # stderr (redirections apply left to right).
                     # shellcheck disable=SC1007 # CDPATH= empties CDPATH for this cd alone
                     _npt_rec=$(CDPATH= cd -P "$_npt_shadow" 2>/dev/null && pwd -P) || _npt_rec="$_npt_shadow"
-                    { printf '%s\n' "$_npt_rec" >> "$DEVLOOP_SHADOW_LIST"; } 2>/dev/null || :
+                    { printf '%s\n' "$_npt_rec" >> "$MAXINE_AGENTS_SHADOW_LIST"; } 2>/dev/null || :
                     unset _npt_rec
                 fi
                 # Bulk-symlink the entry's contents, then drop the tool. ln

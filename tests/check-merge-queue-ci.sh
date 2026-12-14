@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-merge-queue-ci.sh -- selftest for plugins/dev-loop/lib/merge-queue-ci.sh (LOOP438).
+# tests/check-merge-queue-ci.sh -- selftest for plugins/maxine-agents/lib/merge-queue-ci.sh (LOOP438).
 # The merge queue's CI verdict, wait decision, knob normalisation and settled action, called directly on canned
 # check rows: no repo, no gh, no git, no sleep. The end-to-end rows that still run the real pipeline live in
 # tests/check-merge-queue.sh. bash-3.2-safe; deliberately no `set -e`.
@@ -9,8 +9,8 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
-# shellcheck source=../plugins/dev-loop/lib/merge-queue-ci.sh
-. "$repo_root/plugins/dev-loop/lib/merge-queue-ci.sh"
+# shellcheck source=../plugins/maxine-agents/lib/merge-queue-ci.sh
+. "$repo_root/plugins/maxine-agents/lib/merge-queue-ci.sh"
 
 fail=0
 report() {
@@ -114,7 +114,7 @@ s=$(devloop_mq_ci_sleep none wait 100 100 100 3600 3600); eq "LOOP249: a capped 
 if [ "$s" -ge 1 ]; then report "LOOP249: the grace wait never sleeps 0" 0; else report "LOOP249: the grace wait never sleeps 0" 1; fi
 
 # static pins on the call sites in merge-queue.sh: the lib is only as good as the arguments the script passes it (LOOP438 rework)
-mqs="$repo_root/plugins/dev-loop/scripts/merge-queue.sh"
+mqs="$repo_root/plugins/maxine-agents/scripts/merge-queue.sh"
 pin() { if grep -qF -- "$2" "$mqs"; then report "merge-queue.sh pins: $1" 0; else report "merge-queue.sh pins: $1 (missing: $2)" 1; fi; }
 pin "timeout knob call" 'devloop_mq_ci_knob "$ci_timeout_min" 0 1440 0'
 pin "poll knob call" 'devloop_mq_ci_knob "$ci_poll" 30 3600 1'

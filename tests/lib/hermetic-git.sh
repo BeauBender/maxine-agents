@@ -27,19 +27,19 @@
 #     corporate/proxied setups) that would silently change fixture branch
 #     names or the URL `git remote get-url` returns. That mismatch is
 #     exactly how a green-on-one-machine check goes red on another.
-#   - Scrubs any DEVLOOP_* the operator exported -- env is precedence
+#   - Scrubs any MAXINE_AGENTS_* the operator exported -- env is precedence
 #     source 1 in the config resolver, so a stray one could flip a
 #     fixture's config out from under a check. This scrub runs once, at
 #     source time, and only unsets what's ALREADY in the environment when
-#     this file is sourced; a check remains free to set its own DEVLOOP_*
+#     this file is sourced; a check remains free to set its own MAXINE_AGENTS_*
 #     vars afterward in its own body (several do) -- those are untouched.
 #
-#   - Drops EVERY inherited `_DEVLOOP_*` variable (the dev-loop libs' exported caches: the repo root,
+#   - Drops EVERY inherited `_MAXINE_AGENTS_*` variable (the dev-loop libs' exported caches: the repo root,
 #     the config text and its flags, the jq flag, the awk path, the session nonce, the claims flag, the
 #     tool-probe flags of lib/deps.sh, and any cache added later) on every source, so a parent's resolved
 #     repository never leaks in.
 #
-#   - Exports DEVLOOP_BRANCHPUSH_INTERVALSECONDS=0 (branch-push timer off, so a
+#   - Exports MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=0 (branch-push timer off, so a
 #     check that runs a hook or script never starts a detached loop).
 #
 #   - Exports MODEL_SPEND_LOG, ESCALATIONS_LOG and INTERVENTIONS_LOG (LOOP181) as scratch
@@ -51,7 +51,7 @@
 #     (several do); one that reads a fixture repo's default path (tests/check-vsm-sync.sh) unsets
 #     the variable after sourcing.
 #
-# Idempotence: guarded on DEVLOOP_HERMETIC_GIT=1, set and exported only
+# Idempotence: guarded on MAXINE_AGENTS_HERMETIC_GIT=1, set and exported only
 # after a real setup runs. Sourcing this file again in the same process --
 # or in a child process that inherited the exported guard, e.g. a check
 # launched by tests/run-all.sh, which now sources this same lib itself --
@@ -78,31 +78,31 @@
 # root and the next redirect recreated it as a regular file; the system-config pin below
 # (/dev/null) then failed every git call with "bad config line 1" -- a failure that looked
 # unrelated to its cause. Fail loudly, naming the cause. This runs on EVERY source (above the
-# DEVLOOP_HERMETIC_GIT short-circuit; it only reads), so a run that breaks /dev/null mid-way names
-# the cause in every later check, not just the first. DEVLOOP_HERMETIC_NULL_PATH exists ONLY for
-# tests/check-hermetic-git.sh; the first-time DEVLOOP_* scrub below unsets it, so children check
+# MAXINE_AGENTS_HERMETIC_GIT short-circuit; it only reads), so a run that breaks /dev/null mid-way names
+# the cause in every later check, not just the first. MAXINE_AGENTS_HERMETIC_NULL_PATH exists ONLY for
+# tests/check-hermetic-git.sh; the first-time MAXINE_AGENTS_* scrub below unsets it, so children check
 # the real path. It is only tested with `-c`, never written.
-_devloop_null="${DEVLOOP_HERMETIC_NULL_PATH:-/dev/null}"
+_devloop_null="${MAXINE_AGENTS_HERMETIC_NULL_PATH:-/dev/null}"
 if [ ! -c "$_devloop_null" ]; then
     echo "hermetic-git.sh: $_devloop_null is not a character device -- the environment is broken; refusing to run" >&2
     exit 1
 fi
 unset _devloop_null
 
-# Drop every `_DEVLOOP_*` variable. The dev-loop libs cache what they resolved in exported variables of
+# Drop every `_MAXINE_AGENTS_*` variable. The dev-loop libs cache what they resolved in exported variables of
 # that prefix (the repo root, the config text and its flags, the jq flag, the awk path, the session
-# nonce, the claims flag, the tool-probe flags of lib/deps.sh). They are not DEVLOOP_-prefixed, so the
+# nonce, the claims flag, the tool-probe flags of lib/deps.sh). They are not MAXINE_AGENTS_-prefixed, so the
 # scrub below misses them, and a parent that already resolved its own repository (a merge gate, a merge
 # queue) hands them to every check: a fixture's `devloop_config` then answers from the parent's
 # repository instead of the fixture, a scheduler run in a files-backend fixture reads the parent's
 # Issues backlog, a no-jq check parses with the parent's jq flag, and a minted session id repeats the
 # parent's nonce. The names come from a shell builtin, by prefix, so a cache added later is covered and
 # no variable's value (a stray byte, a newline) can hide a name. This runs on every source, above the
-# DEVLOOP_HERMETIC_GIT short-circuit, so a child that inherited the guard is shielded too; each cache
+# MAXINE_AGENTS_HERMETIC_GIT short-circuit, so a child that inherited the guard is shielded too; each cache
 # is rebuilt from the cwd on first use.
-for _hg_cache in ${!_DEVLOOP_@}; do unset "$_hg_cache"; done; unset _hg_cache
+for _hg_cache in ${!_MAXINE_AGENTS_@}; do unset "$_hg_cache"; done; unset _hg_cache
 
-if [ "${DEVLOOP_HERMETIC_GIT:-}" != "1" ]; then
+if [ "${MAXINE_AGENTS_HERMETIC_GIT:-}" != "1" ]; then
     # One mktemp -d per process (LOOP181, LOOP185) holds the gitconfig AND the telemetry sinks. It is
     # created atomically (0700, unguessable), so nothing is written at a predictable pid-named path: a
     # planted symlink or a pre-existing attacker file there is never written through or adopted.
@@ -126,7 +126,7 @@ GITCFG
     GIT_CONFIG_SYSTEM=/dev/null
     export GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM
 
-    for _dv in $(env | sed -n 's/^\(DEVLOOP_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    for _dv in $(env | sed -n 's/^\(MAXINE_AGENTS_[A-Za-z0-9_]*\)=.*/\1/p'); do
         unset "$_dv" 2>/dev/null || true
     done
     # The harness's session ids (LOOP162: lib/session-id.sh reads CLAUDE_CODE_SESSION_ID) would
@@ -136,16 +136,16 @@ GITCFG
     # The branch-push timer (LOOP116) is on by default; no selftest may start a
     # detached loop as a side effect of an unrelated check. tests/check-branch-
     # push.sh sets its own interval where it needs the loop.
-    DEVLOOP_BRANCHPUSH_INTERVALSECONDS=0
-    export DEVLOOP_BRANCHPUSH_INTERVALSECONDS
+    MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=0
+    export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS
 
     # The gh REST transport (LOOP170) is switched on by a FILE in the clone's git dir
-    # (<git-common-dir>/devloop/gh-transport-rest, written by scripts/gh-transport.sh probe), which the
+    # (<git-common-dir>/maxine-agents/gh-transport-rest, written by scripts/gh-transport.sh probe), which the
     # env scrub above cannot see; with it present lib/config.sh would put bin/gh in front of the fake
     # `gh` a check stands up on PATH. Pin native for every check; tests/check-gh-rest.sh unsets it and
     # sets its own per case.
-    DEVLOOP_GH_TRANSPORT=native
-    export DEVLOOP_GH_TRANSPORT
+    MAXINE_AGENTS_GH_TRANSPORT=native
+    export MAXINE_AGENTS_GH_TRANSPORT
 
     # Telemetry sinks (LOOP181): pin the three log paths model-telemetry.sh (and receipt.sh, vsm-report.sh,
     # vsm-sync.sh) honour to scratch files, so a check that logs without its own override can never reach
@@ -157,20 +157,31 @@ GITCFG
     export MODEL_SPEND_LOG ESCALATIONS_LOG INTERVENTIONS_LOG
 
     # Redaction (LOOP148): lib/redact.sh keeps a per-machine deny-list cache under
-    # ~/.claude/dev-loop/ and refreshes it with `gh repo list`. Pin its state dir to the scratch
+    # ~/.claude/maxine-agents/ and refreshes it with `gh repo list`. Pin its state dir to the scratch
     # dir above and its gh to a command that does not exist, so no check reads the operator's
     # cache or reaches the real API; tests/check-redact.sh sets its own stub. The release tool's
     # fixtures copy only scripts/release.sh, so point it at this repo's redaction tool.
-    DEVLOOP_REDACT_HOME="$_devloop_hermetic_logs/redact-home"
-    DEVLOOP_REDACT_GH="devloop-no-gh-for-redaction"
-    DEVLOOP_REDACT_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/dev-loop/scripts/redact.sh"
-    export DEVLOOP_REDACT_HOME DEVLOOP_REDACT_GH DEVLOOP_REDACT_TOOL
+    MAXINE_AGENTS_REDACT_HOME="$_devloop_hermetic_logs/redact-home"
+    MAXINE_AGENTS_REDACT_GH="devloop-no-gh-for-redaction"
+    MAXINE_AGENTS_REDACT_TOOL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/maxine-agents/scripts/redact.sh"
+    export MAXINE_AGENTS_REDACT_HOME MAXINE_AGENTS_REDACT_GH MAXINE_AGENTS_REDACT_TOOL
     # an (empty) extras file declares the deny-list known, so a check whose target is not private
     # is judged on its text, not failed closed for a list that can never be fetched here
-    mkdir -p "$DEVLOOP_REDACT_HOME" && : > "$DEVLOOP_REDACT_HOME/redact-extras.txt"
+    mkdir -p "$MAXINE_AGENTS_REDACT_HOME" && : > "$MAXINE_AGENTS_REDACT_HOME/redact-extras.txt"
 
-    DEVLOOP_HERMETIC_GIT=1
-    export DEVLOOP_HERMETIC_GIT
+    # The consumer registry: init-generate.sh and repos-register.sh append to it, defaulting to
+    # $HOME/.claude/maxine-agents/repos.list. Pin it to scratch so no check that sources this lib can
+    # register a fixture path in the operator's real registry; a check wanting its own sets it after.
+    MAXINE_AGENTS_REPOS_LIST="$_devloop_hermetic_logs/repos.list"
+    export MAXINE_AGENTS_REPOS_LIST
+
+    # The machine-wide home folder (redaction terms, repos.list, machine token): lib/home-dir.sh returns
+    # this first, so no check that sources this lib can mint or read a token in the operator's real home.
+    MAXINE_AGENTS_HOME_DIR="$_devloop_hermetic_logs/home-dir"
+    export MAXINE_AGENTS_HOME_DIR
+
+    MAXINE_AGENTS_HERMETIC_GIT=1
+    export MAXINE_AGENTS_HERMETIC_GIT
 
     unset _devloop_hermetic_gitconfig _devloop_hermetic_logs _dv
 fi

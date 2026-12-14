@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-claim-card.sh -- selftest for the claims CLI
-# (plugins/dev-loop/scripts/claim-card.sh, LOOP4): claim/check/release/list/
+# (plugins/maxine-agents/scripts/claim-card.sh, LOOP4): claim/check/release/list/
 # ready/heartbeat/reap, run as the REAL script (a subprocess), in BOTH
 # backends (git-push to a fixture `origin` by default; CLAIM_GH_REPO via
 # tests/lib/fixture-repo.sh's fake-gh shim).
@@ -12,7 +12,7 @@
 #     "NOT a lost race" vs "LOST RACE" -- see the case block below).
 #   - the lost-race case, both backends.
 #   - LOOP168: a refused ref delete falls back to a TOMBSTONE commit (section T), both backends;
-#     plugins/dev-loop/lib/claim-tombstone.sh (devloop_claim_is_tombstone, the one classifier) is
+#     plugins/maxine-agents/lib/claim-tombstone.sh (devloop_claim_is_tombstone, the one classifier) is
 #     exercised through every reader there; release refuses a foreign live claim without --force;
 #     reap's tombstone delete and a drop's delete are leased on the sha they read.
 #   - heartbeat refusing a non-holder, both backends.
@@ -39,27 +39,27 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # LOOP361: the published identity is <machine token>/agent/<id>, never host/user.
-devloop_machine_token() ( . "$repo_root/plugins/dev-loop/lib/session-id.sh"; devloop_machine_token )
-plugin_root="$repo_root/plugins/dev-loop"
+devloop_machine_token() ( . "$repo_root/plugins/maxine-agents/lib/session-id.sh"; devloop_machine_token )
+plugin_root="$repo_root/plugins/maxine-agents"
 claim="$plugin_root/scripts/claim-card.sh"
 kanban_sh="$plugin_root/scripts/kanban.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
 
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-claim-card-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -133,7 +133,7 @@ git -C "$work" config user.name "Smoke Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done" "$work/.claude"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 mkcard "$work" backlog "FIX1-x.md" FIX1 "" ""
 mkcard "$work" backlog "BLOCKED-DEP-x.md" BLOCKED-DEP "UNDONE1" ""
 mkcard "$work" backlog "BLOCKED-GATE-x.md" BLOCKED-GATE "" "manual:owner"
@@ -178,6 +178,15 @@ check_contains "files: check FIX1 output" "claimed:" "$check_out"
 list_out=$(cd "$work" && "$claim" list)
 check_contains "files: list includes FIX1" "FIX1:" "$list_out"
 
+# the lock lives outside the branch list: only the default branch is a branch on the remote
+heads_now=$(git ls-remote "$origin" 'refs/heads/*' | awk '{print $2}' | tr '\n' ' ')
+[ "$heads_now" = "refs/heads/main " ] \
+    && report "files: a claim creates no branch (only the default branch is listed)" 0 \
+    || report "files: a claim created a branch (heads: [$heads_now])" 1
+git ls-remote "$origin" refs/maxine-agents/claim/FIX1 | grep -q 'refs/maxine-agents/claim/FIX1$' \
+    && report "files: the claim is refs/maxine-agents/claim/FIX1 on the remote" 0 \
+    || report "files: expected refs/maxine-agents/claim/FIX1 on the remote" 1
+
 release_out=$(cd "$work" && "$claim" release FIX1); release_rc=$?
 check_rc "files: release FIX1 succeeds" 0 "$release_rc"
 check_contains "files: release FIX1 reports released" "released FIX1" "$release_out"
@@ -206,6 +215,13 @@ check_contains "gh-repo: check GHRES1 output" "claimed:" "$check_out"
 
 list_out=$(cd "$work" && CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" list)
 check_contains "gh-repo: list includes GHRES1" "GHRES1:" "$list_out"
+[ -f "$gh_state/refs/claim-GHRES1" ] \
+    && report "gh-repo: the REST claim ref exists in the fake ref store" 0 \
+    || report "gh-repo: expected the fake ref store to hold GHRES1" 1
+grep -Eq '\(lease [0-9]+h\) \[nonce:[0-9a-f]{16}\]$' "$gh_state/commits/$(cat "$gh_state/refs/claim-GHRES1").msg"
+check_rc "gh-repo: the claim commit carries a nonce, as the git path's does" 0 $?
+check_contains "gh-repo: the create names refs/maxine-agents/claim/GHRES1" "ref=refs/maxine-agents/claim/GHRES1" "$(cat "$gh_state/calls.log")"
+check_not_contains "gh-repo: no REST call names a heads/claim ref" "heads/claim" "$(cat "$gh_state/calls.log")"
 
 release_out=$(cd "$work" && CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" release GHRES1); release_rc=$?
 check_rc "gh-repo: release GHRES1 succeeds" 0 "$release_rc"
@@ -291,7 +307,7 @@ check_contains "gh-repo: second claim reports LOST RACE" "LOST RACE" "$gh_race_o
 # LOOP158: heartbeat re-stamps `at` but carries the claim's FIRST time forward as [since:].
 # Read the claim's own `at` before any heartbeat; a second apart, two heartbeats later the
 # [since:] must still be that time (re-deriving it from the previous `at` would drift).
-hb_ref() { git -C "$work" fetch -q origin refs/heads/claim/FIXHB 2>/dev/null; git -C "$work" log -1 --format=%s FETCH_HEAD; }
+hb_ref() { git -C "$work" fetch -q origin refs/maxine-agents/claim/FIXHB 2>/dev/null; git -C "$work" log -1 --format=%s FETCH_HEAD; }
 hb_first_at=$(hb_ref | sed -n 's/.* at \([^ ]*\) .lease.*/\1/p')
 sleep 1
 hb_out=$(cd "$work" && "$claim" heartbeat FIXHB 2>&1); hb_rc=$?
@@ -306,11 +322,11 @@ check_contains "files: two heartbeats later [since:] is still the claim's first 
 # Overwrite the ref with a message naming a DIFFERENT holder.
 other_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXHB by someone-else-host/someone-else-user at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${other_tip}:refs/heads/claim/FIXHB"
+git -C "$work" push -q --force origin "${other_tip}:refs/maxine-agents/claim/FIXHB"
 hb_other_out=$(cd "$work" && "$claim" heartbeat FIXHB 2>&1); hb_other_rc=$?
 check_rc "files: heartbeat refuses a claim held by someone else" 1 "$hb_other_rc"
 check_contains "files: heartbeat non-holder refusal names the mismatch" "held by" "$hb_other_out"
-git -C "$work" push -q origin :refs/heads/claim/FIXHB
+git -C "$work" push -q origin :refs/maxine-agents/claim/FIXHB
 
 # =============================================================================
 # D2 (AI-team F1). Session-identity compat matrix, files backend:
@@ -327,7 +343,7 @@ check_contains "files: fresh claim holder carries the 3-part session identity" \
 
 legacy_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXHB by $(devloop_machine_token)/agent at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${legacy_tip}:refs/heads/claim/FIXHB"
+git -C "$work" push -q --force origin "${legacy_tip}:refs/maxine-agents/claim/FIXHB"
 (cd "$work" && "$claim" heartbeat FIXHB 2>&1) >/dev/null; hb_legacy_rc=$?
 check_rc "files: heartbeat accepts a 2-part holder matching this machine token" 0 "$hb_legacy_rc"
 hb_upgraded_out=$(cd "$work" && "$claim" check FIXHB)
@@ -336,7 +352,7 @@ check_contains "files: a legacy-holder heartbeat re-stamps the 3-part identity" 
 
 othersid_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXHB by $(devloop_machine_token)/agent/othersid at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${othersid_tip}:refs/heads/claim/FIXHB"
+git -C "$work" push -q --force origin "${othersid_tip}:refs/maxine-agents/claim/FIXHB"
 hb_othersid_out=$(cd "$work" && "$claim" heartbeat FIXHB 2>&1); hb_othersid_rc=$?
 check_rc "files: heartbeat refuses a 3-part holder with a DIFFERENT sid on this machine token" 1 "$hb_othersid_rc"
 check_contains "files: different-sid refusal names the mismatch" "held by" "$hb_othersid_out"
@@ -345,23 +361,44 @@ check_contains "files: different-sid refusal names the mismatch" "held by" "$hb_
 ad_out=$(cd "$work" && "$claim" adopt FIXHB 2>&1); ad_rc=$?
 check_rc "files: adopt takes over a claim of another session of this machine token" 0 "$ad_rc"
 check_contains "files: adopt names the previous holder" "from $(devloop_machine_token)/agent/othersid" "$ad_out"
-git -C "$work" fetch -q origin refs/heads/claim/FIXHB 2>/dev/null
+git -C "$work" fetch -q origin refs/maxine-agents/claim/FIXHB 2>/dev/null
 ad_msg=$(git -C "$work" log -1 --format=%s FETCH_HEAD)
 case "$ad_msg" in *"[since:"*) ad_since=1 ;; *) ad_since=0 ;; esac
 check_rc "files: a claim that changes hands starts its [since:] over (LOOP158 reads older lanes as the old holder's)" 0 "$ad_since"
 (cd "$work" && "$claim" heartbeat FIXHB) >/dev/null 2>&1; ad_hb_rc=$?
 check_rc "files: after adopt the claim is this session's to heartbeat" 0 "$ad_hb_rc"
+# a claim another session writes between the heartbeat's read and its push is not overwritten:
+# a git shim moves the remote ref once as the refreshed commit is built, standing in for that session
+lease_shim="$tmp/lease-shim"; mkdir -p "${lease_shim:?}"
+lease_bare=$(git -C "$work" remote get-url origin)
+lease_rival=$(git -C "$work" rev-parse origin/main)
+lease_git=$(command -v git)
+printf '%s\n' '#!/bin/bash' "if [ \"\$1\" = commit-tree ] && [ -f \"$tmp/lease-mark\" ]; then" "  rm -f \"$tmp/lease-mark\"" \
+    "  \"$lease_git\" --git-dir=\"$lease_bare\" update-ref refs/maxine-agents/claim/FIXHB $lease_rival" "fi" \
+    "exec \"$lease_git\" \"\$@\"" > "${lease_shim:?}/git"
+chmod +x "${lease_shim:?}/git"
+for lease_verb in heartbeat adopt; do
+    (cd "$work" && "$claim" release FIXHB --force) >/dev/null 2>&1
+    (cd "$work" && "$claim" claim FIXHB) >/dev/null 2>&1
+    : > "${tmp:?}/lease-mark"
+    (cd "$work" && PATH="$lease_shim:$PATH" "$claim" "$lease_verb" FIXHB) >/dev/null 2>&1
+    check_rc "files: $lease_verb exits 1 when the claim moves between its read and its push" 1 $?
+    [ "$(git -C "$work" ls-remote origin refs/maxine-agents/claim/FIXHB | cut -f1)" = "$lease_rival" ]
+    check_rc "files: ...and leaves the other session's write in place (the push is leased on the sha it read)" 0 $?
+done
+(cd "$work" && "$claim" release FIXHB --force) >/dev/null 2>&1
+(cd "$work" && "$claim" claim FIXHB) >/dev/null 2>&1
 otherhost_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXHB by elsewhere/agent/sid9 at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${otherhost_tip}:refs/heads/claim/FIXHB"
+git -C "$work" push -q --force origin "${otherhost_tip}:refs/maxine-agents/claim/FIXHB"
 (cd "$work" && "$claim" adopt FIXHB) >/dev/null 2>&1; ad_oh_rc=$?
 check_rc "files: adopt refuses a claim of another host" 1 "$ad_oh_rc"
 # a claim held under the clone's nonce (every pre-LOOP162 claim) stays this session's under a
 # harness id
-hb_nonce=$(head -1 "$(git -C "$work" rev-parse --git-common-dir | sed "s|^\.git$|$work/.git|")/devloop/session-nonce" 2>/dev/null)
+hb_nonce=$(head -1 "$(git -C "$work" rev-parse --git-common-dir | sed "s|^\.git$|$work/.git|")/maxine-agents/session-nonce" 2>/dev/null)
 nonce_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXHB by $(devloop_machine_token)/agent/${hb_nonce:-missing} at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${nonce_tip}:refs/heads/claim/FIXHB"
+git -C "$work" push -q --force origin "${nonce_tip}:refs/maxine-agents/claim/FIXHB"
 (cd "$work" && CLAUDE_CODE_SESSION_ID=conv-new "$claim" heartbeat FIXHB) >/dev/null 2>&1; hb_nonce_rc=$?
 check_rc "files: a nonce-held claim stays heartbeat-able under a harness session id" 0 "$hb_nonce_rc"
 # ...and stays the CLONE's: a heartbeat does not hand it to one conversation, so another
@@ -371,7 +408,7 @@ check_rc "files: a second conversation can still heartbeat the nonce-held claim"
 hb_nonce_check=$(cd "$work" && "$claim" check FIXHB 2>&1)
 check_contains "files: a nonce-held claim keeps the clone's nonce holder after heartbeats" "by $(devloop_machine_token)/agent/${hb_nonce:-missing} " "$hb_nonce_check"
 [ -n "$hb_nonce" ]; check_rc "files: fixture found the clone's nonce" 0 $?
-git -C "$work" push -q origin :refs/heads/claim/FIXHB
+git -C "$work" push -q origin :refs/maxine-agents/claim/FIXHB
 
 (cd "$work" && CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" claim GHHB1) >/dev/null 2>&1
 (cd "$work" && CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" heartbeat GHHB1 2>&1) >/dev/null; gh_hb_rc=$?
@@ -393,7 +430,7 @@ rm -f "$gh_state/refs/claim-GHHB1"
 # =============================================================================
 old_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -p "$(git -C "$work" rev-parse origin/main)" \
     -m "claim FIXOLD by test-host/test-user at 2000-01-01T00:00:00Z (lease 6h)")
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXOLD"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXOLD"
 (cd "$work" && "$claim" claim FIXACTIVE) >/dev/null 2>&1
 
 dry_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1); dry_rc=$?
@@ -406,6 +443,7 @@ check_rc "files: reap dry-run did NOT actually release the expired claim" 0 "$rc
 apply_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap --apply 2>&1); apply_rc=$?
 check_rc "files: reap --apply exits 0" 0 "$apply_rc"
 check_contains "files: reap --apply reports 'reaped' for the expired claim" "reaped: FIXOLD" "$apply_out"
+check_contains "files: reap --apply sums up as 'Reaped <n> stale claim(s).'" "Reaped 1 stale claim(s)." "$apply_out"
 (cd "$work" && "$claim" check FIXOLD) >/dev/null 2>&1; rc=$?
 check_rc "files: reap --apply actually released the expired claim" 1 "$rc"
 (cd "$work" && "$claim" check FIXACTIVE) >/dev/null 2>&1; rc=$?
@@ -418,7 +456,7 @@ check_contains "files: reap --apply wrote an audit log entry" "FIXOLD" "$(cat "$
 # PARENT, which would answer for the wrong repository. The fixture's origin URL
 # reads https://github.com/fork-owner/proj.git; insteadOf keeps the real
 # fetch/push on the local bare repo. An origin with no slug stays unpinned.
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXFORKOLD"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXFORKOLD"
 git -C "$work" remote set-url origin "https://github.com/fork-owner/proj.git"
 git -C "$work" config "url.$origin.insteadOf" "https://github.com/fork-owner/proj.git"
 : > "$gh_state/calls.log"
@@ -433,8 +471,8 @@ grep -q '^pr ' "$gh_state/calls.log" 2>/dev/null \
     || report "fork: reap made no gh pr call (GraphQL)" 0
 git -C "$work" config --unset "url.$origin.insteadOf"
 git -C "$work" remote set-url origin "$origin"
-git -C "$work" push -q origin ":refs/heads/claim/FIXFORKOLD"
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXNOSLUGOLD"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/FIXFORKOLD"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXNOSLUGOLD"
 : > "$gh_state/calls.log"
 # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the gh call log
 out_nofork=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1)
@@ -442,11 +480,11 @@ grep -q '^api repos/{owner}/{repo} ' "$gh_state/calls.log" 2>/dev/null \
     && grep -q '^api repos/gh-resolved-owner/gh-resolved-repo/pulls?state=open' "$gh_state/calls.log" 2>/dev/null \
     && report "no-slug origin: gh's own placeholder resolution names the repo, then REST reads its pulls" 0 \
     || report "no-slug origin: expected the {owner}/{repo} resolution then a pulls read (calls: $(tr '\n' '|' < "$gh_state/calls.log"))" 1
-git -C "$work" push -q origin ":refs/heads/claim/FIXNOSLUGOLD"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/FIXNOSLUGOLD"
 
 # LOOP210: the probe reads REST pulls. An open PR whose title names the claim keeps it active; a read
 # that fails (or is truncated) is "cannot prove no open PR": skipped, never reaped.
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXPROBE"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXPROBE"
 printf '[{"number":5,"title":"FIXPROBE: work in progress","body":null,"state":"open","merged_at":null,"user":{"login":"x"},"head":{"ref":"fixprobe-branch","sha":"abc","repo":{"full_name":"o/r"}},"base":{"ref":"main","sha":"def","repo":{"full_name":"o/r"}}}]\n' > "$gh_state/pulls.json"
 probe_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap --apply 2>&1)
 check_contains "LOOP210: an open PR titled for the claim keeps it active" "active (has open PR): FIXPROBE" "$probe_out"
@@ -467,27 +505,27 @@ check_contains "LOOP210: an open PR that does not name the claim leaves it reapa
 # list longer than the cap fails the STRICT read instead of ending quietly -- here 150 open PRs, none naming the claim,
 # with a cap of one page: the claim is skipped ("cannot prove no open PR"), not reaped on a partial list
 jq -n -c '[range(100; 250) | {number: ., title: "unrelated \(.)", body: null, state: "open", merged_at: null, user: {login: "x"}, head: {ref: "b\(.)", sha: "a", repo: {full_name: "o/r"}}, base: {ref: "main", sha: "d", repo: {full_name: "o/r"}}}]' > "$gh_state/pulls.json"
-capped_out=$(cd "$work" && DEVLOOP_PR_MAXPAGES=1 FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap --apply 2>&1)
+capped_out=$(cd "$work" && MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap --apply 2>&1)
 check_contains "LOOP213: a strict read capped at one page with 150 open PRs skips the claim (rc, not a short list)" "skipping FIXPROBE -- the open-PR lookup (REST) failed" "$capped_out"
 (cd "$work" && "$claim" check FIXPROBE) >/dev/null 2>&1; rc=$?
 check_rc "LOOP213: ...and the claim was not released on a capped read" 0 "$rc"
 wide_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1)
 check_contains "LOOP213: the same 150 PRs under the default cap (100 pages) are read whole: the claim is reapable" "would reap: FIXPROBE" "$wide_out"
 printf '[{"number":9,"title":"unrelated","body":null,"state":"open","merged_at":null,"user":{"login":"x"},"head":{"ref":"b","sha":"a","repo":{"full_name":"o/r"}},"base":{"ref":"main","sha":"d","repo":{"full_name":"o/r"}}}]\n' > "$gh_state/pulls.json"
-git -C "$work" push -q origin ":refs/heads/claim/FIXPROBE"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/FIXPROBE"
 # whole-token match: a stale FIXPROBE1 claim is NOT kept alive by an open FIXPROBE10 PR (title, body or head ref)
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXPROBE1"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXPROBE1"
 printf '[{"number":6,"title":"FIXPROBE10: other card","body":"mentions fixprobe12","state":"open","merged_at":null,"user":{"login":"x"},"head":{"ref":"fixprobe10-branch","sha":"a","repo":{"full_name":"o/r"}},"base":{"ref":"main","sha":"d","repo":{"full_name":"o/r"}}}]\n' > "$gh_state/pulls.json"
 coll_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1)
 check_contains "LOOP210: an open FIXPROBE10 PR does not keep a stale FIXPROBE1 claim alive" "would reap: FIXPROBE1" "$coll_out"
 printf '[{"number":7,"title":"fix: card","body":"Refs FIXPROBE1.","state":"open","merged_at":null,"user":{"login":"x"},"head":{"ref":"b","sha":"a","repo":{"full_name":"o/r"}},"base":{"ref":"main","sha":"d","repo":{"full_name":"o/r"}}}]\n' > "$gh_state/pulls.json"
 coll_out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" reap 2>&1)
 check_contains "LOOP210: ...while a PR naming exactly FIXPROBE1 (in its body) keeps it" "active (has open PR): FIXPROBE1" "$coll_out"
-git -C "$work" push -q origin ":refs/heads/claim/FIXPROBE1"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/FIXPROBE1"
 # a claim ref whose id is not [A-Za-z0-9_-] (claim/A.1, sorting first) is skipped alone: the next claim
 # still reaps, and nothing re-resolves the repo through gh's {owner}/{repo} placeholder
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/A.1"
-git -C "$work" push -q origin "${old_tip}:refs/heads/claim/FIXPROBE2"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/A.1"
+git -C "$work" push -q origin "${old_tip}:refs/maxine-agents/claim/FIXPROBE2"
 printf '[]\n' > "$gh_state/pulls.json"
 git -C "$work" remote set-url origin "https://github.com/fork-owner/proj.git"
 git -C "$work" config "url.$origin.insteadOf" "https://github.com/fork-owner/proj.git"
@@ -499,8 +537,8 @@ grep -q 'repos/{owner}/{repo}' "$gh_state/calls.log"; rc=$?
 check_rc "LOOP210: ...with no gh {owner}/{repo} re-resolution" 1 "$rc"
 git -C "$work" config --unset "url.$origin.insteadOf"
 git -C "$work" remote set-url origin "$origin"
-git -C "$work" push -q origin ":refs/heads/claim/A.1"
-git -C "$work" push -q origin ":refs/heads/claim/FIXPROBE2"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/A.1"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/FIXPROBE2"
 rm -f "$gh_state/pulls.json"
 
 gh_old_sha="deadbeefoldclaim000000000000000000000001"
@@ -529,7 +567,7 @@ git init -q "$empty_repo"
 git -C "$empty_repo" config user.email test@example.com
 git -C "$empty_repo" config user.name "Smoke Test"
 
-empty_out=$(cd "$empty_repo" && PATH="$DEVLOOP_PATH_SANS_GH" "$claim" ready 2>"$tmp/f-err.txt"); empty_rc=$?
+empty_out=$(cd "$empty_repo" && PATH="$MAXINE_AGENTS_PATH_SANS_GH" "$claim" ready 2>"$tmp/f-err.txt"); empty_rc=$?
 check_rc "empty-repo: ready exits 0" 0 "$empty_rc"
 check_contains "empty-repo: ready output is empty" "" "$empty_out"
 [ -z "$empty_out" ] && report "empty-repo: ready stdout is truly empty" 0 || report "empty-repo: ready stdout should be empty (got: $empty_out)" 1
@@ -540,7 +578,7 @@ check_contains "empty-repo: ready notices no kanban plane initialized" "no kanba
 # G. gh-absent auto-degrade on an INITIALIZED repo: `ready` must still
 # LIST the ready card via the files fallback, not just go silently empty.
 #
-# A fixture DISTINCT from $work: $work's .claude/dev-loop.json already pins
+# A fixture DISTINCT from $work: $work's .claude/maxine-agents.json already pins
 # kanban.source=files explicitly (section A onward relies on that), so
 # stripping gh from PATH there resolves "files" via ordinary config
 # precedence -- the gh-absent DEGRADE branch never actually fires. This
@@ -562,7 +600,7 @@ git -C "$degrade_repo" commit -q -m init
 git -C "$degrade_repo" push -q origin HEAD:main
 git -C "$degrade_repo" fetch -q origin main
 
-degrade_out=$(cd "$degrade_repo" && PATH="$DEVLOOP_PATH_SANS_GH" "$claim" ready 2>"$tmp/g-err.txt"); degrade_rc=$?
+degrade_out=$(cd "$degrade_repo" && PATH="$MAXINE_AGENTS_PATH_SANS_GH" "$claim" ready 2>"$tmp/g-err.txt"); degrade_rc=$?
 check_rc "gh-absent degrade (initialized repo): ready exits 0" 0 "$degrade_rc"
 check_contains "gh-absent degrade: notice names the degrade" "degrading to --source=files" "$(cat "$tmp/g-err.txt")"
 check_contains "gh-absent degrade: ready still lists the actionable card via files" "DEG1" "$degrade_out"
@@ -585,7 +623,7 @@ git -C "$zero_repo" config user.name "Smoke Test"
 git -C "$zero_repo" config commit.gpgsign false
 git -C "$zero_repo" remote add origin "$zero_repo_origin"
 mkdir -p "$zero_repo/kanban/backlog" "$zero_repo/kanban/staged" "$zero_repo/kanban/in-progress" "$zero_repo/kanban/review" "$zero_repo/kanban/done" "$zero_repo/.claude"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$zero_repo/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$zero_repo/.claude/maxine-agents.json"
 : > "$zero_repo/README.md"
 git -C "$zero_repo" add -A
 git -C "$zero_repo" commit -q -m init
@@ -637,7 +675,7 @@ while read old new ref; do
     esac
     case "$old:$ref" in
         0000000000000000000000000000000000000000:*) ;;
-        *:refs/heads/claim/*) echo "claim refs are not movable here" >&2; exit 1 ;;
+        *:refs/maxine-agents/claim/*) echo "claim refs are not movable here" >&2; exit 1 ;;
     esac
 done
 exit 0
@@ -645,7 +683,7 @@ HOOK
 chmod +x "$nd_origin/hooks/pre-receive"
 git init -q "$nd_work"
 git -C "$nd_work" config user.email test@example.com; git -C "$nd_work" config user.name t; git -C "$nd_work" config commit.gpgsign false
-mkdir -p "$nd_work/.claude"; printf '{}' > "$nd_work/.claude/dev-loop.json"
+mkdir -p "$nd_work/.claude"; printf '{}' > "$nd_work/.claude/maxine-agents.json"
 git -C "$nd_work" commit -q --allow-empty -m root
 git -C "$nd_work" remote add origin "$nd_origin"
 # what a claude.ai cloud container's gitconfig sets: git then leads a
@@ -680,7 +718,7 @@ check_contains "LOOP154: ...naming git's fatal line (LOOP168: the read before th
 # force-updates work, release force-updates the claim ref to a TOMBSTONE
 # instead -- a commit on the empty tree whose message starts `released <id> by
 # <holder> at <ISO>` -- and every reader treats a tombstoned ref as unclaimed.
-# `git -C <bare> config receive.denyDeletes true` is the fixture's switch.
+# A pre-receive hook in the bare remote that refuses deletes is the fixture's switch.
 # =============================================================================
 tb_origin="$tmp/tomb-origin.git"
 tb_work="$tmp/tomb-work"
@@ -691,7 +729,7 @@ git -C "$tb_work" config user.name "Smoke Test"
 git -C "$tb_work" config commit.gpgsign false
 git -C "$tb_work" remote add origin "$tb_origin"
 mkdir -p "$tb_work/kanban/backlog" "$tb_work/kanban/staged" "$tb_work/kanban/in-progress" "$tb_work/kanban/review" "$tb_work/kanban/done" "$tb_work/.claude"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$tb_work/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$tb_work/.claude/maxine-agents.json"
 mkcard "$tb_work" backlog "TBCARD-x.md" TBCARD "" ""
 git -C "$tb_work" add -A
 git -C "$tb_work" commit -q -m init
@@ -699,18 +737,24 @@ git -C "$tb_work" push -q origin HEAD:main
 git -C "$tb_work" fetch -q origin main
 
 tb_empty_tree=$(git -C "$tb_origin" hash-object -w -t tree /dev/null)
-tb_deny()  { git -C "$tb_origin" config receive.denyDeletes true; }
-tb_allow() { git -C "$tb_origin" config receive.denyDeletes false; }
+# receive.denyDeletes guards only refs/heads/, so a pre-receive hook refuses the delete of any ref
+tb_deny()  {
+    printf '%s\n' '#!/bin/sh' 'while read old new ref; do' \
+        '    [ "$new" = 0000000000000000000000000000000000000000 ] && [ "$old" != "$new" ] && { echo "deletes are not allowed here" >&2; exit 1; }' \
+        'done' 'exit 0' > "$tb_origin/hooks/pre-receive"
+    chmod +x "$tb_origin/hooks/pre-receive"
+}
+tb_allow() { rm -f "${tb_origin:?}/hooks/pre-receive"; }
 tb_cc()    { (cd "$tb_work" && "$claim" "$@"); }
-tb_subject() { git -C "$tb_origin" log -1 --format=%s "refs/heads/claim/$1" 2>/dev/null; }
-tb_sha()     { git -C "$tb_origin" rev-parse -q --verify "refs/heads/claim/$1" 2>/dev/null; }
+tb_subject() { git -C "$tb_origin" log -1 --format=%s "refs/maxine-agents/claim/$1" 2>/dev/null; }
+tb_sha()     { git -C "$tb_origin" rev-parse -q --verify "refs/maxine-agents/claim/$1" 2>/dev/null; }
 tb_present() { [ -n "$(tb_sha "$1")" ]; }
 tb_iso_re='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 # tb_plant <id> <message> -- point the claim ref at a hand-made claim commit on the empty tree
 tb_plant() {
     local c
     c=$(git -C "$tb_origin" commit-tree "$tb_empty_tree" -m "$2")
-    git -C "$tb_origin" update-ref "refs/heads/claim/$1" "$c"
+    git -C "$tb_origin" update-ref "refs/maxine-agents/claim/$1" "$c"
     printf '%s' "$c"
 }
 # a rival moves the claim ref between a claimer's read and its --force-with-lease push
@@ -722,11 +766,11 @@ cat > "$tb_shim/git" <<'SHIMEOF'
 if [ -f "${TB_RACE_FLAG:-/nonexistent}" ]; then
     for a in "$@"; do
         case "$a" in
-            --force-with-lease=refs/heads/claim/"$TB_RACE_ID":*)
+            --force-with-lease=refs/maxine-agents/claim/"$TB_RACE_ID":*)
                 n=$(cat "$TB_RACE_SKIPFILE" 2>/dev/null || echo 0)
                 if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$TB_RACE_SKIPFILE"; continue; fi
                 rm -f "$TB_RACE_FLAG"
-                "$TB_REAL_GIT" -C "$TB_RACE_ORIGIN" update-ref "refs/heads/claim/$TB_RACE_ID" "$TB_RACE_SHA"
+                "$TB_REAL_GIT" -C "$TB_RACE_ORIGIN" update-ref "refs/maxine-agents/claim/$TB_RACE_ID" "$TB_RACE_SHA"
                 ;;
         esac
     done
@@ -756,9 +800,9 @@ tb_present TB1; check_rc "tombstone: ...the ref is still on origin" 0 $?
 [ "$(tb_sha TB1)" != "$tb_live_sha" ]; check_rc "tombstone: ...pointing at a new commit" 0 $?
 printf '%s' "$(tb_subject TB1)" | grep -Eq "^released TB1 by ${tb_holder} at ${tb_iso_re}\$"
 check_rc "tombstone: ...whose first line is 'released <id> by <holder> at <ISO>' (holder = the claim's identity)" 0 $?
-[ "$(git -C "$tb_origin" rev-parse "refs/heads/claim/TB1^{tree}")" = "$tb_empty_tree" ]
+[ "$(git -C "$tb_origin" rev-parse "refs/maxine-agents/claim/TB1^{tree}")" = "$tb_empty_tree" ]
 check_rc "tombstone: ...a commit on the empty tree" 0 $?
-[ -z "$(git -C "$tb_origin" log -1 --format=%P refs/heads/claim/TB1)" ]
+[ -z "$(git -C "$tb_origin" log -1 --format=%P refs/maxine-agents/claim/TB1)" ]
 check_rc "tombstone: ...with no parent" 0 $?
 
 # --- 1b. the tombstone push is leased on the claim it read -------------------
@@ -769,7 +813,7 @@ check_rc "tombstone: a release whose claim moved under it exits 1" 1 "$tb_rc"
 check_contains "tombstone: ...naming the card" "release failed for TB1L" "$tb_out"
 check_contains "tombstone: ...with the delete's reason AND the tombstone push's" "tombstone fallback failed" "$tb_out"
 [ "$(tb_sha TB1L)" = "$tb_rival" ]; check_rc "tombstone: ...and the rival's claim is NOT clobbered" 0 $?
-git -C "$tb_origin" update-ref -d refs/heads/claim/TB1L
+git -C "$tb_origin" update-ref -d refs/maxine-agents/claim/TB1L
 
 # --- 2. deletes allowed -> unchanged -----------------------------------------
 tb_allow
@@ -821,7 +865,7 @@ tb_out=$(tb_race TB4 "$tb_rival" claim TB4 2>&1); tb_rc=$?
 check_rc "re-claim: the loser of a race over one tombstone exits 1" 1 "$tb_rc"
 check_contains "re-claim: ...with the existing LOST RACE text" "LOST RACE or already claimed" "$tb_out"
 [ "$(tb_sha TB4)" = "$tb_rival" ]; check_rc "re-claim: ...and the winner's claim stands" 0 $?
-git -C "$tb_origin" update-ref -d refs/heads/claim/TB4
+git -C "$tb_origin" update-ref -d refs/maxine-agents/claim/TB4
 
 # --- 5. heartbeat / adopt on a tombstone -------------------------------------
 tb_cc claim TB5 >/dev/null 2>&1
@@ -837,7 +881,7 @@ case "$(tb_subject TB5)" in "released TB5 by "*) report "tombstone: ...and leave
 # --- 6. reap -----------------------------------------------------------------
 # tombstones present now: TB1, TB3 (re-released), TB5, TBCARD (dry-run lists, --apply deletes where allowed)
 tb_count_tombs() {
-    git -C "$tb_origin" for-each-ref 'refs/heads/claim/' --format='%(subject)' | grep -c '^released ' || true
+    git -C "$tb_origin" for-each-ref 'refs/maxine-agents/claim/' --format='%(subject)' | grep -c '^released ' || true
 }
 tb_ntomb=$(tb_count_tombs)
 [ "$tb_ntomb" -ge 3 ]; check_rc "reap: fixture holds several tombstones" 0 $?
@@ -880,7 +924,7 @@ tb_allow
 tb_plant TB7B "claim TB7B by elsewhere/other-user/sid7 at $(date -u +%FT%TZ) (lease 6h)" >/dev/null
 tb_cc release TB7B --force >/dev/null 2>&1
 tb_present TB7B; [ $? -ne 0 ]; check_rc "force: with deletes allowed it deletes another session's claim as before" 0 $?
-git -C "$tb_origin" update-ref -d refs/heads/claim/TB7
+git -C "$tb_origin" update-ref -d refs/maxine-agents/claim/TB7
 
 # --- 8. CLAIM_GH_REPO backend ------------------------------------------------
 ghc() { (cd "$work" && CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" "$@"); }
@@ -897,8 +941,12 @@ tb_calls=$(cat "$gh_state/calls.log")
 check_contains "gh-repo tombstone: ...creating the empty tree with POST git/trees" "api -X POST repos/fake-owner/fake-repo/git/trees --input -" "$tb_calls"
 [ "$(cat "$gh_state/last-tree-body")" = '{"tree":[]}' ]; check_rc "gh-repo tombstone: ...from the body {\"tree\":[]}" 0 $?
 check_contains "gh-repo tombstone: ...a commit through POST git/commits" "api repos/fake-owner/fake-repo/git/commits -f message=released GHT1 by " "$tb_calls"
-check_contains "gh-repo tombstone: ...and a PATCH of the claim ref" "api -X PATCH repos/fake-owner/fake-repo/git/refs/heads/claim/GHT1" "$tb_calls"
-check_contains "gh-repo tombstone: ...WITHOUT force (the fast-forward check is the compare-and-swap)" "-F force=false" "$tb_calls"
+check_contains "gh-repo tombstone: ...and a PATCH of the claim ref" "api -X PATCH repos/fake-owner/fake-repo/git/refs/maxine-agents/claim/GHT1" "$tb_calls"
+check_contains "gh-repo tombstone: ...after creating the claim's turn on the sha it read (the API's one atomic write)" "api repos/fake-owner/fake-repo/git/refs -f ref=refs/maxine-agents/claim-turn/GHT1/${gh_live_sha} -f sha=" "$tb_calls"
+check_contains "gh-repo tombstone: ...the turn a commit that records when it was taken" "git/commits -f message=turn GHT1 ${gh_live_sha} at " "$tb_calls"
+check_not_contains "gh-repo tombstone: ...never relying on force=false (GitHub ignores it outside refs/heads/)" "force=false" "$tb_calls"
+check_contains "gh-repo tombstone: ...and deleting the turn afterwards" "api -X DELETE repos/fake-owner/fake-repo/git/refs/maxine-agents/claim-turn/GHT1/${gh_live_sha}" "$tb_calls"
+[ -z "$(ls "$gh_state/refs/other" 2>/dev/null)" ]; check_rc "gh-repo tombstone: ...so no turn ref is left" 0 $?
 printf '%s' "$(gh_msg1 GHT1)" | grep -Eq "^released GHT1 by [^ ]+ at ${tb_iso_re}\$"
 check_rc "gh-repo tombstone: ...the ref's commit message is 'released <id> by <holder> at <ISO>'" 0 $?
 [ "$(cat "$gh_state/commits/$(cat "$gh_state/refs/claim-GHT1").tree")" = "$gh_empty_tree" ]
@@ -921,14 +969,14 @@ check_contains "gh-repo tombstone: reap dry-run lists the tombstone" "would dele
 tb_out=$(ghc reap --apply 2>&1)
 check_contains "gh-repo tombstone: reap --apply with the DELETE refused keeps it, once" "1 tombstone(s) kept: delete refused" "$tb_out"
 [ -f "$gh_state/refs/claim-GHT1" ]; check_rc "gh-repo tombstone: ...and the ref is still there" 0 $?
-# claim over the tombstone: a fast-forward of the tombstone, the one atomic move the API has
+# claim over the tombstone: a child of the tombstone, written while holding the tombstone's turn
 gh_tomb_sha=$(cat "$gh_state/refs/claim-GHT1")
 tb_out=$(ghc claim GHT1 2>&1); tb_rc=$?
 check_rc "gh-repo tombstone: claim over a tombstone succeeds" 0 "$tb_rc"
 check_contains "gh-repo tombstone: ...and reports the claim" "claimed GHT1" "$tb_out"
 case "$(gh_msg1 GHT1)" in "claim GHT1 by "*) report "gh-repo tombstone: ...the ref is a live claim again" 0 ;; *) report "gh-repo tombstone: ref message is '$(gh_msg1 GHT1)'" 1 ;; esac
 [ "$(cat "$gh_state/commits/$(cat "$gh_state/refs/claim-GHT1").parents")" = "$gh_tomb_sha" ]
-check_rc "gh-repo tombstone: ...a child of the tombstone (so two claimers cannot both fast-forward it)" 0 $?
+check_rc "gh-repo tombstone: ...a child of the tombstone (the claimer holds its turn on it)" 0 $?
 # the API refuses an empty tree: the tombstone sits on the default branch's base tree instead
 : > "$gh_state/trees-refuse-empty"
 tb_out=$(ghc release GHT1 2>&1); tb_rc=$?
@@ -936,15 +984,79 @@ check_rc "gh-repo tombstone: release still tombstones when the API refuses an em
 [ "$(cat "$gh_state/commits/$(cat "$gh_state/refs/claim-GHT1").tree")" = "$(cat "$gh_state/commits/HEAD-tree" 2>/dev/null || echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)" ]
 check_rc "gh-repo tombstone: ...on the base tree of the default branch's head" 0 $?
 rm -f "$gh_state/trees-refuse-empty"
-# the loser of a race over one tombstone: the rival's fast-forward lands first
+# the loser of a race over one tombstone: the rival created the tombstone's turn first
 rival_sha="deadbeefrivalclaim00000000000000000000001"
 printf '%s' "claim GHT1 by rival-host/rival-user/rival-sid at $(date -u +%FT%TZ) (lease 6h)" > "$gh_state/commits/$rival_sha.msg"
-printf '%s' "$rival_sha" > "$gh_state/patch-race-sha"
+gh_tomb_sha=$(cat "$gh_state/refs/claim-GHT1")
+# gh_plant_turn <id> <sha> <age-seconds> -- another session's turn on claim <id> at <sha>, taken <age> ago
+gh_plant_turn() {
+    gpt_obj="feedfaceturn$(printf '%s' "$1$2$3" | shasum | cut -c1-28)"
+    printf 'turn %s %s at %s' "$1" "$2" "$(( $(date -u +%s) - $3 ))" > "$gh_state/commits/${gpt_obj}.msg"
+    mkdir -p "$gh_state/refs/other"
+    printf '%s' "$gpt_obj" > "$gh_state/refs/other/maxine-agents%claim-turn%${1}%${2}"
+}
+gh_plant_turn GHT1 "$gh_tomb_sha" 10
 tb_out=$(ghc claim GHT1 2>&1); tb_rc=$?
 check_rc "gh-repo tombstone: the loser of a race over a tombstone exits 1" 1 "$tb_rc"
 check_contains "gh-repo tombstone: ...with the LOST RACE text" "LOST RACE or already claimed" "$tb_out"
-[ "$(cat "$gh_state/refs/claim-GHT1")" = "$rival_sha" ]; check_rc "gh-repo tombstone: ...and the rival's claim stands" 0 $?
-rm -f "$gh_state/patch-race-sha"
+[ "$(cat "$gh_state/refs/claim-GHT1")" = "$gh_tomb_sha" ]; check_rc "gh-repo tombstone: ...and writes nothing over the rival's turn" 0 $?
+# reap reports a turn on the claim's current sha and leaves it; one on a sha the claim has left goes
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn: reap --apply keeps a turn on the claim's current sha" "turn kept: claim/GHT1" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHT1%${gh_tomb_sha}" ]; check_rc "gh-repo turn: ...the turn is still there" 0 $?
+# the rival's write lands
+printf '%s' "$rival_sha" > "$gh_state/refs/claim-GHT1"
+tb_out=$(ghc reap 2>&1)
+check_contains "gh-repo turn: a dry run lists a turn the claim has left" "would delete a stale turn: refs/maxine-agents/claim-turn/GHT1/${gh_tomb_sha}" "$tb_out"
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn: reap --apply deletes it" "deleted a stale turn: refs/maxine-agents/claim-turn/GHT1/${gh_tomb_sha}" "$tb_out"
+[ -z "$(ls "$gh_state/refs/other" 2>/dev/null)" ]; check_rc "gh-repo turn: ...and no turn ref is left" 0 $?
+# a turn a stopped session left on the claim's CURRENT sha expires: past the bound reap deletes it
+ghc claim GHTX >/dev/null 2>&1
+ghtx_sha=$(cat "$gh_state/refs/claim-GHTX")
+gh_plant_turn GHTX "$ghtx_sha" 400
+ghc heartbeat GHTX >/dev/null 2>&1; check_rc "gh-repo turn expiry: a left turn blocks the heartbeat" 1 $?
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn expiry: reap --apply deletes a turn on the current sha older than the bound" "deleted a stale turn: refs/maxine-agents/claim-turn/GHTX/${ghtx_sha}" "$tb_out"
+ghc heartbeat GHTX >/dev/null 2>&1; check_rc "gh-repo turn expiry: ...after which the heartbeat succeeds" 0 $?
+ghtx_sha=$(cat "$gh_state/refs/claim-GHTX")
+gh_plant_turn GHTX "$ghtx_sha" 10
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn expiry: a fresh turn on the current sha is kept" "turn kept: claim/GHTX is still at the sha its turn names, and the turn is fresh" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}" ]; check_rc "gh-repo turn expiry: ...the fresh turn is still there" 0 $?
+# reap judges a turn on reads that answered: a failing GET of the claim ref keeps an in-use turn
+: > "$gh_state/ref-get-fail"
+tb_out=$(ghc reap --apply 2>&1)
+rm -f "$gh_state/ref-get-fail"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}" ]; check_rc "gh-repo turn: a failing claim GET does not delete an in-use turn" 0 $?
+gh_plant_turn GHTX "$ghtx_sha" 400
+: > "$gh_state/claim-list-fail"
+tb_out=$(ghc reap --apply 2>&1)
+rm -f "$gh_state/claim-list-fail"
+check_contains "gh-repo turn: a failed claim listing skips the turn check" "turns not checked: the claim listing failed" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}" ]; check_rc "gh-repo turn: ...and keeps even an aged turn" 0 $?
+rm -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}"
+# a turn on a sha the claim has left, timed after the listing, is another session's write in flight
+gh_plant_turn GHT1 "$gh_tomb_sha" -30
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn: a turn made after the listing is kept" "turn kept: refs/maxine-agents/claim-turn/GHT1/${gh_tomb_sha} was made after the claims were listed" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHT1%${gh_tomb_sha}" ]; check_rc "gh-repo turn: ...the turn is still there" 0 $?
+rm -f "$gh_state/refs/other/maxine-agents%claim-turn%GHT1%${gh_tomb_sha}"
+# a turn whose commit carries no time is kept and reported, never judged
+printf '%s' "$ghtx_sha" > "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}"
+tb_out=$(ghc reap --apply 2>&1)
+check_contains "gh-repo turn: an untimed turn on the claim's sha is kept" "turn kept: refs/maxine-agents/claim-turn/GHTX/${ghtx_sha} carries no readable time" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}" ]; check_rc "gh-repo turn: ...the untimed turn is still there" 0 $?
+# a time with a leading zero is no epoch (bash would read it as octal): untimed
+printf 'turn GHTX %s at 0999' "$ghtx_sha" > "$gh_state/commits/feedfaceturnzero000000000000000000000000.msg"
+printf '%s' "feedfaceturnzero000000000000000000000000" > "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}"
+tb_out=$(ghc reap --apply 2>&1); tb_rc=$?
+check_rc "gh-repo turn: a turn timed 0999 leaves reap exiting 0" 0 "$tb_rc"
+check_contains "gh-repo turn: ...reported as untimed" "turn kept: refs/maxine-agents/claim-turn/GHTX/${ghtx_sha} carries no readable time" "$tb_out"
+[ -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}" ]; check_rc "gh-repo turn: ...and kept" 0 $?
+rm -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTX%${ghtx_sha}"
+ghc release GHTX >/dev/null 2>&1; check_rc "gh-repo turn expiry: release succeeds once the turn is gone" 0 $?
+rm -f "$gh_state/refs/claim-GHTX"   # its tombstone would change the later tombstone counts
 # a foreign LIVE claim: release refuses without --force and leaves the ref alone
 printf '%s' "claim GHT1 by rival-host/rival-user/rival-sid at $(date -u +%FT%TZ) (lease 6h)" > "$gh_state/commits/$rival_sha.msg"
 tb_out=$(ghc release GHT1 2>&1); tb_rc=$?
@@ -976,7 +1088,7 @@ rm -f "$gh_state/refs-delete-fail"
 # --- 9. every delete is leased on the sha it read ----------------------------
 tb_wipe() {
     local r
-    for r in $(git -C "$tb_origin" for-each-ref --format='%(refname)' refs/heads/claim/); do git -C "$tb_origin" update-ref -d "$r"; done
+    for r in $(git -C "$tb_origin" for-each-ref --format='%(refname)' refs/maxine-agents/claim/); do git -C "$tb_origin" update-ref -d "$r"; done
 }
 tb_mkrival() { git -C "$tb_origin" commit-tree "$tb_empty_tree" -m "claim $1 by rival-host/rival-user/rival-sid at $(date -u +%FT%TZ) (lease 6h)"; }
 # 9a. reap --apply: a tombstone re-claimed between the scan and the delete is NOT deleted
@@ -1042,16 +1154,16 @@ check_rc "gh-repo fail: release exits 1 when the tombstone's ref update is refus
 check_contains "gh-repo fail: ...saying the ref update was refused" "the ref update was refused" "$tb_out"
 [ "$(cat "$gh_state/refs/claim-GHK1")" = "$gh_k1_sha" ]; check_rc "gh-repo fail: ...and the claim is left in place" 0 $?
 rm -f "$gh_state/patch-fail"
-: > "$gh_state/commit-fail"
+: > "$gh_state/tomb-commit-fail"
 tb_out=$(ghc release GHK1 2>&1); tb_rc=$?
 check_rc "gh-repo fail: release exits 1 when the tombstone commit cannot be created" 1 "$tb_rc"
 check_contains "gh-repo fail: ...saying so" "could not create the commit" "$tb_out"
-rm -f "$gh_state/commit-fail"
+rm -f "$gh_state/tomb-commit-fail"
 : > "$gh_state/trees-refuse-empty"
 : > "$gh_state/tip-fail"
 tb_out=$(ghc release GHK1 2>&1); tb_rc=$?
 check_rc "gh-repo fail: release exits 1 when neither tree can be had" 1 "$tb_rc"
-check_contains "gh-repo fail: ...saying there is no tree" "no tree for the commit" "$tb_out"
+check_contains "gh-repo fail: ...refused before any write (no tree, so no turn)" "left alone" "$tb_out"
 rm -f "$gh_state/trees-refuse-empty" "$gh_state/tip-fail"
 [ "$(cat "$gh_state/refs/claim-GHK1")" = "$gh_k1_sha" ]; check_rc "gh-repo fail: ...the claim is still in place after all three" 0 $?
 tb_out=$(ghc release GHK1 2>&1)
@@ -1063,6 +1175,16 @@ check_contains "gh-repo fail: ...reporting a backend error" "gh backend error" "
 check_not_contains "gh-repo fail: ...not a lost race" "LOST RACE" "$tb_out"
 rm -f "$gh_state/commit-fail" "$gh_state/refs-delete-fail"
 ghc reap --apply >/dev/null 2>&1
+# a turn that cannot record its time is never made: the write is refused and can be retried
+ghc claim GHTF >/dev/null 2>&1
+ghtf_sha=$(cat "$gh_state/refs/claim-GHTF")
+: > "$gh_state/commit-fail"
+tb_out=$(ghc release GHTF 2>&1); tb_rc=$?
+rm -f "$gh_state/commit-fail"
+[ "$tb_rc" -ne 0 ]; check_rc "gh-repo turn: release fails when the turn's commit cannot be made" 0 $?
+[ ! -f "$gh_state/refs/other/maxine-agents%claim-turn%GHTF%${ghtf_sha}" ]; check_rc "gh-repo turn: ...no turn ref is made" 0 $?
+[ "$(cat "$gh_state/refs/claim-GHTF")" = "$ghtf_sha" ]; check_rc "gh-repo turn: ...and the claim is unchanged" 0 $?
+ghc release GHTF >/dev/null 2>&1; check_rc "gh-repo turn: ...and the release succeeds on retry" 0 $?
 
 # --- 12. gh reap: a tombstone re-claimed between the scan and the DELETE is not deleted
 : > "$gh_state/refs-delete-fail"
@@ -1180,7 +1302,7 @@ check_rc "minted: release --minted exits 0 (deletes allowed)" 0 "$tb_rc"
 tb_present MN1; check_rc "minted: ...and the ref stays on origin although deletes work" 0 $?
 printf '%s' "$(tb_subject MN1)" | grep -Eq "^released MN1 by [^ ]+ at ${tb_iso_re} \(minted 309\)\$"
 check_rc "minted: ...its subject is 'released <id> by <releaser> at <ISO> (minted 309)'" 0 $?
-[ "$(git -C "$tb_origin" rev-parse "refs/heads/claim/MN1^{tree}")" = "$tb_empty_tree" ]
+[ "$(git -C "$tb_origin" rev-parse "refs/maxine-agents/claim/MN1^{tree}")" = "$tb_empty_tree" ]
 check_rc "minted: ...a commit on the empty tree" 0 $?
 tb_cc check MN1 >/dev/null 2>&1; tb_rc=$?
 check_rc "minted: check reads it as unclaimed" 1 "$tb_rc"
@@ -1300,7 +1422,7 @@ dc_decoy=$(git -C "$work" commit-tree "$dc_empty_tree" -m "decoy origin/main")
 git -C "$work" update-ref refs/heads/origin/main "$dc_decoy"
 (cd "$work" && "$claim" claim FIXDECOY) >/dev/null 2>&1; dc_rc=$?
 check_rc "claim: succeeds while a local origin/main branch exists" 0 "$dc_rc"
-dc_tip=$(git -C "$origin" rev-parse refs/heads/claim/FIXDECOY 2>/dev/null)
+dc_tip=$(git -C "$origin" rev-parse refs/maxine-agents/claim/FIXDECOY 2>/dev/null)
 [ -n "$dc_tip" ] && [ "$(git -C "$origin" rev-parse "${dc_tip}^{tree}")" = "$dc_remote_tree" ] \
     && report "claim: the claim commit takes the REMOTE's tree, not the local origin/main branch's" 0 \
     || report "claim: tree is not the remote's (tip=$dc_tip)" 1
@@ -1310,15 +1432,79 @@ dc_tip=$(git -C "$origin" rev-parse refs/heads/claim/FIXDECOY 2>/dev/null)
 # takeover: another session of this machine token holds it; adopt rebuilds the commit
 dc_other=$(git -C "$work" commit-tree "$dc_remote_tree" -p "$dc_remote_tip" \
     -m "claim FIXDECOY by $(devloop_machine_token)/agent/othersid at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$work" push -q --force origin "${dc_other}:refs/heads/claim/FIXDECOY"
+git -C "$work" push -q --force origin "${dc_other}:refs/maxine-agents/claim/FIXDECOY"
 (cd "$work" && "$claim" adopt FIXDECOY) >/dev/null 2>&1; dc_ad_rc=$?
 check_rc "adopt: takes over while a local origin/main branch exists" 0 "$dc_ad_rc"
-dc_ad_tip=$(git -C "$origin" rev-parse refs/heads/claim/FIXDECOY 2>/dev/null)
+dc_ad_tip=$(git -C "$origin" rev-parse refs/maxine-agents/claim/FIXDECOY 2>/dev/null)
 [ "$dc_ad_tip" != "$dc_other" ] && [ "$(git -C "$origin" rev-parse "${dc_ad_tip}^{tree}")" = "$dc_remote_tree" ] \
     && [ "$(git -C "$origin" rev-parse "${dc_ad_tip}^")" = "$dc_remote_tip" ] \
     && report "adopt: the takeover commit takes the remote's tree and parent" 0 \
     || report "adopt: takeover commit not built from the remote (tip=$dc_ad_tip)" 1
 git -C "$work" update-ref -d refs/heads/origin/main
+
+# --- 14. REST: a late release never erases a claim another session made since. GitHub ignores
+# force=false outside refs/heads/ (the fake does too), so no REST write may rest on a fast-forward
+# check. Session A's claim went stale; just before A's release writes, session B reaps it and claims
+# the card. Either B's claim stands at the end, or B was told it lost -- never a claim B thinks it holds
+# that A's release erased. Both with deletes refused (tombstones) and allowed.
+late_cmd="$tmp/late-b.sh"
+for late_mode in deny allow; do
+    rm -f "${gh_state:?}/refs/claim-GHLATE" "${gh_state:?}/before-write-cmd.log"
+    rm -rf "${gh_state:?}/refs/other"
+    if [ "$late_mode" = deny ]; then : > "${gh_state:?}/refs-delete-fail"; else rm -f "${gh_state:?}/refs-delete-fail"; fi
+    (cd "$work" && CLAUDE_CODE_SESSION_ID=late-a CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" claim GHLATE) >/dev/null 2>&1
+    late_a_sha=$(cat "$gh_state/refs/claim-GHLATE" 2>/dev/null)
+    sed 's/ at [0-9TZ:-]* / at 2000-01-01T00:00:00Z /' "$gh_state/commits/$late_a_sha.msg" > "${tmp:?}/late-a.msg"
+    cp "$tmp/late-a.msg" "$gh_state/commits/$late_a_sha.msg"
+    printf '%s\n' "cd '$work' || exit 1" \
+        "export CLAIM_GH_REPO=fake-owner/fake-repo FAKE_GH_STATE_DIR='$gh_state' PATH='$gh_bin':\"\$PATH\" CLAUDE_CODE_SESSION_ID=late-b" \
+        "'$claim' reap --apply" \
+        "'$claim' claim GHLATE; echo \"b-claim-rc=\$?\"" > "${late_cmd:?}"
+    cp "$late_cmd" "$gh_state/before-write-cmd"
+    late_out=$(cd "$work" && CLAUDE_CODE_SESSION_ID=late-a CLAIM_GH_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$claim" release GHLATE 2>&1)
+    [ ! -f "$gh_state/before-write-cmd" ]; check_rc "late release ($late_mode deletes): fixture: session B ran between A's read and A's write" 0 $?
+    late_b_rc=$(sed -n 's/^b-claim-rc=//p' "$gh_state/before-write-cmd.log" 2>/dev/null)
+    late_final=$(gh_msg1 GHLATE)
+    if [ "$late_b_rc" = 0 ]; then
+        case "$late_final" in
+            "claim GHLATE by "*late-b*) report "late release ($late_mode deletes): B's claim stands after A's late release" 0 ;;
+            *) report "late release ($late_mode deletes): B was told it holds GHLATE but A's release left '${late_final:-no ref}' (A said: $late_out)" 1 ;;
+        esac
+    else
+        check_contains "late release ($late_mode deletes): B, refused, was told it lost" "LOST RACE" "$(cat "$gh_state/before-write-cmd.log")"
+    fi
+    rm -f "${gh_state:?}/refs-delete-fail"
+done
+rm -f "${gh_state:?}/refs/claim-GHLATE"
+rm -rf "${gh_state:?}/refs/other"
+# heartbeat holds the turn too: while a reap holds it, the refresh writes nothing
+ghc claim GHHBT >/dev/null 2>&1
+hbt_sha=$(cat "$gh_state/refs/claim-GHHBT")
+mkdir -p "$gh_state/refs/other"
+printf '%s' "$hbt_sha" > "$gh_state/refs/other/maxine-agents%claim-turn%GHHBT%${hbt_sha}"
+hbt_out=$(ghc heartbeat GHHBT 2>&1); hbt_rc=$?
+check_rc "gh-repo turn: heartbeat exits 1 while another session holds the claim's turn" 1 "$hbt_rc"
+check_contains "gh-repo turn: ...saying so" "another session is writing it -- not refreshed" "$hbt_out"
+[ "$(cat "$gh_state/refs/claim-GHHBT")" = "$hbt_sha" ]; check_rc "gh-repo turn: ...and the claim is unchanged" 0 $?
+rm -rf "${gh_state:?}/refs/other"
+ghc heartbeat GHHBT >/dev/null 2>&1; check_rc "gh-repo turn: ...and refreshes once the turn is free" 0 $?
+rm -f "${gh_state:?}/refs/claim-GHHBT"
+
+# --- 15. git reads match the claim ref exactly: ls-remote's tail match also finds a branch that
+# merely ends in refs/maxine-agents/claim/<id>, which is no claim
+git -C "$work" push -q origin "HEAD:refs/heads/z/refs/maxine-agents/claim/DECOY" 2>/dev/null
+(cd "$work" && "$claim" check DECOY) >/dev/null 2>&1; check_rc "exact ref: check of a lookalike branch says unclaimed" 1 $?
+dc_out=$(cd "$work" && "$claim" heartbeat DECOY 2>&1); dc_rc=$?
+check_rc "exact ref: heartbeat of a lookalike branch exits 1" 1 "$dc_rc"
+check_contains "exact ref: ...finding no claim ref" "no claim ref found for DECOY" "$dc_out"
+git -C "$work" push -q origin ":refs/heads/z/refs/maxine-agents/claim/DECOY" 2>/dev/null
+
+# =============================================================================
+# No shipped file still names a lock branch, the old local caches or a short-name claim read.
+# =============================================================================
+old_names=$(grep -rnE 'heads/(claim|gate-clear|devloop)|refs/devloop|ls-remote --heads origin "(claim|gate-clear)|refs/remotes/origin/claim' "$repo_root/plugins")
+[ -z "$old_names" ] && report "no file under plugins/ names an old lock ref" 0 \
+    || report "old lock ref names remain under plugins/: $old_names" 1
 
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

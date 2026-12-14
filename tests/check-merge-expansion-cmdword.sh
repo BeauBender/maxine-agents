@@ -2,7 +2,7 @@
 # tests/check-merge-expansion-cmdword.sh -- selftest for the merge guard's variable command word: a pull-request
 # merge whose command word is one plain variable reference ($GH, ${GH}, "$GH", "${GH}") at a command position is
 # refused (reason=merge-not-own-command, the message names the variable), and every other command reads as it
-# does on main. Covers plugins/dev-loop/lib/merge-cmd.sh (devloop_merge_scan) through the in-process table
+# does on main. Covers plugins/maxine-agents/lib/merge-cmd.sh (devloop_merge_scan) through the in-process table
 # (tests/lib/merge-cmd-table.sh, the guard's own steps) and a sample of real hooks/guard-risk-tier.sh runs.
 # Side by side: the same rows are judged by refs/remotes/origin/main's libs (git archive into scratch) when
 # that ref exists, in the caller's locale and under LC_ALL=C. Cost rows: a long command costs the head at most
@@ -13,7 +13,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/hermetic-git.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/merge-cmd-table.sh"
@@ -29,12 +29,14 @@ report() {
 
 main_root=""
 mkdir -p "${tmp:?}/main"
-if git -C "$repo_root" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1 \
-    && git -C "$repo_root" archive refs/remotes/origin/main plugins/dev-loop | tar -x -C "${tmp:?}/main" 2>/dev/null \
-    && [ -f "${tmp:?}/main/plugins/dev-loop/lib/merge-cmd.sh" ]; then
-    main_root="${tmp:?}/main/plugins/dev-loop"
-else
-    echo "# no refs/remotes/origin/main: side-by-side and cost rows skipped; must-block and must-pass rows asserted"
+if git -C "$repo_root" rev-parse -q --verify refs/remotes/origin/main >/dev/null 2>&1; then
+    for mp in maxine-agents dev-loop; do
+        git -C "$repo_root" archive refs/remotes/origin/main "plugins/$mp" 2>/dev/null | tar -x -C "${tmp:?}/main" 2>/dev/null
+        if [ -f "${tmp:?}/main/plugins/$mp/lib/merge-cmd.sh" ]; then main_root="${tmp:?}/main/plugins/$mp"; break; fi
+    done
+fi
+if [ -z "$main_root" ]; then
+    echo "# origin/main has neither plugin path: side-by-side and cost rows skipped; must-block and must-pass rows asserted"
 fi
 
 nl='
@@ -204,8 +206,11 @@ done
 # --- the real hook: a sample of each kind ---------------------------------------------------------------------
 work="${tmp:?}/work"
 make_fixture_repo "$work" '{"enabled":true,"kanban":{"source":"files"}}'
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]' DEVLOOP_MERGE_REQUIRES='[]' DEVLOOP_MERGE_CICHECKS=off
-export DEVLOOP_RISK_GATE=advisory
+# the origin/main plugin may still read the old config file name: give it the same config under that name
+old_cfg=".claude/dev-""loop.json"
+cp "$work/.claude/maxine-agents.json" "$work/$old_cfg"
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' MAXINE_AGENTS_MERGE_REQUIRES='[]' MAXINE_AGENTS_MERGE_CICHECKS=off
+export MAXINE_AGENTS_RISK_GATE=advisory
 jesc() { printf '%s' "$1" | perl -0777 -pe 's/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g; s/\t/\\t/g'; }
 # run_hook <plugin_root> <command> -> merged stdout+stderr; the caller reads $? of the $(...)
 run_hook() {

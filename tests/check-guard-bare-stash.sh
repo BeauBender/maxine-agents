@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-guard-bare-stash.sh -- selftest for
-# plugins/dev-loop/hooks/guard-bare-stash.sh (LOOP19, migrated from
+# plugins/maxine-agents/hooks/guard-bare-stash.sh (LOOP19, migrated from
 # an upstream issue -- still open there).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
@@ -9,7 +9,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 gbs="$plugin_root/hooks/guard-bare-stash.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -61,14 +61,14 @@ make_fixture_repo "$work" '{"enabled": true, "guards": {"stashInWorktrees": true
 wt="$tmp/work-wt"
 make_fixture_worktree "$work" "$wt"
 
-# 1. On-switch: no dev-loop.json -> exit 0, zero output, even for a bare pop.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output, even for a bare pop.
 nocfg="$tmp/nocfg"
 make_fixture_repo "$nocfg"
 nocfg_wt="$tmp/nocfg-wt"
 make_fixture_worktree "$nocfg" "$nocfg_wt"
 out=$(bash_payload "git stash pop" "$nocfg" | (cd "$nocfg" && "$gbs") 2>&1)
 rc=$?
-report "on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
 # 2. guards.stashInWorktrees=false (the default): enabled, 2 worktrees, bare

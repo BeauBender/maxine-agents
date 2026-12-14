@@ -1,7 +1,7 @@
 #!/bin/bash
-# tests/check-repos-register.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-repos-register.sh -- selftest for plugins/maxine-agents/scripts/
 # repos-register.sh (LOOP14): idempotent append of a repo root into the
-# per-machine ~/.claude/dev-loop/repos.list registry (DEVLOOP_REPOS_LIST
+# per-machine ~/.claude/maxine-agents/repos.list registry (MAXINE_AGENTS_REPOS_LIST
 # override throughout -- the real registry is never touched).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process
@@ -11,7 +11,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-register="$repo_root/plugins/dev-loop/scripts/repos-register.sh"
+register="$repo_root/plugins/maxine-agents/scripts/repos-register.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -42,7 +42,7 @@ repo_y="$tmp/repo-y"
 mkdir -p "$repo_x" "$repo_y"
 
 # T1 -- explicit PATH arg, fresh registry (dir + file auto-created)
-out=$(DEVLOOP_REPOS_LIST="$list" "$register" "$repo_x" 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REPOS_LIST="$list" "$register" "$repo_x" 2>&1); rc=$?
 report "T1: exits 0" "$rc"
 report "T1: registry file created" "$([ -f "$list" ] && echo 0 || echo 1)"
 report "T1: repo-x appended" "$(grep -qxF "$repo_x" "$list" && echo 0 || echo 1)"
@@ -52,7 +52,7 @@ case "$out" in
 esac
 
 # T2 -- idempotent re-run: no duplicate line, "already registered" notice
-out2=$(DEVLOOP_REPOS_LIST="$list" "$register" "$repo_x" 2>&1); rc2=$?
+out2=$(MAXINE_AGENTS_REPOS_LIST="$list" "$register" "$repo_x" 2>&1); rc2=$?
 report "T2: re-run exits 0" "$rc2"
 count=$(grep -cxF "$repo_x" "$list")
 report "T2: still exactly one line for repo-x (idempotent)" "$([ "$count" -eq 1 ] && echo 0 || echo 1)"
@@ -62,7 +62,7 @@ case "$out2" in
 esac
 
 # T3 -- a second, different repo appends a second line (both survive)
-DEVLOOP_REPOS_LIST="$list" "$register" "$repo_y" >/dev/null 2>&1
+MAXINE_AGENTS_REPOS_LIST="$list" "$register" "$repo_y" >/dev/null 2>&1
 lines=$(grep -c . "$list")
 report "T3: two distinct repos == two lines" "$([ "$lines" -eq 2 ] && echo 0 || echo 1)"
 report "T3: repo-y present" "$(grep -qxF "$repo_y" "$list" && echo 0 || echo 1)"
@@ -70,13 +70,13 @@ report "T3: repo-x still present" "$(grep -qxF "$repo_x" "$list" && echo 0 || ec
 
 # T4 -- a trailing-slash / relative-path variant of an already-registered
 # repo normalizes to the SAME absolute path (no duplicate line).
-(DEVLOOP_REPOS_LIST="$list" "$register" "$repo_x/" 2>&1) >/dev/null; rc4=$?
+(MAXINE_AGENTS_REPOS_LIST="$list" "$register" "$repo_x/" 2>&1) >/dev/null; rc4=$?
 report "T4: trailing-slash variant exits 0" "$rc4"
 count4=$(grep -cxF "$repo_x" "$list")
 report "T4: trailing-slash variant normalizes -- still exactly one line" "$([ "$count4" -eq 1 ] && echo 0 || echo 1)"
 
 # T5 -- non-directory PATH argument fails loudly
-(DEVLOOP_REPOS_LIST="$list" "$register" "$tmp/does-not-exist" 2>&1) >/dev/null; rc5=$?
+(MAXINE_AGENTS_REPOS_LIST="$list" "$register" "$tmp/does-not-exist" 2>&1) >/dev/null; rc5=$?
 report "T5: a nonexistent PATH arg fails (nonzero exit)" "$([ "$rc5" -ne 0 ] && echo 0 || echo 1)"
 
 # T6 -- LOOP19 (an upstream issue-class audit, closing the xrepo-telemetry
@@ -92,7 +92,7 @@ make_fixture_repo "$wt_main"
 wt_linked="$tmp/wt-linked"
 make_fixture_worktree "$wt_main" "$wt_linked"
 list6="$tmp/repos6.list"
-(cd "$wt_linked" && DEVLOOP_REPOS_LIST="$list6" "$register" 2>&1) >/dev/null; rc6=$?
+(cd "$wt_linked" && MAXINE_AGENTS_REPOS_LIST="$list6" "$register" 2>&1) >/dev/null; rc6=$?
 report "T6: no-arg register from a linked worktree exits 0" "$rc6"
 report "T6: registers the MAIN checkout root, not the worktree root" "$(grep -qxF "$wt_main" "$list6" && echo 0 || echo 1)"
 report "T6: does NOT register the worktree's own root" "$(grep -qxF "$wt_linked" "$list6" && echo 1 || echo 0)"

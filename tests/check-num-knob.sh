@@ -1,12 +1,12 @@
 #!/bin/bash
-# tests/check-num-knob.sh -- selftest for plugins/dev-loop/lib/num-knob.sh (LOOP252):
+# tests/check-num-knob.sh -- selftest for plugins/maxine-agents/lib/num-knob.sh (LOOP252):
 # devloop_num_knob <value> <default> <ceiling>. bash-3.2-safe; no `set -e`.
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-. "$repo_root/plugins/dev-loop/lib/num-knob.sh"
+. "$repo_root/plugins/maxine-agents/lib/num-knob.sh"
 
 fail=0
 chk() { # chk <label> <expected> <value> <default> <ceiling>

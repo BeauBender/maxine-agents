@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-doc-regen-brief.sh -- selftest for
-# plugins/dev-loop/scripts/doc-regen-brief.sh + doc-staleness.sh's `info`
+# plugins/maxine-agents/scripts/doc-regen-brief.sh + doc-staleness.sh's `info`
 # plumbing (AI-team D2).
 #
 #   - info: "<doc_sha>TAB<behind>TAB<watches>" for a watched doc; rc 1
@@ -18,7 +18,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 brief="$plugin_root/scripts/doc-regen-brief.sh"
 stale="$plugin_root/scripts/doc-staleness.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -60,7 +60,7 @@ git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/docs" "$work/scripts" \
          "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 cat > "$work/docs/api.md" <<'EOF'
 # API guide
 
@@ -111,7 +111,7 @@ check_contains "brief front matter routes to haiku" "model: haiku" "$out"
 check_contains "brief epic is doc-hygiene" "epic: doc-hygiene" "$out"
 check_contains "brief names the drift commits" "drift commit 2" "$out"
 check_contains "brief carries the heading skeleton" "## Details" "$out"
-check_contains "brief demands gate-mode doc-lint" "DEVLOOP_DOCS_LINT=gate" "$out"
+check_contains "brief demands gate-mode doc-lint" "MAXINE_AGENTS_DOCS_LINT=gate" "$out"
 doc_sha8=$(git -C "$work" log -1 --format=%H origin/main -- docs/api.md | cut -c1-8)
 check_contains "card id is sha-suffixed (idempotency epoch)" "DOCS-regen-docs-api-${doc_sha8}" "$out"
 
@@ -174,7 +174,7 @@ morigin="$tmp/morigin.git"; mwork="$tmp/mwork"; mother="$tmp/mother"
 git init -q --bare -b master "$morigin"
 git init -q -b master "$mwork"
 mkdir -p "$mwork/.claude" "$mwork/docs" "$mwork/scripts"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$mwork/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$mwork/.claude/maxine-agents.json"
 printf '# API guide\n\n<!-- devloop:watches scripts/ -->\n\n## Overview\n' > "$mwork/docs/api.md"
 printf 'x\n' > "$mwork/scripts/a.sh"
 git -C "$mwork" add -A

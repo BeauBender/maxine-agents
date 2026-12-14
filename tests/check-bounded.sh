@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-bounded.sh -- selftest for plugins/dev-loop/lib/bounded.sh (LOOP160): the one
+# tests/check-bounded.sh -- selftest for plugins/maxine-agents/lib/bounded.sh (LOOP160): the one
 # time box. `perl -e 'alarm N; exec @ARGV' gh ...` does not bound gh: after the exec the alarm
 # goes to gh, and the Go runtime ignores SIGALRM. devloop_bounded runs the command in its own
 # process group and TERM/KILLs the group at the bound.
@@ -17,7 +17,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
 # shellcheck source=/dev/null

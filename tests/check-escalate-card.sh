@@ -1,12 +1,12 @@
 #!/bin/bash
 # tests/check-escalate-card.sh -- selftest for
-# plugins/dev-loop/scripts/escalate-card.sh (LOOP4): cheap-model-thrash
+# plugins/maxine-agents/scripts/escalate-card.sh (LOOP4): cheap-model-thrash
 # escalation to the top-tier model.
 #
 # Stands up a fixture git repo (tests/lib/fixture-repo.sh), runs the REAL
 # escalate-card.sh against a fixture original card, and asserts: the
 # ESCALATE card is created with `model: <topTier>` (default "opus" via
-# defaults.json, and separately proven overridable via dev-loop.json's
+# defaults.json, and separately proven overridable via maxine-agents.json's
 # `topTier` key -- the LOOP4 deviation from the upstream repository's hardcoded `model:
 # opus`), the original's epic + requires are carried forward, an explicit
 # requires-csv arg wins over the carried-forward value, missing args fail
@@ -20,24 +20,24 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 esc="$plugin_root/scripts/escalate-card.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
 
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-escalate-card-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -142,7 +142,7 @@ grep -qx "epic: escalation" "$created3" 2>/dev/null && report "unknown original 
 
 # ===========================================================================
 # 2. topTier is a real config seam, not a hardcode -- override via
-#    .claude/dev-loop.json proves the LOOP4 deviation from the upstream repository's
+#    .claude/maxine-agents.json proves the LOOP4 deviation from the upstream repository's
 #    hardcoded `model: opus`.
 # ===========================================================================
 work2="$tmp/work2"
@@ -150,8 +150,8 @@ make_fixture_repo "$work2" '{"topTier": "custom-tier"}'
 mkdir -p "$work2/kanban/backlog"
 created4=$(cd "$work2" && "$esc" FIX-CFG some-branch "config seam proof" 2>"$tmp/esc4.err")
 grep -qx "model: custom-tier" "$created4" 2>/dev/null \
-    && report "topTier is read through devloop_config (dev-loop.json override honored)" 0 \
-    || report "topTier is read through devloop_config (dev-loop.json override honored)" 1
+    && report "topTier is read through devloop_config (maxine-agents.json override honored)" 0 \
+    || report "topTier is read through devloop_config (maxine-agents.json override honored)" 1
 
 # ===========================================================================
 # 3. --source=refs (LOOP58): bare origin + work clone opted into refs, same
@@ -172,7 +172,7 @@ git -C "$work3" config user.name "Devloop Test"
 git -C "$work3" config commit.gpgsign false
 git -C "$work3" remote add origin "$origin3"
 mkdir -p "$work3/.claude"
-printf '{"kanban":{"source":"refs"}}\n' > "$work3/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"}}\n' > "$work3/.claude/maxine-agents.json"
 : > "$work3/.fixture-keep"
 git -C "$work3" add -A
 git -C "$work3" commit -q -m init

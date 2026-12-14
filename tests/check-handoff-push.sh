@@ -2,7 +2,7 @@
 # tests/check-handoff-push.sh -- selftest for LOOP146 (#236): a handoff or a session stop
 # never leaves agent work only on the local disk.
 #
-# Scripts under test: plugins/dev-loop/lib/final-push.sh (the shared publish step),
+# Scripts under test: plugins/maxine-agents/lib/final-push.sh (the shared publish step),
 # scripts/handoff-note.sh, scripts/branch-push.sh (final, unpushed, localOnly),
 # scripts/kanban-recovery.sh, scripts/escalate-card.sh, scripts/pull-mode.sh,
 # hooks/check-still-actionable.sh.
@@ -34,10 +34,10 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # LOOP361: the published identity is <machine token>/agent/<id>, never host/user.
-devloop_machine_token() ( . "$repo_root/plugins/dev-loop/lib/session-id.sh"; devloop_machine_token )
+devloop_machine_token() ( . "$repo_root/plugins/maxine-agents/lib/session-id.sh"; devloop_machine_token )
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
-REAL_PLUGIN="${HANDOFF_TEST_PLUGIN_ROOT:-$repo_root/plugins/dev-loop}"
+REAL_PLUGIN="${HANDOFF_TEST_PLUGIN_ROOT:-$repo_root/plugins/maxine-agents}"
 PR="$REAL_PLUGIN"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-handoff-push-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -46,7 +46,7 @@ tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 HOME="${tmp:?}/home"; mkdir -p "$HOME"; export HOME
 export GIT_CEILING_DIRECTORIES="$tmp"
 trap 'rm -rf "${tmp:?}"' EXIT
-unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID DEVLOOP_GUARDS_PROTECTEDBRANCHES BRANCH_PUSH_NOW BRANCH_PUSH_GCD
+unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES BRANCH_PUSH_NOW BRANCH_PUSH_GCD
 
 fail=0
 report() {
@@ -116,13 +116,13 @@ mkrepo() {
         git push -q origin main
         git remote set-head origin main >/dev/null
         mkdir -p .claude
-        printf '%s\n' "$cfg" >.claude/dev-loop.json
+        printf '%s\n' "$cfg" >.claude/maxine-agents.json
         echo '.claude/' >>.git/info/exclude
         git remote set-url origin https://github.com/acme/widgets.git
         git config "url.$d/remote.git.insteadOf" https://github.com/acme/widgets.git
     )
     REPO="$d/repo"; REMOTE="$d/remote.git"
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
 }
 commit_in() { # dir msg
     seq=$((seq + 1))
@@ -170,8 +170,8 @@ case_final_sweep_and_baseline() {
     git -C "$REPO" worktree add -q "$tmp/c-sweep-old" old-work 2>/dev/null
     commit_in "$tmp/c-sweep-old" "old work"
     # re-baseline the clone with that old work in place (a fresh clone state)
-    rm -rf "${REPO:?}/.git/dev-loop"
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    rm -rf "${REPO:?}/.git/maxine-agents"
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     wt "$tmp/c-sweep-new" feat-new 1
     out=$(bp final --worktrees); rc=$?
     expect_eq "sweep exits 0" 0 "$rc"
@@ -199,7 +199,7 @@ case_default_and_protected_never() {
     git -C "$REPO" branch rel main
     git -C "$REPO" worktree add -q "$tmp/c-default-rel" rel 2>/dev/null
     commit_in "$tmp/c-default-rel" "release work"
-    out=$(DEVLOOP_GUARDS_PROTECTEDBRANCHES='["main","rel"]' bp final rel); rc=$?
+    out=$(MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["main","rel"]' bp final rel); rc=$?
     expect_eq "a protected branch is refused" 1 "$rc"
     [ -z "$(rsha rel)" ]; expect "a protected branch never reaches the remote" $?
     case "$(all_pushes)" in *"refs/heads/main"*) expect "no push ever targeted main" 1 ;; esac
@@ -257,10 +257,10 @@ case_local_only() {
     wt "$tmp/c-local-wt1" scratch/x 1
     wt "$tmp/c-local-wt2" keepme 1
     wt "$tmp/c-local-wt3" shipme 1
-    out=$( ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick 2>&1 </dev/null ) )
+    out=$( ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick 2>&1 </dev/null ) )
     [ -z "$(rsha scratch/x)" ] && [ -z "$(rsha keepme)" ]; expect "the timer does not push local-only branches" $?
     expect_eq "the timer still pushes the others" "$(tip "$tmp/c-local-wt3")" "$(rsha shipme)"
-    st=$( ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" status 2>&1 </dev/null ) )
+    st=$( ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" status 2>&1 </dev/null ) )
     expect_has "status says local-only" "scratch/x" "$st"
     expect_has "status names the reason" "local-only (branchPush.localOnly)" "$st"
     out=$(bp final scratch/x keepme); rc=$?
@@ -487,7 +487,7 @@ case_deleted_after_merge_not_republished() {
     cf=0
     mkrepo c-merged
     wt "$tmp/c-merged-wt" lane 1
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     [ -n "$(rsha lane)" ]; expect "the timer pushed the lane" $?
     # the remote squash-merges it (main moves) and deletes the branch; the clone prunes
     git clone -q "$REMOTE" "$tmp/c-merged-other" 2>/dev/null
@@ -523,7 +523,7 @@ case_named_ff_merged_deleted_not_recreated() {
     cf=0
     mkrepo c-ffmerged
     wt "$tmp/c-ffmerged-wt" lane2 1
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     tip=$(rsha lane2)
     [ -n "$tip" ]; expect "the timer pushed lane2" $?
     # the remote fast-forwards main onto lane2 and deletes the branch; the clone prunes
@@ -575,7 +575,7 @@ case_named_merged_by_hand_not_recreated() {
     # a `published:` tip (timer-pushed, remote branch gone) is NOT claimed to be in the default
     # branch: here the remote moved it to another branch, not into main (LOOP157 review round 2)
     mk_handoff_repo c-pubother-h
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     ptip=$(rsha feat-h)
     [ -n "$ptip" ]; expect "fixture: the timer pushed feat-h" $?
     git --git-dir="$REMOTE" update-ref refs/heads/other "$ptip"
@@ -617,7 +617,7 @@ case_deleted_unmerged_says_so() {
     cf=0
     mkrepo c-delun
     wt "$tmp/c-delun-wt" lane 1
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     [ -n "$(rsha lane)" ]; expect "the timer pushed the lane" $?
     git --git-dir="$REMOTE" update-ref -d refs/heads/lane # deleted, main never got the work
     git -C "$REPO" fetch -q --prune origin 2>/dev/null
@@ -645,7 +645,7 @@ case_deleted_unmerged_says_so() {
     expect_has "the Stop report relays it" "remote-deleted: lane +1" "$out"
     # a handoff of such a branch does not claim "pushed, not merged"
     mk_handoff_repo c-delun-h
-    ( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
+    ( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 "$PR/scripts/branch-push.sh" tick </dev/null >/dev/null 2>&1 )
     [ -n "$(rsha feat-h)" ]; expect "the timer pushed feat-h" $?
     git --git-dir="$REMOTE" update-ref -d refs/heads/feat-h
     git -C "$REPO" fetch -q --prune origin 2>/dev/null
@@ -704,7 +704,7 @@ mkclaim() {
     local t c
     t=$(git --git-dir="$REMOTE" hash-object -t tree -w /dev/null)
     c=$(git --git-dir="$REMOTE" commit-tree "$t" -m "claim $1 by $2 at ${3:-$(date -u +%FT%TZ)} (lease 6h)${4- [since:2000-01-01T00:00:00Z]}")
-    git --git-dir="$REMOTE" update-ref "refs/heads/claim/$1" "$c"
+    git --git-dir="$REMOTE" update-ref "refs/maxine-agents/claim/$1" "$c"
 }
 foreign_branch() { # <branch> -- somebody else creates <branch> on the remote first
     local o="$tmp/foreign-$seq"
@@ -750,12 +750,12 @@ case_19_other_lane_named() {
     out=$(CLAUDE_CODE_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "under the harness's session id another session's lane does not refuse" 0 "$rc"
     expect_has "it is named" "other-lane: lane/LOOP901-theirs +1" "$out"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "another session's lane does not refuse this session's sweep" 0 "$rc"
     expect_has "it is named in a non-blocking line" "other-lane: lane/LOOP901-theirs +1" "$out"
     expect_has "with the claim holder" "claimed by $other" "$out"
     expect_not "and no refusal" "refused:" "$out"
-    up=$(DEVLOOP_SESSION_ID=sess-mine bp unpushed); rc=$?
+    up=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp unpushed); rc=$?
     expect_has "unpushed reports that tip as other-lane" "other-lane: lane/LOOP901-theirs +1" "$up"
     expect_not "not as a blocking unpushed line" "unpushed: lane/LOOP901-theirs" "$up"
     expect_eq "and stays non-blocking (rc 0)" 0 "$rc"
@@ -764,10 +764,10 @@ case_19_other_lane_named() {
 case_19_holder_unpushed_blocks() {
     cf=0
     c19_theirs c19-holder${C19_TAG:-}
-    DEVLOOP_SESSION_ID=sess-mine bp final --worktrees >/dev/null
+    MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees >/dev/null
     # the record is the clone's, the demotion is the writer's: the holder session itself
     # still sees its own lane as a blocking unpushed line
-    up=$(DEVLOOP_SESSION_ID=sess-other bp unpushed); rc=$?
+    up=$(MAXINE_AGENTS_SESSION_ID=sess-other bp unpushed); rc=$?
     expect_has "the holder's own unpushed still blocks on its lane" "unpushed: lane/LOOP901-theirs +1" "$up"
     expect_eq "with rc 1" 1 "$rc"
     return $cf
@@ -787,7 +787,7 @@ case_19_heartbeat_since_demotes() {
     c19_theirs c19-since${C19_TAG:-}
     # a heartbeat re-stamps `at`; the claim's first time rides along as [since:], which counts
     mkclaim LOOP901 "$(c19_hu)/sess-other" 2099-01-01T00:00:00Z " [since:2000-01-01T00:00:00Z]"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a heartbeated claim first made before the branch still demotes" 0 "$rc"
     expect_has "named" "other-lane: lane/LOOP901-theirs +1" "$out"
     return $cf
@@ -798,9 +798,9 @@ case_19_journal_mapped_lane() {
     # a lane of another session found through the swarm journal (no card id in the name)
     stuck_lane "$tmp/c19-journal${C19_TAG:-}-b" worktree-agent-x1
     mkclaim LOOP903 "$(c19_hu)/sess-other"
-    mkdir -p "$REPO/.git/devloop/swarm/lanes"
-    printf '{"card":"LOOP903","branch":"worktree-agent-x1","state":"implementing"}\n' >"$REPO/.git/devloop/swarm/lanes/LOOP903.json"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    mkdir -p "$REPO/.git/maxine-agents/swarm/lanes"
+    printf '{"card":"LOOP903","branch":"worktree-agent-x1","state":"implementing"}\n' >"$REPO/.git/maxine-agents/swarm/lanes/LOOP903.json"
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a journal-mapped lane of another session does not refuse either" 0 "$rc"
     expect_has "it is named too" "other-lane: worktree-agent-x1 +1" "$out"
     return $cf
@@ -818,9 +818,9 @@ case_19_journal_invalid_byte() {
     if [ -n "$utf" ]; then
         stuck_lane "$tmp/c19-utf${C19_TAG:-}-j" worktree-agent-j1
         mkclaim LOOP904 "$(c19_hu)/sess-other"
-        mkdir -p "$REPO/.git/devloop/swarm/lanes"
-        { printf '{"card":"LOOP904","branch":"worktree-agent-j1","state":"implementing","progress":"p\377"}\n'; } >"$REPO/.git/devloop/swarm/lanes/LOOP904.json"
-        out=$(export LC_ALL="$utf"; DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+        mkdir -p "$REPO/.git/maxine-agents/swarm/lanes"
+        { printf '{"card":"LOOP904","branch":"worktree-agent-j1","state":"implementing","progress":"p\377"}\n'; } >"$REPO/.git/maxine-agents/swarm/lanes/LOOP904.json"
+        out=$(export LC_ALL="$utf"; MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
         expect_eq "LOOP236: invalid byte under $utf: a journal-mapped lane of another session does not refuse" 0 "$rc"
         expect_has "LOOP236: invalid byte under $utf: it is named" "other-lane: worktree-agent-j1 +1" "$out"
     else
@@ -833,7 +833,7 @@ case_19_whole_token_id() {
     c19_theirs c19-token${C19_TAG:-}
     # LOOP90 is not LOOP901: an id is matched as a whole token only
     mkclaim LOOP90 "$(c19_hu)/sess-mine"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a shorter id this session holds does not claim the other lane" 0 "$rc"
     return $cf
 }
@@ -843,7 +843,7 @@ case_19_own_lane_refuses() {
     # this session's own lane still refuses
     stuck_lane "$tmp/c19-own${C19_TAG:-}-c" lane/loop902-mine
     mkclaim LOOP902 "$(c19_hu)/sess-mine"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "this session's own lane still refuses" 1 "$rc"
     expect_has "and names it" "refused: lane/loop902-mine +1" "$out"
     expect_has "the other lane is still non-blocking" "other-lane: lane/LOOP901-theirs" "$out"
@@ -853,7 +853,7 @@ case_19_nonce_claim_refuses() {
     cf=0
     c19_mine c19-nonce${C19_TAG:-}
     # ...and so it does when the session id drifted from the one that claimed (the clone's nonce)
-    mkdir -p "$REPO/.git/devloop"; echo nonce42 >"$REPO/.git/devloop/session-nonce"
+    mkdir -p "$REPO/.git/maxine-agents"; echo nonce42 >"$REPO/.git/maxine-agents/session-nonce"
     mkclaim LOOP902 "$(c19_hu)/nonce42"
     out=$(CLAUDE_SESSION_ID=drifted bp final --worktrees); rc=$?
     expect_eq "a lane claimed under the clone's nonce refuses under a drifted session id" 1 "$rc"
@@ -865,7 +865,7 @@ case_19_other_host_refuses() {
     c19_mine c19-host${C19_TAG:-}
     # ...and when the holder is another host (a reclaim, or a drifted host name)
     mkclaim LOOP902 "elsewhere/agent/sess-x"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a holder of another host does not demote the lane" 1 "$rc"
     return $cf
 }
@@ -874,7 +874,7 @@ case_19_newer_claim_refuses() {
     c19_mine c19-newer${C19_TAG:-}
     # ...and when the claim is newer than the branch (this session's lane, card reclaimed)
     mkclaim LOOP902 "$(c19_hu)/sess-other" 2099-01-01T00:00:00Z ""
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a claim newer than the branch does not demote the lane" 1 "$rc"
     expect_has "named" "refused: lane/loop902-mine +1" "$out"
     return $cf
@@ -884,7 +884,7 @@ case_19_expired_claim_refuses() {
     c19_mine c19-expired${C19_TAG:-}
     # ...and when the claim's lease ran out (a dead session; this one may have taken over)
     mkclaim LOOP902 "$(c19_hu)/sess-other" 2000-01-02T00:00:00Z
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "an expired claim does not demote the lane" 1 "$rc"
     return $cf
 }
@@ -893,9 +893,9 @@ case_19_malformed_claim_time_refuses() {
     c19_mine c19-malformed${C19_TAG:-}
     # ...and when the claim's first time is malformed (parseable by date, not claim-card's shape)
     mkclaim LOOP902 "$(c19_hu)/sess-other" "" " [since:2000-1-1T0:0:0Z]"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a malformed claim time does not demote the lane" 1 "$rc"
-    up=$(DEVLOOP_SESSION_ID=sess-mine bp unpushed)
+    up=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp unpushed)
     expect_has "this session's own lane stays a blocking unpushed line" "unpushed: lane/loop902-mine +1" "$up"
     return $cf
 }
@@ -906,13 +906,13 @@ case_19_non_card_claims_demote_nothing() {
     # a claim id that is not a card id (a reserved word, a number, another prefix) demotes nothing
     stuck_lane "$tmp/c19-noncard${C19_TAG:-}-e" fix/null-deref
     mkclaim fix "$other"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a claim on a non-card id does not demote a branch" 1 "$rc"
     expect_has "named" "refused: fix/null-deref +1" "$out"
     drop_lane "$tmp/c19-noncard${C19_TAG:-}-e" fix/null-deref
     stuck_lane "$tmp/c19-noncard${C19_TAG:-}-f" release/v2-notes
     mkclaim v2 "$other"
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "a claim on an id outside cardPrefixes does not demote a branch" 1 "$rc"
     expect_has "named" "refused: release/v2-notes +1" "$out"
     return $cf
@@ -922,12 +922,12 @@ case_19_unclaimed_and_named() {
     c19_theirs c19-unclaimed${C19_TAG:-}
     # a lane tied to no claimed card is this session's (nothing proves otherwise)
     stuck_lane "$tmp/c19-unclaimed${C19_TAG:-}-d" lane/LOOP999-unclaimed
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final --worktrees); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final --worktrees); rc=$?
     expect_eq "an unclaimed lane still refuses" 1 "$rc"
     expect_has "and names it" "refused: lane/LOOP999-unclaimed +1" "$out"
     drop_lane "$tmp/c19-unclaimed${C19_TAG:-}-d" lane/LOOP999-unclaimed
     # naming another session's lane is this session's ask: it refuses
-    out=$(DEVLOOP_SESSION_ID=sess-mine bp final lane/LOOP901-theirs); rc=$?
+    out=$(MAXINE_AGENTS_SESSION_ID=sess-mine bp final lane/LOOP901-theirs); rc=$?
     expect_eq "a named lane of another session refuses" 1 "$rc"
     expect_has "with a refused: line" "refused: lane/LOOP901-theirs +1" "$out"
     no_force_ever; expect "no push ever carried a force flag" $?

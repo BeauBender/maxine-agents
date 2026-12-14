@@ -1,13 +1,13 @@
 #!/bin/bash
-# tests/check-model-routing.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-model-routing.sh -- selftest for plugins/maxine-agents/scripts/
 # model-routing.sh + model-telemetry.sh (LOOP5, ported from the upstream repository's
 # scripts/check-model-routing.sh).
 #
 # Sources both libs directly (pure bash; no subprocess needed for the
 # function-level assertions) and asserts: the routing table, override
 # precedence, fail-closed on bad input, the `model:` front-matter parse,
-# top_tier()'s config-seam resolution (env DEVLOOP_TOPTIER > repo
-# .claude/dev-loop.json's topTier > this plugin's defaults.json topTier
+# top_tier()'s config-seam resolution (env MAXINE_AGENTS_TOPTIER > repo
+# .claude/maxine-agents.json's topTier > this plugin's defaults.json topTier
 # ("opus") -- not a bespoke $CLAUDE_TOP_TIER
 # env read), and that the telemetry helpers (log_spend/log_escalation/
 # log_intervention) emit well-formed one-object-per-line JSON, including
@@ -22,7 +22,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -85,35 +85,35 @@ if route_model standard gpt5 >/dev/null 2>&1; then report "invalid override fail
 # =============================================================================
 # D. top_tier(): config-seam resolution -- env > repo config > plugin
 #    defaults.json ("opus") -- run every assertion from hermetic fixture
-#    dirs so this never depends on the real repo's own .claude/dev-loop.json.
+#    dirs so this never depends on the real repo's own .claude/maxine-agents.json.
 # =============================================================================
 norepo="$scratch/norepo"
 mkdir -p "$norepo"
 (cd "$norepo" && git init -q && git -c user.email=t@t.com -c user.name=t commit -q -m seed --allow-empty) >/dev/null 2>&1
 
 eq "top_tier default (no env, no repo config) -> opus (defaults.json)" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER='' top_tier)" "opus"
-eq "top_tier honors DEVLOOP_TOPTIER env override" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER=custom-tier top_tier)" "custom-tier"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER='' top_tier)" "opus"
+eq "top_tier honors MAXINE_AGENTS_TOPTIER env override" \
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER=custom-tier top_tier)" "custom-tier"
 eq "complex routes its TOP slot through top_tier() (default opus)" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER='' route_model complex)" "opus yes"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER='' route_model complex)" "opus yes"
 eq "complex routes through top_tier() (env override)" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER=custom-tier route_model complex)" "custom-tier yes"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER=custom-tier route_model complex)" "custom-tier yes"
 eq "\`model: opus\` override means \"top tier\" -> resolves through top_tier() (default)" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER='' route_model trivial opus)" "opus no"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER='' route_model trivial opus)" "opus no"
 eq "\`model: opus\` override resolves through top_tier() (env override)" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER=custom-tier route_model trivial opus)" "custom-tier no"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER=custom-tier route_model trivial opus)" "custom-tier no"
 eq "sonnet unaffected by topTier config" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER=custom-tier route_model standard)" "sonnet no"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER=custom-tier route_model standard)" "sonnet no"
 eq "haiku unaffected by topTier config" \
-    "$(cd "$norepo" && DEVLOOP_TOPTIER=custom-tier route_model trivial)" "haiku no"
+    "$(cd "$norepo" && MAXINE_AGENTS_TOPTIER=custom-tier route_model trivial)" "haiku no"
 
 withrepo="$scratch/withrepo"
 make_fixture_repo "$withrepo" '{"topTier": "opus"}'
-eq "top_tier: repo .claude/dev-loop.json topTier overrides the plugin default" \
-    "$(cd "$withrepo" && DEVLOOP_TOPTIER='' top_tier)" "opus"
-eq "top_tier: DEVLOOP_TOPTIER env still wins over repo config" \
-    "$(cd "$withrepo" && DEVLOOP_TOPTIER=env-wins top_tier)" "env-wins"
+eq "top_tier: repo .claude/maxine-agents.json topTier overrides the plugin default" \
+    "$(cd "$withrepo" && MAXINE_AGENTS_TOPTIER='' top_tier)" "opus"
+eq "top_tier: MAXINE_AGENTS_TOPTIER env still wins over repo config" \
+    "$(cd "$withrepo" && MAXINE_AGENTS_TOPTIER=env-wins top_tier)" "env-wins"
 
 # =============================================================================
 # E. card_model front-matter parse (unaffected by the topTier change).

@@ -30,17 +30,17 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-export CONFIG_LIB="$repo_root/plugins/dev-loop/lib/config.sh"
+export CONFIG_LIB="$repo_root/plugins/maxine-agents/lib/config.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
@@ -135,8 +135,8 @@ JSON
     out=$(cd "$precedence_repo" && resolver_call devloop_config probe.a 2>/dev/null); rc=$?
     check_case "[$label] file-beats-default (probe.a set in both file and defaults)" 0 "file-a" "$rc" "$out"
 
-    out=$(cd "$precedence_repo" && DEVLOOP_PROBE_A=env-a resolver_call devloop_config probe.a 2>/dev/null); rc=$?
-    check_case "[$label] env-beats-file (DEVLOOP_PROBE_A overrides probe.a)" 0 "env-a" "$rc" "$out"
+    out=$(cd "$precedence_repo" && MAXINE_AGENTS_PROBE_A=env-a resolver_call devloop_config probe.a 2>/dev/null); rc=$?
+    check_case "[$label] env-beats-file (MAXINE_AGENTS_PROBE_A overrides probe.a)" 0 "env-a" "$rc" "$out"
 
     out=$(cd "$precedence_repo" && resolver_call devloop_config probe.b someFallback 2>/dev/null); rc=$?
     check_case "[$label] default-beats-fallback (probe.b only in defaults, fallback also given)" 0 "default-b" "$rc" "$out"
@@ -192,18 +192,18 @@ JSON
     make_fixture_repo "$enabled_repo"
 
     (cd "$enabled_repo" && resolver_call devloop_enabled >/dev/null 2>&1); rc=$?
-    check_case "[$label] devloop_enabled: false when dev-loop.json absent" 1 "" "$rc" ""
+    check_case "[$label] devloop_enabled: false when maxine-agents.json absent" 1 "" "$rc" ""
 
     mkdir -p "$enabled_repo/.claude"
-    printf '{"enabled": true}' > "$enabled_repo/.claude/dev-loop.json"
+    printf '{"enabled": true}' > "$enabled_repo/.claude/maxine-agents.json"
     (cd "$enabled_repo" && resolver_call devloop_enabled >/dev/null 2>&1); rc=$?
     check_case "[$label] devloop_enabled: true when enabled:true" 0 "" "$rc" ""
 
-    printf '{"enabled": false}' > "$enabled_repo/.claude/dev-loop.json"
+    printf '{"enabled": false}' > "$enabled_repo/.claude/maxine-agents.json"
     (cd "$enabled_repo" && resolver_call devloop_enabled >/dev/null 2>&1); rc=$?
     check_case "[$label] devloop_enabled: false when enabled:false" 1 "" "$rc" ""
 
-    printf '{"cardPrefixes": ["FIX"]}' > "$enabled_repo/.claude/dev-loop.json"
+    printf '{"cardPrefixes": ["FIX"]}' > "$enabled_repo/.claude/maxine-agents.json"
     (cd "$enabled_repo" && resolver_call devloop_enabled >/dev/null 2>&1); rc=$?
     check_case "[$label] devloop_enabled: true when file present, 'enabled' key absent" 0 "" "$rc" ""
 
@@ -213,7 +213,7 @@ JSON
     local installed_dir="$tmp/installed"
     local installed_file
     installed_file=$(make_fixture_installed_plugins "$installed_dir" demo-plugin 9.9.9 /fixture/plugins/demo-plugin/9.9.9)
-    export DEVLOOP_INSTALLED_PLUGINS_FILE="$installed_file"
+    export MAXINE_AGENTS_INSTALLED_PLUGINS_FILE="$installed_file"
 
     out=$(resolver_call devloop_plugin_root demo-plugin 2>/dev/null); rc=$?
     check_case "[$label] devloop_plugin_root resolves the fixture installed_plugins.json" 0 "/fixture/plugins/demo-plugin/9.9.9" "$rc" "$out"
@@ -224,7 +224,7 @@ JSON
     out=$(resolver_call devloop_plugin_root no-such-plugin 2>/dev/null); rc=$?
     check_case "[$label] devloop_plugin_root: rc1 + empty for an uninstalled plugin" 1 "" "$rc" "$out"
 
-    unset DEVLOOP_INSTALLED_PLUGINS_FILE
+    unset MAXINE_AGENTS_INSTALLED_PLUGINS_FILE
 
     # -------------------------------------------------------------------
     # Worktree-correct main-checkout resolution (git-common-dir anchor)
@@ -235,7 +235,7 @@ JSON
     make_fixture_worktree "$wt_main" "$wt_linked" devloop-test-wt
 
     out=$(cd "$wt_linked" && resolver_call devloop_config marker 2>/dev/null); rc=$?
-    check_case "[$label] worktree: devloop_config resolves the MAIN checkout's dev-loop.json" 0 "from-main-checkout" "$rc" "$out"
+    check_case "[$label] worktree: devloop_config resolves the MAIN checkout's maxine-agents.json" 0 "from-main-checkout" "$rc" "$out"
 
     ## macOS's /tmp (and $TMPDIR) are themselves symlinks. `git worktree add`
     ## canonicalizes the main repo's path into the linked worktree's gitdir

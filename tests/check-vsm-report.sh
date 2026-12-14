@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-vsm-report.sh -- selftest for
-# plugins/dev-loop/scripts/vsm-report.sh + vsm-report.awk (AI-team V4):
+# plugins/maxine-agents/scripts/vsm-report.sh + vsm-report.awk (AI-team V4):
 # the value-stream reader over crafted fixture streams.
 #
 #   - lead time (pull->done) computed from transitions; per-phase
@@ -11,7 +11,7 @@
 #     tokens-only notice.
 #   - --card filters; --since drops older records; --csv emits rows.
 #   - durable-first merge: a fetched actor-stream file under
-#     .git/devloop/vsm-fetch/ is merged in and exact-duplicate lines are
+#     .git/maxine-agents/vsm-fetch/ is merged in and exact-duplicate lines are
 #     not double-counted.
 #   - repeat-feedback rate (LOOP61/AR-13): total records, distinct
 #     classes, repeat count/rate, top recurring classes with PR numbers;
@@ -25,7 +25,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 reportsh="$plugin_root/scripts/vsm-report.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -141,11 +141,11 @@ check_not_contains "empty feedback log -> no repeat-rate garbage" "repeat rate:"
 # =============================================================================
 # 2. Pricing.
 # =============================================================================
-printf '{"enabled":true,"vsm":{"pricing":["sonnet:3.0","haiku:0.8"]}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"vsm":{"pricing":["sonnet:3.0","haiku:0.8"]}}' > "$work/.claude/maxine-agents.json"
 out=$(run_report)
 check_contains "priced sonnet cost (50000 tokens @ 3.0/1M = \$0.15)" '$0.15' "$out"
 check_contains "priced total" 'total: $0.17' "$out"
-printf '{"enabled":true}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$work/.claude/maxine-agents.json"
 
 # =============================================================================
 # 3. Filters.
@@ -170,8 +170,8 @@ check_contains "csv FIX1 row (lead 2520s, implement 1800s)" "FIX1,2520,1800" "$o
 # 5. Durable-first merge + exact-line dedupe.
 # =============================================================================
 gc="$work/.git"
-mkdir -p "$gc/devloop/vsm-fetch"
-cat > "$gc/devloop/vsm-fetch/other__actor__vsm.jsonl" <<'EOF'
+mkdir -p "$gc/maxine-agents/vsm-fetch"
+cat > "$gc/maxine-agents/vsm-fetch/other__actor__vsm.jsonl" <<'EOF'
 {"ts":"2026-08-27T12:00:00Z","event":"phase","card":"FIX9","phase":"pull","actor":"other/actor/x"}
 {"ts":"2026-08-27T12:30:00Z","event":"phase","card":"FIX9","phase":"done","actor":"other/actor/x"}
 {"ts":"2026-08-27T10:00:00Z","event":"phase","card":"FIX1","phase":"pull","actor":"h/u/s1"}
@@ -217,7 +217,7 @@ check_not_contains "csv mode carries no repeat-feedback text (global aggregate, 
 # record sharing ts+pr+normal with a local one (but NOT byte-identical --
 # different author/path/comment) is deduped at the aggregation layer, not
 # just by sort -u's exact-line dedupe. ---
-cat > "$gc/devloop/vsm-fetch/other__actor__review-feedback.jsonl" <<'EOF'
+cat > "$gc/maxine-agents/vsm-fetch/other__actor__review-feedback.jsonl" <<'EOF'
 {"ts":"2026-08-27T09:40:00Z","pr":47,"author":"heidi","path":"h.go","line":1,"comment":"missing test coverage","normal":"missing test coverage","repeat":false}
 {"ts":"2026-08-27T09:00:00Z","pr":41,"author":"alice-mirror","path":"a-mirror.go","line":99,"comment":"nil check missing on optional unwrap (mirrored copy)","normal":"nil check missing on optional unwrap","repeat":false}
 EOF

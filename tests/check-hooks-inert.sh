@@ -2,7 +2,7 @@
 # tests/check-hooks-inert.sh -- a session outside every adopted repository gets no named-repository or GraphQL
 # refusal from guard-risk-tier.sh (docs/config-spec.md "The on-switch"). The session is adopted when the tree of
 # the payload cwd OR of the directory the hook process started in is adopted -- a working-tree
-# .claude/dev-loop.json, or the default branch's committed config, so a checkout whose branch deleted the file
+# .claude/maxine-agents.json, or the default branch's committed config, so a checkout whose branch deleted the file
 # still counts -- and when either cannot be judged (a payload cwd that is gone). Only an unadopted session skips
 # the comparison. A command that changes directory is judged as before, in every session: a cd into an adopted
 # repository, a relative CDPATH entry that reaches one, and `cd -` are still refused from an unadopted session.
@@ -15,7 +15,7 @@ repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
 . "$script_dir/lib/fixture-repo.sh"
 
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-hooks-inert.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 cleanup() { rm -rf "${tmp:?}"; }
@@ -44,7 +44,7 @@ ln -s "$tmp/adopted/sub" "$tmp/link"
 make_fixture_repo "${tmp:?}/delcfg" '{"enabled": true}' >/dev/null 2>&1
 git -C "$tmp/delcfg" commit -q -m "adopt" >/dev/null 2>&1
 git -C "$tmp/delcfg" checkout -q -b drop
-git -C "$tmp/delcfg" rm -q .claude/dev-loop.json
+git -C "$tmp/delcfg" rm -q .claude/maxine-agents.json
 git -C "$tmp/delcfg" commit -q -m "drop the config"
 git -C "$tmp/delcfg" remote add origin git@github.com:acme/delcfg.git
 # the same repository whose default-branch ref holds garbage: git cannot answer the committed read
@@ -80,7 +80,7 @@ run_hook() {
         mkdir -p "${tmp:?}/doomed"
         # neither PWD nor the transport override (the test lib exports one) reaches the hook
         out=$(cd "$tmp/doomed" && rmdir "${tmp:?}/doomed" && printf '%s' "$payload" \
-            | env -u PWD -u DEVLOOP_GH_TRANSPORT HOME="$tmp/home" PATH="$tmp/bin:$PATH" GH_STUB_LOG="$ghlog" CLAUDE_PLUGIN_ROOT="$plugin_root" \
+            | env -u PWD -u MAXINE_AGENTS_GH_TRANSPORT HOME="$tmp/home" PATH="$tmp/bin:$PATH" GH_STUB_LOG="$ghlog" CLAUDE_PLUGIN_ROOT="$plugin_root" \
                 /bin/bash "$plugin_root/hooks/$1" 2>&1)
         rc=$?
         # bash itself reports the missing directory (at start-up, and in each subshell): those lines are not the hook's

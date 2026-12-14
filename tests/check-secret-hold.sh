@@ -20,7 +20,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -45,7 +45,7 @@ report() {
 # built at run time so this file itself carries no secret-shaped literal
 fake_key="AKIA""ABCDEFGHIJKLMNOP"
 
-unset DEVLOOP_RISK_GATE DEVLOOP_RISK_AUTOMERGECAP DEVLOOP_RISK_UNATTENDEDCAP DEVLOOP_RISK_SECRETPATTERNS DEVLOOP_RISK_SECRETALLOWPATHS
+unset MAXINE_AGENTS_RISK_GATE MAXINE_AGENTS_RISK_AUTOMERGECAP MAXINE_AGENTS_RISK_UNATTENDEDCAP MAXINE_AGENTS_RISK_SECRETPATTERNS MAXINE_AGENTS_RISK_SECRETALLOWPATHS
 
 work="$tmp/work"
 make_fixture_repo "$work" '{"risk":{"autoMergeCap":"H","unattendedCap":"H"}}'
@@ -150,7 +150,7 @@ report "scan: a 20000-line added file is scanned in ${took}s and its one secret 
 git -C "$work" checkout -q main
 
 # 2. the guard, default risk.gate=advisory, review/merge legs waived from the environment
-legs_off="DEVLOOP_GATE_PRREQUIRES=[] DEVLOOP_MERGE_REQUIRES=[] DEVLOOP_MERGE_CICHECKS=off"
+legs_off="MAXINE_AGENTS_GATE_PRREQUIRES=[] MAXINE_AGENTS_MERGE_REQUIRES=[] MAXINE_AGENTS_MERGE_CICHECKS=off"
 guard() { # guard <branch> <head>
     git -C "$work" checkout -q "$1"
     # shellcheck disable=SC2086 # $legs_off is a list of env assignments

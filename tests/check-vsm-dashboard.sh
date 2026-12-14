@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-vsm-dashboard.sh -- selftest for
-# plugins/dev-loop/scripts/vsm-dashboard.sh (LOOP66): the self-contained
+# plugins/maxine-agents/scripts/vsm-dashboard.sh (LOOP66): the self-contained
 # HTML value-stream dashboard, built entirely by shelling out to the
 # already-shipped vsm-report.sh (--csv for per-card rows, text output for
 # the global aggregates) -- this test never touches vsm-report.sh or
@@ -57,7 +57,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 DASHBOARD_SH="$plugin_root/scripts/vsm-dashboard.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 # shellcheck source=/dev/null
@@ -233,7 +233,7 @@ check_contains "the light block redefines --accent to a light-mode value" '--acc
 # 2. Pricing configured -- dollars appear (same contract as vsm-report.sh:
 #    dollars only once vsm.pricing is set).
 # =============================================================================
-printf '{"enabled":true,"vsm":{"pricing":["sonnet:3.0","haiku:0.8","opus:15.0"]}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"vsm":{"pricing":["sonnet:3.0","haiku:0.8","opus:15.0"]}}' > "$work/.claude/maxine-agents.json"
 out2="$tmp/dashboard2.html"
 rc=0
 run_dashboard --output "$out2" >/dev/null || rc=$?
@@ -246,7 +246,7 @@ check_contains "priced haiku row (15000 tok @ 0.8/1M = \$0.012 -> \$0.01)" '<td>
 check_contains "priced opus row (60000 tok @ 15.0/1M = \$0.90)" '<td>opus</td><td>60000</td><td>$0.90</td>' "$html2"
 check_not_contains "priced output carries no tokens-only notice" 'tokens-only' "$html2"
 
-printf '{"enabled":true}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$work/.claude/maxine-agents.json"
 
 # =============================================================================
 # 3. --days passthrough: a window too narrow to cover the fixture's
@@ -291,13 +291,13 @@ check_not_contains "empty/missing telemetry: no KPI grid rendered" 'kpi-grid' "$
 check_not_contains "empty/missing telemetry: no per-card table rendered" 'table class="cards"' "$empty_html"
 check_contains "empty-state page is ALSO theme-aware (own prefers-color-scheme: light block)" \
     'prefers-color-scheme: light' "$empty_html"
-# make_fixture_repo stages (never commits) .claude/dev-loop.json -- see its
+# make_fixture_repo stages (never commits) .claude/maxine-agents.json -- see its
 # own doc comment in tests/lib/fixture-repo.sh -- so the pre-existing
 # baseline is that one staged line, not a fully empty status. --output
 # pointed outside the repo (into $tmp), so nothing else should ever move.
 empty_status=$(cd "$empty_work" && git status --porcelain)
 case "$empty_status" in
-    'A  .claude/dev-loop.json') report "empty/missing telemetry: fixture repo's working tree stays byte-clean" 0 ;;
+    'A  .claude/maxine-agents.json') report "empty/missing telemetry: fixture repo's working tree stays byte-clean" 0 ;;
     *) report "empty/missing telemetry: fixture repo's working tree stays byte-clean (got: $empty_status)" 1 ;;
 esac
 
@@ -342,7 +342,7 @@ check_contains "hostile card id renders HTML-escaped" '&lt;script&gt;alert(1)&lt
 check_contains "hostile origin renders HTML-escaped" '&lt;script&gt;bad()&lt;/script&gt;' "$xss_html"
 
 # =============================================================================
-# 6. Default --output convention: no --output flag -> <git-common-dir>/devloop/
+# 6. Default --output convention: no --output flag -> <git-common-dir>/maxine-agents/
 #    vsm-dashboard.html, so the run leaves the work tree clean. Run
 #    from a THIRD fixture (never touched by any other section) so this is
 #    the only thing that can dirty it, then assert the tree is byte-clean
@@ -355,12 +355,12 @@ dash_path=$(cd "$default_work" && VSM_LOG="$vsm" MODEL_SPEND_LOG="$spend" LOOP_T
     REVIEW_FEEDBACK_LOG="$feedback" REVIEW_CATCH_LOG="$catch" "$DASHBOARD_SH") || rc=$?
 report "default --output: dashboard exits 0" "$rc"
 default_gc=$(git -C "$default_work" rev-parse --path-format=absolute --git-common-dir)
-report "default --output: vsm-dashboard.html landed under <git-common-dir>/devloop/" "$([ -f "$default_gc/devloop/vsm-dashboard.html" ] && [ "$dash_path" = "$default_gc/devloop/vsm-dashboard.html" ] && echo 0 || echo 1)"
+report "default --output: vsm-dashboard.html landed under <git-common-dir>/maxine-agents/" "$([ -f "$default_gc/maxine-agents/vsm-dashboard.html" ] && [ "$dash_path" = "$default_gc/maxine-agents/vsm-dashboard.html" ] && echo 0 || echo 1)"
 report "default --output: no vsm-dashboard.html at the repo root" "$([ ! -e "$default_work/vsm-dashboard.html" ] && echo 0 || echo 1)"
-# make_fixture_repo stages but never commits .claude/dev-loop.json: that is the one baseline line.
+# make_fixture_repo stages but never commits .claude/maxine-agents.json: that is the one baseline line.
 status=$(cd "$default_work" && git status --porcelain)
 line_count=$(printf '%s\n' "$status" | grep -c .)
-if [ "$line_count" -eq 1 ] && printf '%s\n' "$status" | grep -qxF 'A  .claude/dev-loop.json'; then
+if [ "$line_count" -eq 1 ] && printf '%s\n' "$status" | grep -qxF 'A  .claude/maxine-agents.json'; then
     report "default --output: the dashboard leaves no untracked file" 0
 else
     report "default --output: the dashboard leaves no untracked file (got: $status)" 1

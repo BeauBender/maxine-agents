@@ -10,10 +10,10 @@
 # substitution.
 #
 # Public API:
-#   make_fixture_repo <dir> [dev-loop.json content]
+#   make_fixture_repo <dir> [maxine-agents.json content]
 #       git init + test identity + one committed placeholder file (so HEAD
 #       exists and make_fixture_worktree can branch from it). If a second
-#       arg is given, writes it verbatim to <dir>/.claude/dev-loop.json and
+#       arg is given, writes it verbatim to <dir>/.claude/maxine-agents.json and
 #       `git add`s it (staged, not committed — lib/config.sh reads the file
 #       straight off disk regardless of git state, so this also exercises
 #       the common real-world case of an as-yet-uncommitted config).
@@ -38,8 +38,8 @@ make_fixture_repo() {
     git -C "$dir" commit -q -m "fixture: initial commit"
     if [ "$#" -ge 2 ]; then
         mkdir -p "$dir/.claude"
-        printf '%s' "$2" > "$dir/.claude/dev-loop.json"
-        git -C "$dir" add .claude/dev-loop.json
+        printf '%s' "$2" > "$dir/.claude/maxine-agents.json"
+        git -C "$dir" add .claude/maxine-agents.json
     fi
 }
 
@@ -76,15 +76,22 @@ make_fixture_worktree() {
 #     `POST .../git/trees` answers the empty tree (4b825dc...) -- or fails
 #     while <state_dir>/trees-refuse-empty exists, the body saved in
 #     <state_dir>/last-tree-body; every created commit records its
-#     tree/parents beside its message (<sha>.tree, <sha>.parents); PATCH
-#     without force=true is fast-forward-only (the new commit must list the
-#     ref's current sha among its parents) like the real API; and
+#     tree/parents beside its message (<sha>.tree, <sha>.parents); like the
+#     real API, GET is served only on git/ref/<ref>, PATCH and DELETE only on
+#     git/refs/<ref>, and PATCH without force=true is fast-forward-only under
+#     refs/heads/ alone (outside it a PATCH always overwrites); any other ref
+#     under refs/maxine-agents/ is kept in <state_dir>/refs/other/; and
 #     <state_dir>/patch-race-sha, when present, moves the ref to that sha
 #     just before the next claim-ref PATCH (a rival that won in between);
+#     <state_dir>/before-write-cmd, when present, is run once (by /bin/bash)
+#     just before the next claim-ref PATCH or DELETE: a whole rival session;
 #     <state_dir>/patch-fail, commit-fail and tip-fail make every claim-ref
 #     PATCH, every POST git/commits and the default-branch tip read fail;
+#     <state_dir>/tomb-commit-fail fails only a POST git/commits whose message starts "released ";
 #     <state_dir>/after-list-move ("<id> <sha>") re-points <id> just after
-#     the next matching-refs listing (a rival that re-claimed after a scan).
+#     the next matching-refs listing (a rival that re-claimed after a scan);
+#     <state_dir>/ref-get-fail makes every GET git/ref/<ref> fail and
+#     <state_dir>/claim-list-fail the matching-refs listing of maxine-agents/claim.
 #     Every canned API failure also prints a JSON error body on STDOUT (and exits 1), as the real
 #     `gh api` does: a caller that decides on non-empty stdout instead of the exit status reads an
 #     HTTP error as an answer (LOOP168).
@@ -516,6 +523,7 @@ if [ "$sub" = "api" ]; then
             ;;
         repos/*/*/git/commits)
             [ -f "$STATE_DIR/commit-fail" ] && { echo "fake-gh: commit refused (canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1; }
+            case "$fmsg" in released\ *) [ -f "$STATE_DIR/tomb-commit-fail" ] && { echo "fake-gh: commit refused (canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1; } ;; esac
             n=$(cat "$STATE_DIR/commit-counter" 2>/dev/null || echo 0)
             n=$((n + 1))
             echo "$n" > "$STATE_DIR/commit-counter"
@@ -532,58 +540,97 @@ if [ "$sub" = "api" ]; then
             jq -n --arg sha "4b825dc642cb6eb9a060e54bf8d69288fbee4904" '{sha:$sha}' | jq -r "$jq_expr"
             exit 0
             ;;
-        repos/*/*/git/refs/heads/claim/*)
-            id="${path##*/git/refs/heads/claim/}"
-            reffile="$STATE_DIR/refs/claim-${id}"
+        repos/*/*/git/ref/?*|repos/*/*/git/refs/?*)
+            # As the real API: GET only on git/ref/<ref> (singular), PATCH and DELETE only on
+            # git/refs/<ref>. A claim ref lives in refs/claim-<id>, any other in refs/other/<ref, / as %>.
+            case "$path" in
+                */git/ref/*) rname="${path#*/git/ref/}"; ok_methods=" GET " ;;
+                *)           rname="${path#*/git/refs/}"; ok_methods=" PATCH DELETE " ;;
+            esac
+            case "$ok_methods" in *" $method "*) ;; *) echo "fake-gh: HTTP 404 $method is not served on $path" >&2; printf '{"message":"Not Found","status":"404"}\n'; exit 1 ;; esac
+            case "$rname" in
+                maxine-agents/claim/?*) reffile="$STATE_DIR/refs/claim-${rname#maxine-agents/claim/}" ;;
+                *) mkdir -p "$STATE_DIR/refs/other"; reffile="$STATE_DIR/refs/other/$(printf '%s' "$rname" | tr '/' '%')" ;;
+            esac
+            # <state_dir>/before-write-cmd: a script run once just before the next PATCH or DELETE of a
+            # claim ref that is not refused (a rival session acting between this session's read and its write)
+            before_write() {
+                case "$rname" in maxine-agents/claim/*) ;; *) return 0 ;; esac
+                [ -f "$STATE_DIR/before-write-cmd" ] || return 0
+                mv "$STATE_DIR/before-write-cmd" "$STATE_DIR/before-write-cmd.ran"
+                /bin/bash "$STATE_DIR/before-write-cmd.ran" >> "$STATE_DIR/before-write-cmd.log" 2>&1 || true
+            }
             case "$method" in
                 GET)
+                    [ -f "$STATE_DIR/ref-get-fail" ] && { echo "fake-gh: HTTP 502 (canned ref read failure)" >&2; printf '{"message":"canned failure","status":"5xx"}\n'; exit 1; }
                     [ -f "$reffile" ] || { printf '{"message":"Not Found","status":"404"}\n'; exit 1; }
                     sha=$(cat "$reffile")
                     jq -n --arg sha "$sha" '{object:{sha:$sha}}' | jq -r "$jq_expr"
                     ;;
                 DELETE)
-                    [ -f "$STATE_DIR/refs-delete-fail" ] && { echo "fake-gh: HTTP 403 (canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1; }
+                    case "$rname" in
+                        maxine-agents/claim/*) [ -f "$STATE_DIR/refs-delete-fail" ] && { echo "fake-gh: HTTP 403 (canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1; } ;;
+                    esac
+                    before_write
                     [ -f "$reffile" ] || { printf '{"message":"Not Found","status":"404"}\n'; exit 1; }
                     rm -f "$reffile"
                     ;;
                 PATCH)
                     [ -f "$STATE_DIR/patch-fail" ] && { echo "fake-gh: ref update refused (canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1; }
+                    before_write
                     [ -f "$reffile" ] || { printf '{"message":"Not Found","status":"404"}\n'; exit 1; }
                     if [ -f "$STATE_DIR/patch-race-sha" ]; then
                         cp "$STATE_DIR/patch-race-sha" "$reffile"
                         rm -f "$STATE_DIR/patch-race-sha"
                     fi
-                    if [ "$fforce" != "true" ]; then
-                        # the real API: without force the new commit must descend from the ref
-                        case " $(cat "$STATE_DIR/commits/$fsha.parents" 2>/dev/null) " in
-                            *" $(cat "$reffile") "*) ;;
-                            *) echo "fake-gh: Update is not a fast forward (422, canned)" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1 ;;
-                        esac
-                    fi
+                    # The real API enforces force=false (fast-forward only) for branches alone: outside
+                    # refs/heads/ a PATCH overwrites the ref whatever force says (probed on GitHub).
+                    case "$rname" in
+                        heads/*)
+                            if [ "$fforce" != "true" ]; then
+                                case " $(cat "$STATE_DIR/commits/$fsha.parents" 2>/dev/null) " in
+                                    *" $(cat "$reffile") "*) ;;
+                                    *) echo "fake-gh: Update is not a fast forward (422, canned)" >&2; printf '{"message":"Update is not a fast forward","status":"422"}\n'; exit 1 ;;
+                                esac
+                            fi ;;
+                    esac
                     printf '%s' "$fsha" > "$reffile"
                     ;;
             esac
             exit 0
             ;;
         repos/*/*/git/refs)
-            id="${fref#refs/heads/claim/}"
-            reffile="$STATE_DIR/refs/claim-${id}"
+            # POST (gh's default with fields); only the plugin's own namespace is created: a ref under
+            # refs/heads/ is a test failure
+            case "$fref" in
+                refs/maxine-agents/claim/?*) reffile="$STATE_DIR/refs/claim-${fref#refs/maxine-agents/claim/}" ;;
+                refs/maxine-agents/?*) mkdir -p "$STATE_DIR/refs/other"; reffile="$STATE_DIR/refs/other/$(printf '%s' "${fref#refs/}" | tr '/' '%')" ;;
+                *) echo "fake-gh: unexpected ref name '$fref'" >&2; printf '{"message":"canned failure","status":"4xx"}\n'; exit 1 ;;
+            esac
             [ -f "$reffile" ] && { printf '{"message":"Reference already exists","status":"422"}\n'; exit 1; }
             printf '%s' "$fsha" > "$reffile"
             exit 0
             ;;
-        repos/*/*/git/matching-refs/heads/claim)
+        repos/*/*/git/matching-refs/?*)
+            # a string prefix, as the real API matches it (maxine-agents/claim also lists maxine-agents/claim-x/...)
+            mprefix="refs/${path#*/git/matching-refs/}"
+            if [ -f "$STATE_DIR/claim-list-fail" ] && [ "$mprefix" = refs/maxine-agents/claim ]; then
+                echo "fake-gh: HTTP 502 (canned listing failure)" >&2; printf '{"message":"canned failure","status":"5xx"}\n'; exit 1
+            fi
             out="[]"
-            for rf in "$STATE_DIR"/refs/claim-*; do
-                [ -e "$rf" ] || continue
-                bn=$(basename "$rf")
-                cid="${bn#claim-}"
+            for rf in "$STATE_DIR"/refs/claim-* "$STATE_DIR"/refs/other/*; do
+                [ -f "$rf" ] || continue
+                case "$rf" in
+                    "$STATE_DIR"/refs/claim-*) rn="refs/maxine-agents/claim/${rf#"$STATE_DIR"/refs/claim-}" ;;
+                    *) rn="refs/$(basename "$rf" | tr '%' '/')" ;;
+                esac
+                case "$rn" in "$mprefix"*) ;; *) continue ;; esac
                 csha=$(cat "$rf")
-                out=$(printf '%s' "$out" | jq --arg ref "refs/heads/claim/${cid}" --arg sha "$csha" '. + [{ref:$ref, object:{sha:$sha}}]')
+                out=$(printf '%s' "$out" | jq --arg ref "$rn" --arg sha "$csha" '. + [{ref:$ref, object:{sha:$sha}}]')
             done
             printf '%s' "$out" | jq -r "$jq_expr"
-            # <state_dir>/after-list-move holds "<id> <sha>": a rival re-claims <id> just AFTER this listing
-            if [ -f "$STATE_DIR/after-list-move" ]; then
+            # <state_dir>/after-list-move holds "<id> <sha>": a rival re-claims <id> just AFTER the next claim listing
+            if [ -f "$STATE_DIR/after-list-move" ] && [ "$mprefix" = refs/maxine-agents/claim ]; then
                 read -r mv_id mv_sha < "$STATE_DIR/after-list-move"
                 printf '%s' "$mv_sha" > "$STATE_DIR/refs/claim-${mv_id}"
                 rm -f "$STATE_DIR/after-list-move"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-swarm-wave-workflow.sh -- fixture test for the swarm-wave Workflow template
-# (LOOP110, #176): plugins/dev-loop/templates/workflows/swarm-wave.js.
+# (LOOP110, #176): plugins/maxine-agents/templates/workflows/swarm-wave.js.
 #
 # With node on PATH, tests/lib/swarm-wave-harness.js loads the template with the Workflow
 # globals stubbed (agent, parallel, pipeline, phase, log, args) and runs a two-card wave:
@@ -26,7 +26,7 @@ repo_root=$(cd "$script_dir/.." && pwd)
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
 
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 template="$plugin_root/templates/workflows/swarm-wave.js"
 harness="$script_dir/lib/swarm-wave-harness.js"
 
@@ -62,7 +62,7 @@ grep -qF 'Workflow` allow rule' "$plugin_root/commands/swarm-pull.md" \
 grep -qE '"engine":[[:space:]]*"prose"' "$plugin_root/defaults.json" \
     && report "defaults.json: swarm.engine defaults to prose" 0 \
     || report "defaults.json must default swarm.engine to \"prose\"" 1
-grep -qF '`swarm.engine`' "$repo_root/plugins/dev-loop/docs/config-spec.md" \
+grep -qF '`swarm.engine`' "$repo_root/plugins/maxine-agents/docs/config-spec.md" \
     && report "config-spec.md documents swarm.engine" 0 \
     || report "config-spec.md must document swarm.engine" 1
 # LOOP277 doc rows: the card-id pattern, the report-saving guidance, the unverified-facts note.

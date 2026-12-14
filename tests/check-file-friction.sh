@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-file-friction.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-file-friction.sh -- selftest for plugins/maxine-agents/scripts/
 # file-friction.sh (LOOP5, ported from the upstream repository's
 # scripts/check-file-friction.sh).
 #
@@ -25,7 +25,7 @@ export KANBAN_SOURCE=files   # pin files-mode for the files-mode section (no gh 
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 file_friction="$plugin_root/scripts/file-friction.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -69,9 +69,9 @@ git -C "$work" config user.name t
 git -C "$work" config commit.gpgsign false
 
 mkdir -p "$work/kanban/backlog" "$work/kanban/done" "$work/kanban/in-progress" "$work/kanban/review"
-mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/dev-loop.json"
+mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/maxine-agents.json"
 echo base > "$work/base.txt"
-git -C "$work" add -- base.txt "kanban/" .claude/dev-loop.json
+git -C "$work" add -- base.txt "kanban/" .claude/maxine-agents.json
 git -C "$work" commit -qm base
 git -C "$work" push -q origin HEAD:main
 git -C "$work" fetch -q origin
@@ -230,7 +230,7 @@ git -C "$iwork" config user.name t
 git -C "$iwork" config commit.gpgsign false
 git -C "$iwork" remote add origin "$iorigin"
 mkdir -p "$iwork/kanban/backlog" "$iwork/kanban/staged" "$iwork/kanban/in-progress" "$iwork/kanban/review" "$iwork/kanban/done"
-mkdir -p "$iwork/.claude"; printf '{}' > "$iwork/.claude/dev-loop.json"
+mkdir -p "$iwork/.claude"; printf '{}' > "$iwork/.claude/maxine-agents.json"
 : > "$iwork/.keep"
 git -C "$iwork" add -A
 git -C "$iwork" commit -q -m init

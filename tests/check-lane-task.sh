@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-lane-task.sh -- selftest for plugins/dev-loop/scripts/lane-task.sh
+# tests/check-lane-task.sh -- selftest for plugins/maxine-agents/scripts/lane-task.sh
 # (LOOP110, #176): the lane -> Task mirror payload.
 #
 #   - status: every word of swarm-lane.sh's state vocabulary maps to one of the
@@ -20,7 +20,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 lane="$plugin_root/scripts/swarm-lane.sh"
 lt="$plugin_root/scripts/lane-task.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -176,15 +176,15 @@ check_eq "payload: a missing card id is rc 2" 2 "$rc"
 got=$(cd "$work" && "$lt" engine 2>/dev/null); rc=$?
 check_eq "engine: default is prose" "prose" "$got"
 check_eq "engine: rc 0" 0 "$rc"
-got=$(cd "$work" && DEVLOOP_SWARM_ENGINE=workflow "$lt" engine 2>/dev/null)
+got=$(cd "$work" && MAXINE_AGENTS_SWARM_ENGINE=workflow "$lt" engine 2>/dev/null)
 check_eq "engine: a configured workflow is honoured" "workflow" "$got"
-err=$(cd "$work" && DEVLOOP_SWARM_ENGINE=Workflows "$lt" engine 2>&1 >"$tmp/eng.out")
+err=$(cd "$work" && MAXINE_AGENTS_SWARM_ENGINE=Workflows "$lt" engine 2>&1 >"$tmp/eng.out")
 check_eq "engine: an unrecognised value falls back to prose" "prose" "$(cat "$tmp/eng.out")"
 check_contains "engine: the fallback is noted on stderr" "is not prose|workflow" "$err"
 mkdir -p "$work/.claude"
-printf '{"swarm":{"engine":"workflow"}}\n' > "$work/.claude/dev-loop.json"
+printf '{"swarm":{"engine":"workflow"}}\n' > "$work/.claude/maxine-agents.json"
 got=$(cd "$work" && "$lt" engine 2>/dev/null)
-check_eq "engine: reads swarm.engine from .claude/dev-loop.json" "workflow" "$got"
+check_eq "engine: reads swarm.engine from .claude/maxine-agents.json" "workflow" "$got"
 
 # The tree stays clean apart from the fixture's own config file.
 dirty=$(git -C "$work" status --porcelain | grep -v '^?? .claude/' || true)

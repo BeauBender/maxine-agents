@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-scratch-guard-advisory.sh -- selftest for plugins/dev-loop/hooks/scratch-guard-advisory.sh
+# tests/check-scratch-guard-advisory.sh -- selftest for plugins/maxine-agents/hooks/scratch-guard-advisory.sh
 # (LOOP254, #448): the PreToolUse Bash advisory that flags an unguarded scratch-variable path.
 #
 #   - guarded forms (${T:?}, ${TMPDIR:-/tmp}) are silent
@@ -15,7 +15,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/scratch-guard-advisory.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -110,7 +110,7 @@ expect_silent "\$T/ inside single quotes (documented: not expanded at hook time)
 expect_silent "variable not in the list" "$d" Bash 'echo hi > "$FOO/x"'
 expect_silent "no dollar at all" "$d" Bash 'ls -la'
 expect_silent "non-Bash tool" "$d" Edit 'echo hi > "$T/x"'
-expect_silent "no dev-loop.json (on-switch)" "${tmp:?}/off" Bash 'echo hi > "$T/x"'
+expect_silent "no maxine-agents.json (on-switch)" "${tmp:?}/off" Bash 'echo hi > "$T/x"'
 
 # custom knob: only W is listed (the invalid entries are dropped)
 expect_flag "custom knob flags \$W/x" "${tmp:?}/custom" 'echo hi > "$W/x"' '${W:?}/x'

@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/check-branch-push.sh -- selftest for plugins/dev-loop/scripts/branch-push.sh
-# and plugins/dev-loop/hooks/ensure-branch-push.sh (LOOP116).
+# tests/check-branch-push.sh -- selftest for plugins/maxine-agents/scripts/branch-push.sh
+# and plugins/maxine-agents/hooks/ensure-branch-push.sh (LOOP116).
 #
 # Hermetic: scratch bare remotes, a `git` shim on PATH that counts (and can hang
 # or fail) push calls, no network. The clock, the interval and the idle limit
@@ -18,7 +18,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 BP_REAL="$plugin_root/scripts/branch-push.sh"
 HOOK="$plugin_root/hooks/ensure-branch-push.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -134,7 +134,7 @@ mkrepo() { # name -> REPO, REMOTE
         git push -q origin main
         git remote set-head origin main >/dev/null
         mkdir .claude
-        echo '{}' >.claude/dev-loop.json
+        echo '{}' >.claude/maxine-agents.json
         echo '.claude/' >>.git/info/exclude
     )
     REPO="$d/repo"; REMOTE="$d/remote.git"
@@ -163,7 +163,7 @@ tip() { git -C "$1" rev-parse HEAD; }
 rsha() { git --git-dir="$REMOTE" rev-parse -q --verify "refs/heads/$1" 2>/dev/null; }
 bp() { ( cd "$REPO" && "${BP:-$BP_REAL}" "$@" ); }
 # shellcheck disable=SC2010 # the state directory holds only names this script writes
-statefile_count() { ls "$REPO/.git/dev-loop/branch-push/" 2>/dev/null | grep -c "^b\.$1\." ; }
+statefile_count() { ls "$REPO/.git/maxine-agents/branch-push/" 2>/dev/null | grep -c "^b\.$1\." ; }
 other_clone() { # name -> dir of a second clone of REMOTE
     git clone -q "$REMOTE" "$tmp/$1" 2>/dev/null
     git -C "$tmp/$1" config user.email o@example.invalid; git -C "$tmp/$1" config user.name other
@@ -172,11 +172,11 @@ stop_pid() { # pid -- end a process this test started, then wait (bounded) until
     [ -n "$1" ] && { kill "$1"; wait "$1"; } 2>/dev/null
     wait_until 8 dead "$1"
 }
-loop_pid() { head -1 "$REPO/.git/dev-loop/branch-push/loop.pid" 2>/dev/null; }
+loop_pid() { head -1 "$REPO/.git/maxine-agents/branch-push/loop.pid" 2>/dev/null; }
 is_loop_cmd() { case "$(ps -p "$1" -o command= 2>/dev/null)" in *"branch-push.sh loop"*) return 0 ;; *) return 1 ;; esac; }
 
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300 DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=60
-unset DEVLOOP_GUARDS_PROTECTEDBRANCHES BRANCH_PUSH_NOW BRANCH_PUSH_IDLE_EXIT_SECONDS BRANCH_PUSH_GCD
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300 MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=60
+unset MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES BRANCH_PUSH_NOW BRANCH_PUSH_IDLE_EXIT_SECONDS BRANCH_PUSH_GCD
 
 # the shipped defaults stay put; only this check exports the short overrides
 grep -q 'branchPush.timeoutSeconds 60 3600' "$BP_REAL"; report "default branchPush.timeoutSeconds is still 60" $?
@@ -209,7 +209,7 @@ check "3 an amended tip replaces the old one on the remote" "$(tip "$tmp/wt-a")"
 lastpush=$(tail -1 "$SHIM_STATE/pushes")
 check_contains "3 the amended push carries the lease on the recorded sha" "--force-with-lease=refs/heads/feat1:$old" "$lastpush"
 case "$(cat "$SHIM_STATE/pushes")" in *" --force "*|*" -f "*) report "3 no bare force was ever used" 1 ;; *) report "3 no bare force was ever used" 0 ;; esac
-check_contains "3 (S1) the replaced tip is logged: replaced <old> with <new>" "replaced $old with $(tip "$tmp/wt-a")" "$(cat "$REPO/.git/dev-loop/branch-push/log")"
+check_contains "3 (S1) the replaced tip is logged: replaced <old> with <new>" "replaced $old with $(tip "$tmp/wt-a")" "$(cat "$REPO/.git/maxine-agents/branch-push/log")"
 
 # ===== 4. remote moved by someone else -> not overwritten, diverged, sticky =====
 other_clone other4
@@ -242,7 +242,7 @@ check "5 an existing remote name with other history is not overwritten" "$theirs
 check_contains "5 and the branch reads not-adopted" "state=not-adopted" "$(bp status | grep 'feat5 ')"
 
 # ===== 6. protected, default, detached, nothing ahead =====
-export DEVLOOP_GUARDS_PROTECTEDBRANCHES='["main","prot"]'
+export MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["main","prot"]'
 wt "$tmp/wt-prot" prot
 git -C "$REPO" worktree add -q "$tmp/wt-empty" -b feat-empty main 2>/dev/null
 commit_in "$REPO" "local commit on the default branch"
@@ -253,7 +253,7 @@ check_empty "6 a protected branch is never pushed" "$(rsha prot)"
 check "6 the default branch is never pushed" "$(git --git-dir="$REMOTE" rev-parse refs/heads/main)" "$(git -C "$REPO" rev-parse HEAD~1)"
 check_empty "6 a branch with nothing ahead of the default is skipped" "$(rsha feat-empty)"
 if git --git-dir="$REMOTE" cat-file -e "$(tip "$tmp/wt-det")" 2>/dev/null; then report "6 a detached worktree is skipped (its commit is not on the remote)" 1; else report "6 a detached worktree is skipped (its commit is not on the remote)" 0; fi
-unset DEVLOOP_GUARDS_PROTECTEDBRANCHES
+unset MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES
 
 # ===== 7. main checkout + a linked worktree whose path has a space =====
 git -C "$REPO" checkout -q -b feat7m
@@ -267,7 +267,7 @@ check "7 the linked worktree (path with a space) is pushed too" "$(tip "$tmp/wt 
 wt "$tmp/wt-8" feat8
 set_mode hang
 rm -f "$SHIM_STATE/hang.child" "$SHIM_STATE/hang.self"
-DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=2 bp tick; rc=$?
+MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=2 bp tick; rc=$?
 check "8 tick returns 0 after cutting the push" 0 "$rc"
 check_empty "8 the hung push left nothing on the remote" "$(rsha feat8)"
 check_contains "8 the failure is recorded with its class" "timeout" "$(bp status)"
@@ -325,7 +325,7 @@ theirsff=$(rsha feat-ff)
 wt "$tmp/wt-ff" feat-ff
 set_mode hangls
 rm -f "$SHIM_STATE/hang.child" "$SHIM_STATE/hang.self"
-DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=2 bp tick; rc=$?
+MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=2 bp tick; rc=$?
 check "F1f a hanging ls-remote: tick returns 0" 0 "$rc"
 check "F1f ... the foreign tip is untouched" "$theirsff" "$(rsha feat-ff)"
 check_contains "F1f ... the failure is recorded with class timeout" "feat-ff" "$(bp status | grep 'timeout')"
@@ -342,11 +342,11 @@ check "F2a no refs/remotes/origin/HEAD, protected name exists on the remote: the
 mkrepo f2b
 git -C "$REPO" remote set-head origin -d >/dev/null 2>&1
 wt "$tmp/f2b/wt" feat-f2b
-out=$(DEVLOOP_GUARDS_PROTECTEDBRANCHES='["nothing"]' bp check); rc=$?
+out=$(MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["nothing"]' bp check); rc=$?
 check "F2b no HEAD and no protected name on the remote: check exits 1" 1 "$rc"
 check_contains "F2b ... with one line and the set-head hint" "git remote set-head origin -a" "$out"
 check "F2b ... exactly one line" 1 "$(printf '%s\n' "$out" | grep -c .)"
-DEVLOOP_GUARDS_PROTECTEDBRANCHES='["nothing"]' bp tick
+MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["nothing"]' bp tick
 check_empty "F2b ... and nothing is pushed" "$(rsha feat-f2b)"
 mkrepo f2c
 git -C "$REPO" remote remove origin
@@ -374,7 +374,7 @@ check "F3c an old tip on a branch that has an ok record is still handled" "$(tip
 
 # ===== F5: protected names are exact =====
 mkrepo f5
-export DEVLOOP_GUARDS_PROTECTEDBRANCHES='["main","rel"]'
+export MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["main","rel"]'
 git -C "$REPO" worktree add -q "$tmp/f5/wt-rel" -b rel main 2>/dev/null
 commit_in "$tmp/f5/wt-rel" "on the protected rel"
 git -C "$REPO" worktree add -q "$tmp/f5/wt-rel1" -b rel-1 main 2>/dev/null
@@ -385,34 +385,34 @@ bp tick
 check_empty "F5 the protected name 'rel' is never pushed" "$(rsha rel)"
 check "F5 'rel-1' (the protected name is only a prefix) is pushed" "$(tip "$tmp/f5/wt-rel1")" "$(rsha rel-1)"
 check "F5 'main-fix' (the protected name is only a prefix) is pushed" "$(tip "$tmp/f5/wt-mf")" "$(rsha main-fix)"
-unset DEVLOOP_GUARDS_PROTECTEDBRANCHES
+unset MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES
 REPO="$MAINREPO"; REMOTE="$MAINREMOTE"
 
 # ===== 9. off switches =====
 wt "$tmp/wt-9" feat9
 before=$(pushes)
-DEVLOOP_BRANCHPUSH_INTERVALSECONDS=0 bp tick
+MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=0 bp tick
 check_empty "9 interval 0: tick pushes nothing" "$(rsha feat9)"
 check "9 interval 0: no push call" "$before" "$(pushes)"
-rm -f "$REPO/.git/dev-loop/branch-push/loop.pid"
-DEVLOOP_BRANCHPUSH_INTERVALSECONDS=0 bp ensure
-[ -f "$REPO/.git/dev-loop/branch-push/loop.pid" ] && report "9 interval 0: ensure starts no loop" 1 || report "9 interval 0: ensure starts no loop" 0
-out=$( (cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=0 "$HOOK" full) 2>&1); rc=$?
+rm -f "$REPO/.git/maxine-agents/branch-push/loop.pid"
+MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=0 bp ensure
+[ -f "$REPO/.git/maxine-agents/branch-push/loop.pid" ] && report "9 interval 0: ensure starts no loop" 1 || report "9 interval 0: ensure starts no loop" 0
+out=$( (cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=0 "$HOOK" full) 2>&1); rc=$?
 check "9 interval 0: the hook exits 0" 0 "$rc"
 check_empty "9 interval 0: the hook prints nothing" "$out"
-[ -f "$REPO/.git/dev-loop/branch-push/loop.pid" ] && report "9 interval 0: the hook starts no loop" 1 || report "9 interval 0: the hook starts no loop" 0
+[ -f "$REPO/.git/maxine-agents/branch-push/loop.pid" ] && report "9 interval 0: the hook starts no loop" 1 || report "9 interval 0: the hook starts no loop" 0
 NO_BASELINE=1 mkrepo off-repo
-echo '{"enabled": false}' >"$REPO/.claude/dev-loop.json"
+echo '{"enabled": false}' >"$REPO/.claude/maxine-agents.json"
 out=$( (cd "$REPO" && "$HOOK" full) 2>&1); rc=$?
 check "9 loop disabled for the repo: the hook exits 0" 0 "$rc"
 check_empty "9 loop disabled for the repo: the hook prints nothing" "$out"
-[ -d "$REPO/.git/dev-loop" ] && report "9 loop disabled for the repo: nothing created" 1 || report "9 loop disabled for the repo: nothing created" 0
+[ -d "$REPO/.git/maxine-agents" ] && report "9 loop disabled for the repo: nothing created" 1 || report "9 loop disabled for the repo: nothing created" 0
 REPO="$MAINREPO"; REMOTE="$MAINREMOTE"
 bp tick
 check "9 (interval restored) the pending branch is pushed" "$(tip "$tmp/wt-9")" "$(rsha feat9)"
 
 # ===== 10. ensure: one loop, stale records replaced =====
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=60
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=60
 bp ensure
 p1=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $p1"
@@ -421,7 +421,7 @@ bp ensure
 check "10 a second ensure starts none" "$p1" "$(loop_pid)"
 stop_pid "$p1"
 ( : ) & deadpid=$!; wait "$deadpid" 2>/dev/null
-echo "$deadpid" >"$REPO/.git/dev-loop/branch-push/loop.pid"
+echo "$deadpid" >"$REPO/.git/maxine-agents/branch-push/loop.pid"
 bp ensure
 p2=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $p2"
@@ -430,7 +430,7 @@ stop_pid "$p2"
 # shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 300 </dev/null >/dev/null 2>&1 & notloop=$!
 PIDS_TO_END="$PIDS_TO_END $notloop"
-echo "$notloop" >"$REPO/.git/dev-loop/branch-push/loop.pid"
+echo "$notloop" >"$REPO/.git/maxine-agents/branch-push/loop.pid"
 bp ensure
 p3=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $p3"
@@ -440,8 +440,8 @@ stop_pid "$notloop"
 stop_pid "$p3"
 
 # ===== 11. the loop pushes with no tick call and exits when idle =====
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=1 BRANCH_PUSH_IDLE_EXIT_SECONDS=6
-rm -f "$REPO/.git/dev-loop/branch-push/loop.pid"
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=1 BRANCH_PUSH_IDLE_EXIT_SECONDS=6
+rm -f "$REPO/.git/maxine-agents/branch-push/loop.pid"
 bp ensure
 p4=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $p4"
@@ -450,9 +450,9 @@ newtip=$(tip "$tmp/wt-8")
 remote_has() { [ "$(rsha feat8)" = "$newtip" ]; }
 if wait_until 30 remote_has; then report "11 a commit made after ensure reaches the remote with no tick call" 0; else report "11 a commit made after ensure reaches the remote with no tick call" 1; fi
 if wait_until 40 dead "$p4"; then report "11 the loop exits after the idle limit" 0; else report "11 the loop exits after the idle limit" 1; stop_pid "$p4"; fi
-[ -f "$REPO/.git/dev-loop/branch-push/loop.pid" ] && report "11 and removes its record" 1 || report "11 and removes its record" 0
+[ -f "$REPO/.git/maxine-agents/branch-push/loop.pid" ] && report "11 and removes its record" 1 || report "11 and removes its record" 0
 unset BRANCH_PUSH_IDLE_EXIT_SECONDS
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 
 # ===== 12. nothing dirty in any worktree =====
 dirty=""
@@ -485,8 +485,8 @@ BRANCH_PUSH_NOW=$((real_now + 700)) bp tick
 out=$(BRANCH_PUSH_NOW=$((real_now + 700)) bp check); rc=$?
 check "13 after the push succeeds check is silent again: exit 0" 0 "$rc"
 check_empty "13 and prints nothing" "$out"
-out=$(cd "$REPO" && chmod 000 .git/dev-loop/branch-push 2>/dev/null; "$BP_REAL" check 2>&1); rc=$?
-chmod 755 "$REPO/.git/dev-loop/branch-push" 2>/dev/null
+out=$(cd "$REPO" && chmod 000 .git/maxine-agents/branch-push 2>/dev/null; "$BP_REAL" check 2>&1); rc=$?
+chmod 755 "$REPO/.git/maxine-agents/branch-push" 2>/dev/null
 if [ "$(id -u)" != "0" ]; then check "13 an unwritable state dir is reported by check (exit 1)" 1 "$rc"; fi
 # no remote at all: nothing to do, check silent
 mkrepo noremote-repo
@@ -499,8 +499,8 @@ check_contains "13 status says why" "no remote named" "$(bp status)"
 REPO="$MAINREPO"; REMOTE="$MAINREMOTE"
 
 # ===== 14. the hook =====
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=60
-rm -f "$REPO/.git/dev-loop/branch-push/loop.pid"
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=60
+rm -f "$REPO/.git/maxine-agents/branch-push/loop.pid"
 bounded() { perl -e 'alarm 10; exec @ARGV' "$@"; }
 out=$( (cd "$REPO" && bounded "$HOOK" full) 2>&1); rc=$?
 check "14 SessionStart: the hook returns (does not hang on the loop's streams), exit 0" 0 "$rc"
@@ -539,24 +539,24 @@ done
 # shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 300 </dev/null >/dev/null 2>&1 & fastpid=$!
 PIDS_TO_END="$PIDS_TO_END $fastpid"
-mkdir -p "$REPO/.git/dev-loop/branch-push"
-echo "$fastpid" >"$REPO/.git/dev-loop/branch-push/loop.pid"
+mkdir -p "$REPO/.git/maxine-agents/branch-push"
+echo "$fastpid" >"$REPO/.git/maxine-agents/branch-push/loop.pid"
 (cd "$REPO" && PATH="$procshim:$PATH" "$HOOK") >/dev/null 2>&1
 check_empty "14 (F4) fast path with a live pid: no cat/sed/jq/python/perl/dirname/grep/awk/tr/head/ps ran" "$(cat "$procs")"
 (cd "$REPO" && PATH="$procshim:$PATH" "$HOOK" full) >/dev/null 2>&1
 if [ -s "$procs" ]; then report "14 (F4) non-vacuous: the 'full' path does run helper processes" 0; else report "14 (F4) non-vacuous: the 'full' path does run helper processes" 1; fi
 stop_pid "$fastpid"
-rm -f "$REPO/.git/dev-loop/branch-push/loop.pid"
+rm -f "$REPO/.git/maxine-agents/branch-push/loop.pid"
 # script missing
 rm -f "$stub/scripts/branch-push.sh"
 out=$( (cd "$REPO" && "$stub/hooks/ensure-branch-push.sh" full) 2>&1); rc=$?
 check "14 script missing: the hook exits 0" 0 "$rc"
 check_empty "14 and prints nothing" "$out"
 # a foreign repo (outside this repo's jurisdiction): nothing started
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 
 # ===== 14b. review fixes (LOOP116) =====
-log_of() { cat "$REPO/.git/dev-loop/branch-push/log" 2>/dev/null; }
+log_of() { cat "$REPO/.git/maxine-agents/branch-push/log" 2>/dev/null; }
 past() { echo $(( $(date +%s) + $1 )); }
 
 # --- S8: first tick of a clone records baselines and pushes nothing --------------
@@ -697,13 +697,13 @@ check_contains "S3 ... SSH_ASKPASS_REQUIRE=never" "askpass=never" "$(tail -1 "$S
 mkrepo s3b
 wt "$tmp/s3b/wt" feat-s3b
 set_mode fail
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=1 BRANCH_PUSH_IDLE_EXIT_SECONDS=5
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=1 BRANCH_PUSH_IDLE_EXIT_SECONDS=5
 bp ensure
 lp=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $lp"
 if wait_until 25 dead "$lp"; then report "S3 a loop whose only work is a failing push exits at the idle limit (retries are not activity)" 0; else report "S3 a loop whose only work is a failing push exits at the idle limit (retries are not activity)" 1; stop_pid "$lp"; fi
 unset BRANCH_PUSH_IDLE_EXIT_SECONDS
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 set_mode normal
 
 # --- S4: tags and submodules are never published by the timer --------------------
@@ -720,20 +720,20 @@ check_contains "S4 ... and --recurse-submodules=no" "--recurse-submodules=no" "$
 # --- S5: a stale lock is taken whatever its pid; one taker wins -------------------
 mkrepo s5
 wt "$tmp/s5/wt" feat-s5
-mkdir -p "$REPO/.git/dev-loop/branch-push/tick.lock"
+mkdir -p "$REPO/.git/maxine-agents/branch-push/tick.lock"
 # shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 600 </dev/null >/dev/null 2>&1 & reused=$!
 PIDS_TO_END="$PIDS_TO_END $reused"
-echo "$reused" >"$REPO/.git/dev-loop/branch-push/tick.lock/pid"
+echo "$reused" >"$REPO/.git/maxine-agents/branch-push/tick.lock/pid"
 bp tick
 check_empty "S5 a lock held by a live pid and touched just now still blocks a tick" "$(rsha feat-s5)"
-touch -t 200001010000 "$REPO/.git/dev-loop/branch-push/tick.lock"
+touch -t 200001010000 "$REPO/.git/maxine-agents/branch-push/tick.lock"
 bp tick
 check "S5 the same lock, untouched for longer than the bound, is taken over although its pid is alive" "$(tip "$tmp/s5/wt")" "$(rsha feat-s5)"
 stop_pid "$reused"
-[ -d "$REPO/.git/dev-loop/branch-push/tick.lock" ] && report "S5 the lock is released after the tick" 1 || report "S5 the lock is released after the tick" 0
+[ -d "$REPO/.git/maxine-agents/branch-push/tick.lock" ] && report "S5 the lock is released after the tick" 1 || report "S5 the lock is released after the tick" 0
 # shellcheck disable=SC2010 # the state directory holds only names this script writes
-ls "$REPO/.git/dev-loop/branch-push/" | grep -q 'tick.lock.stale' && report "S5 no stale-lock leftovers" 1 || report "S5 no stale-lock leftovers" 0
+ls "$REPO/.git/maxine-agents/branch-push/" | grep -q 'tick.lock.stale' && report "S5 no stale-lock leftovers" 1 || report "S5 no stale-lock leftovers" 0
 
 # --- S6: the detached loop holds none of its starter's file descriptors ------------
 mkrepo s6
@@ -742,7 +742,7 @@ rm -f "$tmp/s6.done"
 ( cat "$tmp/s6.fifo" >/dev/null; echo "done" >"$tmp/s6.done" ) &
 s6rd=$!
 PIDS_TO_END="$PIDS_TO_END $s6rd"
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=60
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=60
 ( cd "$REPO" && "$BP_REAL" ensure 3>"$tmp/s6.fifo" )
 lp=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $lp"
@@ -750,7 +750,7 @@ s6_done() { [ -f "$tmp/s6.done" ]; }
 if wait_until 8 s6_done; then report "S6 the loop inherited no fd 3 from its starter (a reader of fd 3 saw EOF)" 0; else report "S6 the loop inherited no fd 3 from its starter (a reader of fd 3 saw EOF)" 1; fi
 stop_pid "$lp"
 wait_until 5 s6_done
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 
 # --- S7: a dangling origin/HEAD is not a default branch ---------------------------
 mkrepo s7
@@ -766,18 +766,18 @@ check "S7 ... and check says so (exit 1)" 1 "$rc"
 check_contains "S7 ... with the set-head hint" "git remote set-head origin -a" "$out"
 
 # --- S9: other selftests start no detached loops -----------------------------------
-got=$(env -u DEVLOOP_HERMETIC_GIT -u DEVLOOP_BRANCHPUSH_INTERVALSECONDS /bin/bash -c '. "$1"; printf %s "${DEVLOOP_BRANCHPUSH_INTERVALSECONDS-unset}"' _ "$script_dir/lib/hermetic-git.sh")
+got=$(env -u MAXINE_AGENTS_HERMETIC_GIT -u MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS /bin/bash -c '. "$1"; printf %s "${MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS-unset}"' _ "$script_dir/lib/hermetic-git.sh")
 check "S9 tests/lib/hermetic-git.sh switches the timer off for every selftest" "0" "$got"
 
 # --- N1: numbers with a leading zero or too large -----------------------------------
 mkrepo n1
 wt "$tmp/n1/wt" feat-n1
-err=$( cd "$REPO" && DEVLOOP_BRANCHPUSH_MAXTIPAGEDAYS=09 DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=99999999999999999999 "$BP_REAL" tick 2>&1 >/dev/null ); rc=$?
+err=$( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_MAXTIPAGEDAYS=09 MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=99999999999999999999 "$BP_REAL" tick 2>&1 >/dev/null ); rc=$?
 check "N1 maxTipAgeDays=09 and an enormous timeout: tick exits 0" 0 "$rc"
 check_empty "N1 ... with no arithmetic error" "$err"
 check "N1 ... and pushes" "$(tip "$tmp/n1/wt")" "$(rsha feat-n1)"
 commit_in "$tmp/n1/wt" "again"
-err=$( cd "$REPO" && DEVLOOP_BRANCHPUSH_INTERVALSECONDS=08 BRANCH_PUSH_NOW=$(past 100000) "$BP_REAL" check 2>&1 ); rc=$?
+err=$( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=08 BRANCH_PUSH_NOW=$(past 100000) "$BP_REAL" check 2>&1 ); rc=$?
 case "$err" in *"too great"*|*"syntax error"*|*"value"*) report "N1 intervalSeconds=08: check has no arithmetic error ([$err])" 1 ;; *) report "N1 intervalSeconds=08: check has no arithmetic error" 0 ;; esac
 check_contains "N1 ... and reports the stale branch" "feat-n1" "$err"
 
@@ -795,8 +795,8 @@ check "N2 ... the real worktree is still pushed" "$(tip "$tmp/n2/wt-real")" "$(r
 
 # --- B1: the detached loop re-reads the config on every pass --------------------------
 cfg_loop() { # json -> starts a loop through the hook (which exports the config cache)
-    printf '%s\n' "$1" >"$REPO/.claude/dev-loop.json"
-    ( unset DEVLOOP_BRANCHPUSH_INTERVALSECONDS; export BRANCH_PUSH_IDLE_EXIT_SECONDS=60; cd "$REPO" && "$HOOK" full </dev/null >/dev/null 2>&1 )
+    printf '%s\n' "$1" >"$REPO/.claude/maxine-agents.json"
+    ( unset MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS; export BRANCH_PUSH_IDLE_EXIT_SECONDS=60; cd "$REPO" && "$HOOK" full </dev/null >/dev/null 2>&1 )
     CFGLP=$(loop_pid)
     PIDS_TO_END="$PIDS_TO_END $CFGLP"
 }
@@ -809,7 +809,7 @@ cfg_loop '{"branchPush":{"intervalSeconds":1}}'
 if loop_at; then report "B1 the hook started a loop" 0; else report "B1 the hook started a loop" 1; fi
 remote_ok() { [ -n "$(rsha b1-ok)" ]; }
 wait_until 6 remote_ok
-echo '{"branchPush":{"intervalSeconds":1},"guards":{"protectedBranches":["main","b1-secret"]}}' >"$REPO/.claude/dev-loop.json"
+echo '{"branchPush":{"intervalSeconds":1},"guards":{"protectedBranches":["main","b1-secret"]}}' >"$REPO/.claude/maxine-agents.json"
 sleep 2.5
 commit_in "$tmp/b1/wt-sec" "work on a branch protected after the loop started"
 commit_in "$tmp/b1/wt-ok" "ok follow-up"
@@ -824,7 +824,7 @@ wt "$tmp/b1b/wt" b1b-feat
 cfg_loop '{"branchPush":{"intervalSeconds":1}}'
 remote_b1b() { [ -n "$(rsha b1b-feat)" ]; }
 wait_until 6 remote_b1b
-echo '{"branchPush":{"intervalSeconds":0}}' >"$REPO/.claude/dev-loop.json"
+echo '{"branchPush":{"intervalSeconds":0}}' >"$REPO/.claude/maxine-agents.json"
 sleep 2.5
 commit_in "$tmp/b1b/wt" "after the off switch"
 if wait_until 8 dead "$CFGLP"; then report "B1 intervalSeconds set to 0 stops a running loop" 0; else report "B1 intervalSeconds set to 0 stops a running loop" 1; stop_pid "$CFGLP"; fi
@@ -834,7 +834,7 @@ wt "$tmp/b1c/wt" b1c-feat
 cfg_loop '{"branchPush":{"intervalSeconds":1}}'
 remote_b1c() { [ -n "$(rsha b1c-feat)" ]; }
 wait_until 6 remote_b1c
-echo '{"enabled":false,"branchPush":{"intervalSeconds":1}}' >"$REPO/.claude/dev-loop.json"
+echo '{"enabled":false,"branchPush":{"intervalSeconds":1}}' >"$REPO/.claude/maxine-agents.json"
 sleep 2.5
 commit_in "$tmp/b1c/wt" "after enabled:false"
 if wait_until 8 dead "$CFGLP"; then report "B1 enabled:false stops a running loop" 0; else report "B1 enabled:false stops a running loop" 1; stop_pid "$CFGLP"; fi
@@ -856,7 +856,7 @@ commit_in "$tmp/nb1/wt2" "second attempt"
 bp tick
 check "NB1 branch -D and the same name again: the old tip is NOT replaced on the remote" "$nb1x" "$(rsha fix-42)"
 check_contains "NB1 ... the branch reads diverged" "state=diverged" "$(bp status | grep 'fix-42 ')"
-case "$(cat "$REPO/.git/dev-loop/branch-push/log")" in *"replaced $nb1x"*) report "NB1 ... and nothing was logged as replaced" 1 ;; *) report "NB1 ... and nothing was logged as replaced" 0 ;; esac
+case "$(cat "$REPO/.git/maxine-agents/branch-push/log")" in *"replaced $nb1x"*) report "NB1 ... and nothing was logged as replaced" 1 ;; *) report "NB1 ... and nothing was logged as replaced" 0 ;; esac
 
 # --- NS1: the first-tick baseline covers every local branch ------------------------
 NO_BASELINE=1 mkrepo ns1
@@ -893,7 +893,7 @@ check "NS2 ... and check is silent (exit 0)" 0 "$rc"
 # --- NS3: a pre-push hook gets its own bound and learns it is a timer push ----------
 mkrepo ns3
 mkdir -p "$REPO/.githooks"
-printf '#!/bin/sh\nsleep 4\necho "timer=$DEVLOOP_BRANCH_PUSH" >>"%s/ns3-hook-ran"\nexit 0\n' "$tmp" >"$REPO/.githooks/pre-push"
+printf '#!/bin/sh\nsleep 4\necho "timer=$MAXINE_AGENTS_BRANCH_PUSH" >>"%s/ns3-hook-ran"\nexit 0\n' "$tmp" >"$REPO/.githooks/pre-push"
 chmod +x "$REPO/.githooks/pre-push"
 git -C "$REPO" add .githooks
 git -C "$REPO" commit -q -m "tracked hooks"
@@ -902,14 +902,14 @@ git -C "$REPO" remote set-head origin main >/dev/null
 git -C "$REPO" config core.hooksPath .githooks
 rm -f "$tmp/ns3-hook-ran"
 wt "$tmp/ns3/wt" feat-ns3
-DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=2 DEVLOOP_BRANCHPUSH_HOOKTIMEOUTSECONDS=30 bp_gitdir tick
+MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=2 MAXINE_AGENTS_BRANCHPUSH_HOOKTIMEOUTSECONDS=30 bp_gitdir tick
 check "NS3 a slow pre-push hook is bounded by branchPush.hookTimeoutSeconds, not timeoutSeconds: the push goes through" "$(tip "$tmp/ns3/wt")" "$(rsha feat-ns3)"
-check_contains "NS3 ... the hook sees DEVLOOP_BRANCH_PUSH=1" "timer=1" "$(cat "$tmp/ns3-hook-ran" 2>/dev/null)"
+check_contains "NS3 ... the hook sees MAXINE_AGENTS_BRANCH_PUSH=1" "timer=1" "$(cat "$tmp/ns3-hook-ran" 2>/dev/null)"
 wt "$tmp/ns3/wt2" feat-ns3b
 base=$(date +%s)
-DEVLOOP_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
-BRANCH_PUSH_NOW=$((base + 700)) DEVLOOP_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
-BRANCH_PUSH_NOW=$((base + 1900)) DEVLOOP_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
+MAXINE_AGENTS_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
+BRANCH_PUSH_NOW=$((base + 700)) MAXINE_AGENTS_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
+BRANCH_PUSH_NOW=$((base + 1900)) MAXINE_AGENTS_BRANCHPUSH_HOOKTIMEOUTSECONDS=2 bp_gitdir tick
 check_contains "NS3 a hook that keeps running past its bound is stalled after three tries (not retried forever)" "state=stalled" "$(bp status | grep 'feat-ns3b ')"
 
 # --- J4: network failures back off (capped) and are never stalled ---------------------
@@ -938,7 +938,7 @@ for v in a b; do
     cp "$plugin_root"/lib/*.sh "$plugin_root"/lib/*.awk "$tmp/ns4$v/lib/" 2>/dev/null
     cp "$plugin_root/defaults.json" "$tmp/ns4$v/"
 done
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=1
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=1
 ( cd "$REPO" && "$tmp/ns4a/scripts/branch-push.sh" ensure )
 n4a=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $n4a"
 ( cd "$REPO" && "$tmp/ns4b/scripts/branch-push.sh" ensure )
@@ -946,22 +946,22 @@ n4b=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $n4b"
 if [ "$n4a" != "$n4b" ] && [ -n "$n4b" ] && alive "$n4b" && wait_until 8 dead "$n4a"; then report "NS4 ensure from another script replaces the running loop (the old one is gone)" 0; else report "NS4 ensure from another script replaces the running loop (a [$n4a] b [$n4b])" 1; stop_pid "$n4a"; fi
 echo "# updated" >>"$tmp/ns4b/scripts/branch-push.sh"
 if wait_until 10 dead "$n4b"; then report "NS4 a loop whose script file changed exits at the top of its next pass" 0; else report "NS4 a loop whose script file changed exits at the top of its next pass" 1; stop_pid "$n4b"; fi
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 
 # --- nit: the lock carries its holder's bound ---------------------------------------
 mkrepo lk
 wt "$tmp/lk/wt" feat-lk
-mkdir -p "$REPO/.git/dev-loop/branch-push/tick.lock"
+mkdir -p "$REPO/.git/maxine-agents/branch-push/tick.lock"
 # shellcheck disable=SC2217 # the background sleep is detached from the check's stdin
 sleep 600 </dev/null >/dev/null 2>&1 & lkpid=$!
 PIDS_TO_END="$PIDS_TO_END $lkpid"
-echo "$lkpid" >"$REPO/.git/dev-loop/branch-push/tick.lock/pid"
-echo 99999999999 >"$REPO/.git/dev-loop/branch-push/tick.lock/bound"
-touch -t 200001010000 "$REPO/.git/dev-loop/branch-push/tick.lock"
+echo "$lkpid" >"$REPO/.git/maxine-agents/branch-push/tick.lock/pid"
+echo 99999999999 >"$REPO/.git/maxine-agents/branch-push/tick.lock/bound"
+touch -t 200001010000 "$REPO/.git/maxine-agents/branch-push/tick.lock"
 bp tick
 check_empty "lock: an old lock whose HOLDER's recorded bound is not over is respected" "$(rsha feat-lk)"
-echo 60 >"$REPO/.git/dev-loop/branch-push/tick.lock/bound"
-touch -t 200001010000 "$REPO/.git/dev-loop/branch-push/tick.lock"
+echo 60 >"$REPO/.git/maxine-agents/branch-push/tick.lock/bound"
+touch -t 200001010000 "$REPO/.git/maxine-agents/branch-push/tick.lock"
 bp tick
 check "lock: ... and taken over once that bound has passed" "$(tip "$tmp/lk/wt")" "$(rsha feat-lk)"
 stop_pid "$lkpid"
@@ -1040,19 +1040,19 @@ mkrepo r3s2a
 R3A="$REPO"
 mkrepo r3s2b
 R3B="$REPO"
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=30
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=30
 REPO="$R3B"; bp ensure
 r3pb=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $r3pb"
-mkdir -p "$R3A/.git/dev-loop/branch-push"
-echo "$r3pb" >"$R3A/.git/dev-loop/branch-push/loop.pid"
-printf '/old/plugin/version/branch-push.sh\n123\n' >"$R3A/.git/dev-loop/branch-push/loop.script"
+mkdir -p "$R3A/.git/maxine-agents/branch-push"
+echo "$r3pb" >"$R3A/.git/maxine-agents/branch-push/loop.pid"
+printf '/old/plugin/version/branch-push.sh\n123\n' >"$R3A/.git/maxine-agents/branch-push/loop.script"
 REPO="$R3A"; bp ensure
 r3pa=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $r3pa"
 sleep 1
 alive "$r3pb" && report "R3-S2 a stale record naming another clone's loop does not get that loop killed by ensure" 0 || report "R3-S2 a stale record naming another clone's loop does not get that loop killed by ensure" 1
 if [ -n "$r3pa" ] && [ "$r3pa" != "$r3pb" ] && alive "$r3pa"; then report "R3-S2 ... and clone A starts a loop of its own" 0; else report "R3-S2 ... and clone A starts a loop of its own (pid [$r3pa])" 1; fi
 stop_pid "$r3pa"; stop_pid "$r3pb"
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 REPO="$MAINREPO"; REMOTE="$MAINREMOTE"
 
 # ===== 14e. review round 4 (LOOP116) =====
@@ -1082,12 +1082,12 @@ check "R4 a fast-forwarded rebase pick of a colleague's commit does not adopt th
 
 # --- the baseline set failing closed: marker present, baseline.shas gone ----------------
 mkrepo r4b
-rm -f "$REPO/.git/dev-loop/branch-push/baseline.shas"
+rm -f "$REPO/.git/maxine-agents/branch-push/baseline.shas"
 git -C "$REPO" worktree add -q "$tmp/r4b/wt" -b r4b-new main 2>/dev/null
 commit_in "$tmp/r4b/wt" "work that predates the re-baseline"
 bp tick
 check_empty "R4 a lost baseline.shas is rebuilt, and nothing never-pushed is published on that pass" "$(rsha r4b-new)"
-[ -s "$REPO/.git/dev-loop/branch-push/baseline.shas" ] && report "R4 ... baseline.shas exists again" 0 || report "R4 ... baseline.shas exists again" 1
+[ -s "$REPO/.git/maxine-agents/branch-push/baseline.shas" ] && report "R4 ... baseline.shas exists again" 0 || report "R4 ... baseline.shas exists again" 1
 commit_in "$tmp/r4b/wt" "after the re-baseline"
 bp tick
 check "R4 ... and a commit made after it is pushed" "$(tip "$tmp/r4b/wt")" "$(rsha r4b-new)"
@@ -1103,7 +1103,7 @@ cp "$plugin_root"/lib/*.sh "$plugin_root"/lib/*.awk "$tmp/r4c-old/lib/" 2>/dev/n
 cp "$plugin_root/defaults.json" "$tmp/r4c-old/"
 echo "# an older version" >>"$tmp/r4c-old/scripts/branch-push.sh"
 wt "$tmp/r4c/wt" feat-r4c
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=1
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=1
 ( cd "$REPO" && "$tmp/r4c-old/scripts/branch-push.sh" ensure )
 r4old=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $r4old"
 r4_hook_started() { [ -f "$tmp/r4c-hook" ]; }
@@ -1115,7 +1115,7 @@ r4new=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $r4new"
 if [ $((e - s)) -le 2 ]; then report "R4 the hook path replaces a loop in the middle of a push without waiting for it (took $((e - s))s)" 0; else report "R4 the hook path replaces a loop in the middle of a push without waiting for it (took $((e - s))s)" 1; fi
 if [ -n "$r4new" ] && [ "$r4new" != "$r4old" ] && alive "$r4new" && is_loop_cmd "$r4new"; then report "R4 ... and the new loop is running" 0; else report "R4 ... and the new loop is running (old [$r4old] new [$r4new])" 1; fi
 stop_pid "$r4new"; stop_pid "$r4old"
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=300
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=300
 REPO="$MAINREPO"; REMOTE="$MAINREMOTE"
 
 # ===== 15. mutation probes: one guard removed from a scratch copy, a case goes red =====
@@ -1133,12 +1133,12 @@ make_probe() { # name sed-expr -> BPP (path of the mutated copy)
 # protected-branch skip
 make_probe protected '/# GUARD:protected$/d'
 mkrepo pr-prot
-export DEVLOOP_GUARDS_PROTECTEDBRANCHES='["main","prot"]'
+export MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES='["main","prot"]'
 wt "$tmp/pr-prot/wt" prot
 BP="$BPP" bp tick
 if [ -n "$(rsha prot)" ]; then report "probe protected: without the guard a protected branch IS pushed (case 6 goes red)" 0; else report "probe protected: without the guard a protected branch IS pushed (case 6 goes red)" 1; fi
 BP="$BP_REAL" bp tick
-unset DEVLOOP_GUARDS_PROTECTEDBRANCHES
+unset MAXINE_AGENTS_GUARDS_PROTECTEDBRANCHES
 
 # the lease
 make_probe lease 's/^\( *\)lease=.*# GUARD:lease$/\1lease="--force"/'
@@ -1294,16 +1294,16 @@ if [ -n "$(rsha featwt)" ] && [ ! -f "$tmp/pr-wt-hook" ]; then report "probe wtc
 make_probe cfgreload '/# GUARD:cfgreload$/d'
 mkrepo pr-cfg
 wt "$tmp/pr-cfg/wt" featcfg
-echo '{"branchPush":{"intervalSeconds":1}}' >"$REPO/.claude/dev-loop.json"
+echo '{"branchPush":{"intervalSeconds":1}}' >"$REPO/.claude/maxine-agents.json"
 (
-    unset DEVLOOP_BRANCHPUSH_INTERVALSECONDS; export BRANCH_PUSH_IDLE_EXIT_SECONDS=60
+    unset MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS; export BRANCH_PUSH_IDLE_EXIT_SECONDS=60
     cd "$REPO" && . "$plugin_root/lib/config.sh" && devloop_enabled && "$BPP" ensure </dev/null >/dev/null 2>&1
 )
 cfglp=$(loop_pid)
 PIDS_TO_END="$PIDS_TO_END $cfglp"
 pr_cfg_remote() { [ -n "$(rsha featcfg)" ]; }
 wait_until 6 pr_cfg_remote
-echo '{"enabled":false,"branchPush":{"intervalSeconds":0}}' >"$REPO/.claude/dev-loop.json"
+echo '{"enabled":false,"branchPush":{"intervalSeconds":0}}' >"$REPO/.claude/maxine-agents.json"
 if wait_until 6 dead "$cfglp"; then report "probe cfgreload: without the per-pass re-read the loop does NOT stop on the off switch (B1 cases go red)" 1; else report "probe cfgreload: without the per-pass re-read the loop does NOT stop on the off switch (B1 cases go red)" 0; fi
 stop_pid "$cfglp"
 
@@ -1313,7 +1313,7 @@ mkrepo pr-time
 wt "$tmp/pr-time/wt" featt
 set_mode hang
 rm -f "$SHIM_STATE/hang.child" "$SHIM_STATE/hang.self"
-( cd "$REPO" && DEVLOOP_BRANCHPUSH_TIMEOUTSECONDS=2 "$BPP" tick </dev/null >/dev/null 2>&1 ) &
+( cd "$REPO" && MAXINE_AGENTS_BRANCHPUSH_TIMEOUTSECONDS=2 "$BPP" tick </dev/null >/dev/null 2>&1 ) &
 tp=$!
 PIDS_TO_END="$PIDS_TO_END $tp"
 sleep 1
@@ -1326,7 +1326,7 @@ set_mode normal
 # the single loop
 make_probe singleloop 's/^loop_alive() {$/loop_alive() { return 1;/'
 mkrepo pr-loop
-export DEVLOOP_BRANCHPUSH_INTERVALSECONDS=60
+export MAXINE_AGENTS_BRANCHPUSH_INTERVALSECONDS=60
 BP="$BPP" bp ensure
 l1=$(loop_pid); PIDS_TO_END="$PIDS_TO_END $l1"
 BP="$BPP" bp ensure

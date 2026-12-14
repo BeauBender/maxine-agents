@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-gh-rest.sh -- LOOP170: the `gh` REST transport. On a host where every GitHub GraphQL
 # call is refused (HTTP 403 "GraphQL is not available"), `gh issue|pr|label|repo ...` are dead
-# while `gh api` (REST) works. plugins/dev-loop/lib/gh-shim/gh stands in for `gh` on PATH and translates
+# while `gh api` (REST) works. plugins/maxine-agents/lib/gh-shim/gh stands in for `gh` on PATH and translates
 # the subcommand surface the plugin uses into REST calls through the REAL gh;
 # scripts/gh-transport.sh decides (probe/on/off/status/env) and lib/config.sh puts lib/gh-shim/ first on
 # PATH when the transport is `rest`.
@@ -29,22 +29,22 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 . "$script_dir/lib/no-gh-path.sh"
-# hermetic-git.sh pins DEVLOOP_GH_TRANSPORT=native for every check; this one sets its own per case
-unset DEVLOOP_GH_TRANSPORT
+# hermetic-git.sh pins MAXINE_AGENTS_GH_TRANSPORT=native for every check; this one sets its own per case
+unset MAXINE_AGENTS_GH_TRANSPORT
 
 gh_bin="$plugin_root/lib/gh-shim/gh"
 transport="$plugin_root/scripts/gh-transport.sh"
@@ -235,23 +235,23 @@ git -C "$repo" commit -q -m "fixture: initial commit"
 git -C "$repo" branch -M main
 git -C "$repo" remote add origin https://github.com/o/r.git
 git -C "$repo" checkout -q -b feature-x
-marker="$repo/.git/devloop/gh-transport-rest"
+marker="$repo/.git/maxine-agents/gh-transport-rest"
 
 # ---- helpers ------------------------------------------------------------------------------------
 slurp_seen=0
 paginate_seen=0
 # run <gh args...> -- bin/gh in the fixture repo, real gh = the fake; rc, $tmp/out, $tmp/err.
-# DEVLOOP_GH_TRANSPORT is rest unless RUN_TRANSPORT says otherwise (RUN_TRANSPORT=unset: not set)
+# MAXINE_AGENTS_GH_TRANSPORT is rest unless RUN_TRANSPORT says otherwise (RUN_TRANSPORT=unset: not set)
 run() {
     : > "$fake_log"
     (
         cd "$repo" || exit 1
         PATH="$fake_bin:$orig_path"
         if [ "${RUN_TRANSPORT-rest}" = unset ]; then
-            unset DEVLOOP_GH_TRANSPORT
+            unset MAXINE_AGENTS_GH_TRANSPORT
         else
-            DEVLOOP_GH_TRANSPORT="${RUN_TRANSPORT-rest}"
-            export DEVLOOP_GH_TRANSPORT
+            MAXINE_AGENTS_GH_TRANSPORT="${RUN_TRANSPORT-rest}"
+            export MAXINE_AGENTS_GH_TRANSPORT
         fi
         exec "$gh_bin" "$@"
     ) > "$tmp/out" 2> "$tmp/err" < /dev/null
@@ -327,7 +327,7 @@ assert_err_has() {
 
 # ===== 1. no real gh; native =========================================================================
 run_nogh() {
-    ( cd "$repo" && DEVLOOP_GH_TRANSPORT=rest PATH="$DEVLOOP_PATH_SANS_GH" "$gh_bin" "$@" ) > "$tmp/out" 2> "$tmp/err" < /dev/null
+    ( cd "$repo" && MAXINE_AGENTS_GH_TRANSPORT=rest PATH="$MAXINE_AGENTS_PATH_SANS_GH" "$gh_bin" "$@" ) > "$tmp/out" 2> "$tmp/err" < /dev/null
     rc=$?
 }
 run_nogh issue list
@@ -343,14 +343,14 @@ assert_call 1 "1 native: even a translatable command is a plain exec" "$(J issue
 # ===== 1b. when it translates: rest always, native never, unset/auto = lib/config.sh's decision =====
 # (the safety net: a bin/ that reaches PATH some other way never takes over a gh that works)
 rm -f "$marker"
-rm -f "$repo/.claude/dev-loop.json"
+rm -f "$repo/.claude/maxine-agents.json"
 RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset, no marker, no config: the real gh, argv unchanged" "$(J issue close 12 -R o/r)"
 RUN_TRANSPORT=auto run issue close 12 -R o/r
 assert_call 1 "1b auto, no marker, no config: the real gh, argv unchanged" "$(J issue close 12 -R o/r)"
 RUN_TRANSPORT=rest run issue close 12 -R o/r
 assert_call 1 "1b rest: translated whatever the marker says" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
-mkdir -p "$repo/.git/devloop"
+mkdir -p "$repo/.git/maxine-agents"
 : > "$marker"
 RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset with the marker: translated" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
@@ -360,10 +360,10 @@ RUN_TRANSPORT=native run issue close 12 -R o/r
 assert_call 1 "1b native beats the marker" "$(J issue close 12 -R o/r)"
 rm -f "$marker"
 mkdir -p "$repo/.claude"
-printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/dev-loop.json"
+printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/maxine-agents.json"
 RUN_TRANSPORT="unset" run issue close 12 -R o/r
 assert_call 1 "1b unset with gh.transport=rest in the repo config: translated" "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)"
-rm -f "$repo/.claude/dev-loop.json"
+rm -f "$repo/.claude/maxine-agents.json"
 
 # ===== 2. issue list =================================================================================
 fx_reset
@@ -834,7 +834,7 @@ for f in "$plugin_root"/scripts/*.sh "$plugin_root"/hooks/* "$plugin_root"/lib/*
     hit=$(grep -nE 'gh[[:space:]]+pr[[:space:]]+checks|--paginate' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' || true)
     [ -n "$hit" ] && bad="$bad ${f#"$plugin_root"/}:$(printf '%s' "$hit" | cut -d: -f1 | tr '\n' ',')"
 done
-[ -z "$bad" ]; report "10 pr checks: no executable gh pr checks or --paginate in plugins/dev-loop scripts, hooks, lib or bin${bad:+ (found:$bad)}" $?
+[ -z "$bad" ]; report "10 pr checks: no executable gh pr checks or --paginate in plugins/maxine-agents scripts, hooks, lib or bin${bad:+ (found:$bad)}" $?
 # the guard sees what it should: a sample is caught, a comment is not
 printf '%s\n' '# gh pr checks 4' '  x=$(gh pr checks 4 --json name)' '  y=$(gh api --paginate repos/o/r/issues)' '  z=$(gh pr view 4)' > "$tmp/c10-probe.sh"
 n=$(grep -nE 'gh[[:space:]]+pr[[:space:]]+checks|--paginate' "$tmp/c10-probe.sh" | grep -cvE '^[0-9]+:[[:space:]]*#')
@@ -1003,7 +1003,7 @@ if [ "$slurp_seen" -eq 0 ]; then r=0; else r=1; fi
 report "15 no call ever combined --slurp with --jq (gh 2.89 refuses it)" $r
 
 # ===== 16. scripts/gh-transport.sh ===================================================================
-marker="$repo/.git/devloop/gh-transport-rest"
+marker="$repo/.git/maxine-agents/gh-transport-rest"
 rm -f "$marker"
 trun() {
     ( cd "$repo" && PATH="$fake_bin:$orig_path" /bin/bash "$transport" "$@" ) > "$tmp/out" 2> "$tmp/err" < /dev/null
@@ -1013,7 +1013,7 @@ trun() {
 FAKE_GRAPHQL=blocked trun probe
 assert_rc "16 probe (blocked): exit 0" 0
 assert_out "16 probe (blocked): prints rest" "rest"
-[ -f "$marker" ]; report "16 probe (blocked): the marker is written (<git-common-dir>/devloop/gh-transport-rest)" $?
+[ -f "$marker" ]; report "16 probe (blocked): the marker is written (<git-common-dir>/maxine-agents/gh-transport-rest)" $?
 assert_call 1 "16 probe: one REAL gh api graphql call" "$(J api graphql -f 'query=query{viewer{login}}')"
 FAKE_GRAPHQL=ok trun probe
 assert_out "16 probe (ok): prints native" "native"
@@ -1033,22 +1033,22 @@ trun on
 [ -f "$marker" ]; report "16 on: writes the marker" $?
 trun status
 assert_out "16 status (marker): rest marker" "rest marker"
-DEVLOOP_GH_TRANSPORT=native trun status
+MAXINE_AGENTS_GH_TRANSPORT=native trun status
 assert_out "16 status: env beats the marker" "native env"
-DEVLOOP_GH_TRANSPORT=rest trun status
+MAXINE_AGENTS_GH_TRANSPORT=rest trun status
 assert_out "16 status: env rest" "rest env"
 trun off
 [ ! -f "$marker" ]; report "16 off: removes the marker" $?
 mkdir -p "$repo/.claude"
-printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/dev-loop.json"
+printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/maxine-agents.json"
 trun status
 assert_out "16 status: gh.transport in the repo config" "rest config"
-printf '{"gh":{"transport":"native"}}\n' > "$repo/.claude/dev-loop.json"
+printf '{"gh":{"transport":"native"}}\n' > "$repo/.claude/maxine-agents.json"
 trun on
 trun status
 assert_out "16 status: config native beats the marker" "native config"
 trun off
-rm -f "$repo/.claude/dev-loop.json"
+rm -f "$repo/.claude/maxine-agents.json"
 trun env
 case "$(cat "$tmp/out")" in
     "export PATH=\"$plugin_root/lib/gh-shim:\$PATH\"") r=0 ;;
@@ -1071,11 +1071,11 @@ cfg_ts="$repo_root/plugins/talent-scout/lib/config.sh"
 seam() {
     (
         cd "${4:-$repo}" || exit 1
-        unset DEVLOOP_GH_TRANSPORT _DEVLOOP_ROOT_CACHE _DEVLOOP_CFG_LOADED _DEVLOOP_CFG_JSON _DEVLOOP_CFG_EXISTS
-        [ -n "$2" ] && export DEVLOOP_GH_TRANSPORT="$2"
+        unset MAXINE_AGENTS_GH_TRANSPORT _MAXINE_AGENTS_ROOT_CACHE _MAXINE_AGENTS_CFG_LOADED _MAXINE_AGENTS_CFG_JSON _MAXINE_AGENTS_CFG_EXISTS
+        [ -n "$2" ] && export MAXINE_AGENTS_GH_TRANSPORT="$2"
         PATH="${SEAM_PATH:-$base_path}"
         n="${3:-1}"
-        # shellcheck source=../plugins/dev-loop/lib/config.sh # one of the three identical config.sh copies
+        # shellcheck source=../plugins/maxine-agents/lib/config.sh # one of the three identical config.sh copies
         while [ "$n" -gt 0 ]; do . "$1"; n=$((n - 1)); done
         printf '%s' "$PATH"
     )
@@ -1085,22 +1085,22 @@ base_path="$fake_bin:/usr/bin:/bin"
 got=$(seam "$cfg_dl" rest)
 [ "$got" = "$plugin_root/lib/gh-shim:$base_path" ]; report "17 rest: PATH starts with <plugin>/lib/gh-shim (got: $got)" $?
 # no real gh on PATH (the suite's gh-absent arms): the PATH stays gh-less, marker or not
-mkdir -p "$repo/.git/devloop"
+mkdir -p "$repo/.git/maxine-agents"
 : > "$marker"
-got=$(SEAM_PATH="$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" "")
-[ "$got" = "$DEVLOOP_PATH_SANS_GH" ]; report "17 marker present, no real gh on PATH: PATH unchanged (command -v gh keeps failing)" $?
-got=$(SEAM_PATH="$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" rest)
-[ "$got" = "$DEVLOOP_PATH_SANS_GH" ]; report "17 env rest, no real gh on PATH: PATH unchanged" $?
-# shellcheck source=../plugins/dev-loop/lib/config.sh
-if (cd "$repo" && PATH="$DEVLOOP_PATH_SANS_GH" && DEVLOOP_GH_TRANSPORT=rest && export DEVLOOP_GH_TRANSPORT && . "$cfg_dl" && ! command -v gh >/dev/null 2>&1); then r=0; else r=1; fi
+got=$(SEAM_PATH="$MAXINE_AGENTS_PATH_SANS_GH" seam "$cfg_dl" "")
+[ "$got" = "$MAXINE_AGENTS_PATH_SANS_GH" ]; report "17 marker present, no real gh on PATH: PATH unchanged (command -v gh keeps failing)" $?
+got=$(SEAM_PATH="$MAXINE_AGENTS_PATH_SANS_GH" seam "$cfg_dl" rest)
+[ "$got" = "$MAXINE_AGENTS_PATH_SANS_GH" ]; report "17 env rest, no real gh on PATH: PATH unchanged" $?
+# shellcheck source=../plugins/maxine-agents/lib/config.sh
+if (cd "$repo" && PATH="$MAXINE_AGENTS_PATH_SANS_GH" && MAXINE_AGENTS_GH_TRANSPORT=rest && export MAXINE_AGENTS_GH_TRANSPORT && . "$cfg_dl" && ! command -v gh >/dev/null 2>&1); then r=0; else r=1; fi
 report "17 after sourcing config.sh on a gh-less PATH, 'command -v gh' still fails" $r
 # a PATH whose only gh is a translator is gh-less too
 mkdir -p "$tmp/only-translator"
 cp "$gh_bin" "$tmp/only-translator/gh"
-got=$(SEAM_PATH="$tmp/only-translator:$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" "")
-[ "$got" = "$tmp/only-translator:$DEVLOOP_PATH_SANS_GH" ]; report "17 a translator is not a real gh: PATH unchanged" $?
-got=$(SEAM_PATH="$fake_bin:$DEVLOOP_PATH_SANS_GH" seam "$cfg_dl" "")
-[ "$got" = "$plugin_root/lib/gh-shim:$fake_bin:$DEVLOOP_PATH_SANS_GH" ]; report "17 marker present and a real gh on PATH: prepended" $?
+got=$(SEAM_PATH="$tmp/only-translator:$MAXINE_AGENTS_PATH_SANS_GH" seam "$cfg_dl" "")
+[ "$got" = "$tmp/only-translator:$MAXINE_AGENTS_PATH_SANS_GH" ]; report "17 a translator is not a real gh: PATH unchanged" $?
+got=$(SEAM_PATH="$fake_bin:$MAXINE_AGENTS_PATH_SANS_GH" seam "$cfg_dl" "")
+[ "$got" = "$plugin_root/lib/gh-shim:$fake_bin:$MAXINE_AGENTS_PATH_SANS_GH" ]; report "17 marker present and a real gh on PATH: prepended" $?
 rm -f "$marker"
 got=$(seam "$cfg_dl" native)
 [ "$got" = "$base_path" ]; report "17 native: PATH unchanged" $?
@@ -1109,7 +1109,7 @@ got=$(seam "$cfg_dl" auto)
 [ "$got" = "$base_path" ]; report "17 auto without the marker: PATH unchanged" $?
 got=$(seam "$cfg_dl" "")
 [ "$got" = "$base_path" ]; report "17 unset (auto) without the marker: PATH unchanged" $?
-mkdir -p "$repo/.git/devloop"
+mkdir -p "$repo/.git/maxine-agents"
 : > "$marker"
 got=$(seam "$cfg_dl" auto)
 [ "$got" = "$plugin_root/lib/gh-shim:$base_path" ]; report "17 auto with the marker: prepended" $?
@@ -1137,22 +1137,22 @@ rm -f "$marker"
 repo2="$tmp/repo2"
 git init -q "$repo2"
 mkdir -p "$repo2/.claude"
-printf '{"gh":{"transport":"rest"}}\n' > "$repo2/.claude/dev-loop.json"
+printf '{"gh":{"transport":"rest"}}\n' > "$repo2/.claude/maxine-agents.json"
 got=$(seam "$cfg_dl" "" 1 "$repo2")
-[ "$got" = "$plugin_root/lib/gh-shim:$base_path" ]; report "17 gh.transport=rest in .claude/dev-loop.json: prepended" $?
+[ "$got" = "$plugin_root/lib/gh-shim:$base_path" ]; report "17 gh.transport=rest in .claude/maxine-agents.json: prepended" $?
 got=$(seam "$cfg_dl" native 1 "$repo2")
 [ "$got" = "$base_path" ]; report "17 env native beats the repo config" $?
-printf '{"gh":{"transport":"native"}}\n' > "$repo2/.claude/dev-loop.json"
-mkdir -p "$repo2/.git/devloop"; : > "$repo2/.git/devloop/gh-transport-rest"
+printf '{"gh":{"transport":"native"}}\n' > "$repo2/.claude/maxine-agents.json"
+mkdir -p "$repo2/.git/maxine-agents"; : > "$repo2/.git/maxine-agents/gh-transport-rest"
 got=$(seam "$cfg_dl" "" 1 "$repo2")
 [ "$got" = "$base_path" ]; report "17 gh.transport=native in the repo config beats the marker" $?
 # sourcing must not pin the lazy caches (a script may source config.sh and cd afterwards)
-# shellcheck source=../plugins/dev-loop/lib/config.sh
-got=$(cd "$repo" && unset _DEVLOOP_ROOT_CACHE _DEVLOOP_CFG_LOADED; DEVLOOP_GH_TRANSPORT=rest; export DEVLOOP_GH_TRANSPORT; . "$cfg_dl"; printf '%s|%s' "${_DEVLOOP_ROOT_CACHE:-}" "${_DEVLOOP_CFG_LOADED:-}")
+# shellcheck source=../plugins/maxine-agents/lib/config.sh
+got=$(cd "$repo" && unset _MAXINE_AGENTS_ROOT_CACHE _MAXINE_AGENTS_CFG_LOADED; MAXINE_AGENTS_GH_TRANSPORT=rest; export MAXINE_AGENTS_GH_TRANSPORT; . "$cfg_dl"; printf '%s|%s' "${_MAXINE_AGENTS_ROOT_CACHE:-}" "${_MAXINE_AGENTS_CFG_LOADED:-}")
 [ "$got" = "|" ]; report "17 sourcing config.sh leaves the root/config caches unset (got: $got)" $?
 # the seam moved the real translator onto PATH: the whole chain, through a real command
-# shellcheck source=../plugins/dev-loop/lib/config.sh
-got=$(cd "$repo" && unset DEVLOOP_GH_TRANSPORT; DEVLOOP_GH_TRANSPORT=rest; export DEVLOOP_GH_TRANSPORT; PATH="$fake_bin:/usr/bin:/bin"; . "$cfg_dl"; : > "$fake_log"; FAKE_DIR="$tmp/none" gh issue close 12 -R o/r; echo "rc=$?")
+# shellcheck source=../plugins/maxine-agents/lib/config.sh
+got=$(cd "$repo" && unset MAXINE_AGENTS_GH_TRANSPORT; MAXINE_AGENTS_GH_TRANSPORT=rest; export MAXINE_AGENTS_GH_TRANSPORT; PATH="$fake_bin:/usr/bin:/bin"; . "$cfg_dl"; : > "$fake_log"; FAKE_DIR="$tmp/none" gh issue close 12 -R o/r; echo "rc=$?")
 case "$got" in *rc=0) r=0 ;; *) r=1 ;; esac
 call=$(call_line 1)
 [ "$call" = "$(J api repos/o/r/issues/12 -X PATCH -f state=closed)" ] && [ "$r" -eq 0 ]
@@ -1188,22 +1188,22 @@ run pr view https://ghe.example.com/x/y/pull/12 -R o/r --json number
 assert_rc "19 a PR URL on another host is refused: exit 2" 2
 assert_calls "19 ... and no gh call is made" 0
 # probe on 'anything else' prints the EFFECTIVE decision (env, then config, then the marker)
-mkdir -p "$repo/.git/devloop" "$repo/.claude"
+mkdir -p "$repo/.git/maxine-agents" "$repo/.claude"
 : > "$marker"
-DEVLOOP_GH_TRANSPORT=native FAKE_GRAPHQL=offline trun probe
+MAXINE_AGENTS_GH_TRANSPORT=native FAKE_GRAPHQL=offline trun probe
 assert_out "19 probe (offline) with a marker but env native: prints native (the effective decision, not the marker's)" "native"
 [ -f "$marker" ]; report "19 probe (offline): the marker is left alone" $?
 rm -f "$marker"
-printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/dev-loop.json"
+printf '{"gh":{"transport":"rest"}}\n' > "$repo/.claude/maxine-agents.json"
 FAKE_GRAPHQL=offline trun probe
 assert_out "19 probe (offline) with gh.transport=rest and no marker: prints rest" "rest"
 [ ! -f "$marker" ]; report "19 probe (offline): no marker is created" $?
-rm -f "$repo/.claude/dev-loop.json"
-# bin/gh is tiered: risk-tier classify of a list holding only plugins/dev-loop/lib/gh-shim/gh is M, not L
-printf 'plugins/dev-loop/lib/gh-shim/gh\n' > "$tmp/bin-only.txt"
+rm -f "$repo/.claude/maxine-agents.json"
+# bin/gh is tiered: risk-tier classify of a list holding only plugins/maxine-agents/lib/gh-shim/gh is M, not L
+printf 'plugins/maxine-agents/lib/gh-shim/gh\n' > "$tmp/bin-only.txt"
 out=$(cd "$repo" && /bin/bash "$plugin_root/scripts/risk-tier.sh" classify --files "$tmp/bin-only.txt" 2>&1)
 case "$out" in "tier=M "*) r=0 ;; *) r=1 ;; esac
-report "19 risk-tier classify --files <only plugins/dev-loop/lib/gh-shim/gh> prints tier=M (got: $out)" $r
+report "19 risk-tier classify --files <only plugins/maxine-agents/lib/gh-shim/gh> prints tier=M (got: $out)" $r
 # _issues_all_card_ids (kanban-issues-lib.sh): --state all --limit 1000 --json labels over THREE pages
 gen_idcards() {
     local i="$1" to="$2" out="" sep=""
@@ -1338,7 +1338,7 @@ done
 head -1 "$gh_bin" | grep -qx '#!/bin/bash'; report "18 lib/gh-shim/gh: #!/bin/bash" $?
 sed -n 2p "$gh_bin" | grep -qx '# devloop-gh-translator'; report "18 lib/gh-shim/gh: the translator marker is line 2" $?
 [ -x "$gh_bin" ]; report "18 lib/gh-shim/gh is executable" $?
-[ ! -e "$plugin_root/bin" ]; report "18 plugins/dev-loop/bin is gone (claude plugin validate --strict)" $?
+[ ! -e "$plugin_root/bin" ]; report "18 plugins/maxine-agents/bin is gone (claude plugin validate --strict)" $?
 [ -x "$transport" ]; report "18 gh-transport.sh is executable" $?
 # bin/gh has no .sh suffix: the suite's three scans (bash 3.2 constructs, process substitution, system jq)
 # list plugins/*/lib/gh-shim/* beside the *.sh files -- pin that they still do, so bin/gh stays machine-scanned
@@ -1354,7 +1354,7 @@ grep -q 'lib/gh-shim/gh:x' "$plugin_root/manifest.txt"; report "18 manifest list
 grep -q 'scripts/gh-transport.sh:x' "$plugin_root/manifest.txt"; report "18 manifest lists scripts/gh-transport.sh:x" $?
 grep -q '"transport": "auto"' "$plugin_root/defaults.json"; report "18 defaults.json carries gh.transport=auto" $?
 grep -q 'gh-transport.sh' "$plugin_root/scripts/README.md"; report "18 scripts/README.md documents gh-transport.sh" $?
-grep -q 'DEVLOOP_GH_TRANSPORT' "$repo_root/plugins/dev-loop/docs/config-spec.md"; report "18 config-spec.md documents gh.transport / DEVLOOP_GH_TRANSPORT" $?
+grep -q 'MAXINE_AGENTS_GH_TRANSPORT' "$repo_root/plugins/maxine-agents/docs/config-spec.md"; report "18 config-spec.md documents gh.transport / MAXINE_AGENTS_GH_TRANSPORT" $?
 
 if [ "$slurp_seen" -eq 0 ]; then r=0; else r=1; fi
 report "no call in the whole run combined --slurp with --jq (gh 2.89 refuses it)" $r

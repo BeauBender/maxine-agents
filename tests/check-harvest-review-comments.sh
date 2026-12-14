@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-harvest-review-comments.sh -- selftest for
-# plugins/dev-loop/scripts/harvest-review-comments.sh (AI-team T3) +
+# plugins/maxine-agents/scripts/harvest-review-comments.sh (AI-team T3) +
 # file-card.sh's new --origin flag, over the fake-gh shim.
 #
 #   - harvest: merged PRs' review comments + non-empty review bodies land
@@ -18,26 +18,26 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 harvest="$plugin_root/scripts/harvest-review-comments.sh"
 filecard="$plugin_root/scripts/file-card.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
 
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-harvest-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -72,7 +72,7 @@ git init -q "$work"
 git -C "$work" config user.email t@example.com
 git -C "$work" config user.name "Harvest Test"
 mkdir -p "$work/.claude"
-printf '{"enabled":true,"kanban":{"source":"issues","repo":"fake/fake"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"issues","repo":"fake/fake"}}' > "$work/.claude/maxine-agents.json"
 : > "$work/.keep"
 git -C "$work" add .keep && git -C "$work" commit -q -m init
 
@@ -146,7 +146,7 @@ check_contains "re-harvest reports 0 new" "0 new record(s)" "$out"
 # =============================================================================
 # 3. Degrades.
 # =============================================================================
-out=$(cd "$work" && REVIEW_FEEDBACK_LOG="$log" PATH="$DEVLOOP_PATH_SANS_GH" "$harvest" 2>&1); rc=$?
+out=$(cd "$work" && REVIEW_FEEDBACK_LOG="$log" PATH="$MAXINE_AGENTS_PATH_SANS_GH" "$harvest" 2>&1); rc=$?
 check_rc "no gh: exit 0" 0 "$rc"
 check_contains "no gh: skip names the reason" "gh absent" "$out"
 

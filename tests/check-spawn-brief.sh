@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-spawn-brief.sh -- LOOP102: spawn briefs share a byte-identical static prefix so the
-# prompt cache hits. Pins plugins/dev-loop/scripts/spawn-brief.sh (preamble verbatim, then the
+# prompt cache hits. Pins plugins/maxine-agents/scripts/spawn-brief.sh (preamble verbatim, then the
 # per-spawn tail), the two preamble docs (>= 2000 characters, nothing per-spawn in them), and that
 # the commands/docs that build briefs document "preamble first, tail last".
 #
@@ -14,7 +14,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-dl="$repo_root/plugins/dev-loop"
+dl="$repo_root/plugins/maxine-agents"
 gen="$dl/scripts/spawn-brief.sh"
 
 fail=0

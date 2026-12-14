@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-recovery.sh -- selftest for
-# plugins/dev-loop/scripts/kanban-recovery.sh (LOOP4): handoff + verify-card,
+# plugins/maxine-agents/scripts/kanban-recovery.sh (LOOP4): handoff + verify-card,
 # both --source=files and --source=issues, plus fail-closed argument
 # validation.
 #
@@ -35,7 +35,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 recovery="$plugin_root/scripts/kanban-recovery.sh"
 claim="$plugin_root/scripts/claim-card.sh"
 kanban="$plugin_root/scripts/kanban.sh"
@@ -90,10 +90,10 @@ git -C "$work" config user.name "Devloop Test"
 git -C "$work" config commit.gpgsign false
 
 mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done"
-mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/dev-loop.json"
+mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/maxine-agents.json"
 mkcard "$work/kanban/in-progress/FIX900-demo.md" FIX900 demo-epic macos
 mkcard "$work/kanban/review/FIX901-demo.md" FIX901 other-epic gpu
-git -C "$work" add -- kanban .claude/dev-loop.json
+git -C "$work" add -- kanban .claude/maxine-agents.json
 git -C "$work" commit -qm fixtures >/dev/null
 git -C "$work" push -q origin HEAD:main
 git -C "$work" fetch -q origin main
@@ -200,9 +200,9 @@ git -C "$work2" config user.email test@example.com
 git -C "$work2" config user.name "Devloop Test"
 git -C "$work2" config commit.gpgsign false
 mkdir -p "$work2/kanban/backlog"
-mkdir -p "$work2/.claude"; printf '{}' > "$work2/.claude/dev-loop.json"
+mkdir -p "$work2/.claude"; printf '{}' > "$work2/.claude/maxine-agents.json"
 : > "$work2/.fixture-keep"
-git -C "$work2" add -- .fixture-keep .claude/dev-loop.json
+git -C "$work2" add -- .fixture-keep .claude/maxine-agents.json
 git -C "$work2" commit -qm base >/dev/null
 git -C "$work2" push -q origin HEAD:main
 git -C "$work2" fetch -q origin main
@@ -276,7 +276,7 @@ fi
 #    tracker fixture (this file's own bare-origin+clone recipe, matching
 #    tests/check-kanban-refs-lib.sh's) + fake gh on PATH as a zero-gh
 #    tripwire -- every command below passes --source=refs explicitly, so
-#    (like the issues section) no dev-loop.json is needed at all.
+#    (like the issues section) no maxine-agents.json is needed at all.
 # ===========================================================================
 origin3="$tmp/origin3.git"
 work3="$tmp/work3"
@@ -286,9 +286,9 @@ git -C "$work3" config user.email test@example.com
 git -C "$work3" config user.name "Devloop Refs Test"
 git -C "$work3" config commit.gpgsign false
 git -C "$work3" remote add origin "$origin3"
-mkdir -p "$work3/.claude"; printf '{}' > "$work3/.claude/dev-loop.json"
+mkdir -p "$work3/.claude"; printf '{}' > "$work3/.claude/maxine-agents.json"
 : > "$work3/.fixture-keep"
-git -C "$work3" add -- .fixture-keep .claude/dev-loop.json
+git -C "$work3" add -- .fixture-keep .claude/maxine-agents.json
 git -C "$work3" commit -qm base >/dev/null
 git -C "$work3" push -q origin HEAD:main
 git -C "$work3" fetch -q origin main

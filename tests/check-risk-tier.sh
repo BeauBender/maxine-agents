@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/check-risk-tier.sh -- selftest for plugins/dev-loop/scripts/
-# risk-tier.sh (the classifier) and plugins/dev-loop/hooks/guard-risk-tier.sh
+# tests/check-risk-tier.sh -- selftest for plugins/maxine-agents/scripts/
+# risk-tier.sh (the classifier) and plugins/maxine-agents/hooks/guard-risk-tier.sh
 # (the PreToolUse `gh pr merge` cap), FSD audit rubric row 1.
 #
 #   classify: a docs-only change is L; a shell script is M (medium path);
@@ -26,32 +26,32 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 rt="$plugin_root/scripts/risk-tier.sh"
 hook="$plugin_root/hooks/guard-risk-tier.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # LOOP128: the shipped default gate.prRequires now includes review-clean; the
 # pre-existing tier cases below test the TIER logic only, so pin the old
 # requirement set and let the review-clean cases (section 21) override it.
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]'
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]'
 # LOOP136: the merge-gate legs have their own selftest (check-merge-gate.sh).
-export DEVLOOP_MERGE_REQUIRES='[]' DEVLOOP_MERGE_CICHECKS=off
+export MAXINE_AGENTS_MERGE_REQUIRES='[]' MAXINE_AGENTS_MERGE_CICHECKS=off
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # gh absent throughout: the classifier is offline by design
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # gh absent throughout: the classifier is offline by design
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-risk-tier-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -89,7 +89,7 @@ git -C "$work" config user.name "Risk Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/docs" "$work/scripts" "$work/tests" "$work/.github/workflows" "$work/src"
-printf '{"enabled":true,"kanban":{"source":"files"}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"}}' > "$work/.claude/maxine-agents.json"
 printf 'hello\n' > "$work/docs/guide.md"
 printf '#!/bin/bash\necho hi\n' > "$work/scripts/tool.sh"
 printf 'name: ci\n' > "$work/.github/workflows/ci.yml"
@@ -196,9 +196,9 @@ out=$(classify)
 report "a workflow change is tier H" "$([ "$(field tier "$out")" = "H" ] && echo 0 || echo 1)"
 report "H is above the default cap -> merge=human" "$([ "$(field merge "$out")" = "human" ] && echo 0 || echo 1)"
 branch_from_main seam-change
-printf '{"enabled":true,"kanban":{"source":"files"},"risk":{"autoMergeCap":"H"}}' > "$work/.claude/dev-loop.json"; commit_all seam
+printf '{"enabled":true,"kanban":{"source":"files"},"risk":{"autoMergeCap":"H"}}' > "$work/.claude/maxine-agents.json"; commit_all seam
 out=$(classify)
-report "editing .claude/dev-loop.json (the tiering knobs' own home) is tier H" "$([ "$(field tier "$out")" = "H" ] && echo 0 || echo 1)"
+report "editing .claude/maxine-agents.json (the tiering knobs' own home) is tier H" "$([ "$(field tier "$out")" = "H" ] && echo 0 || echo 1)"
 git -C "$work" checkout -q main
 
 # 4. invariant test: growing -> M; shrinking -> H
@@ -232,7 +232,7 @@ i=0; while [ "$i" -lt 450 ]; do printf 'line %s\n' "$i" >> "$work/docs/guide.md"
 out=$(classify)
 report "a 450-line docs diff is raised to M (size floor)" "$([ "$(field tier "$out")" = "M" ] && echo 0 || echo 1)"
 check_contains "size floor is reported" "large-diff(" "$out"
-out=$(cd "$work" && DEVLOOP_RISK_LARGEDIFFLINES=0 "$rt" classify 2>&1)
+out=$(cd "$work" && MAXINE_AGENTS_RISK_LARGEDIFFLINES=0 "$rt" classify 2>&1)
 report "risk.largeDiffLines=0 disables the size floor (back to L)" "$([ "$(field tier "$out")" = "L" ] && echo 0 || echo 1)"
 
 # 7. card-declared Risk: raises only
@@ -287,9 +287,9 @@ check_contains "--json carries merge" '"merge":"human"' "$out"
 out=$(cd "$work" && "$rt" cap); report "cap defaults to M" "$([ "$out" = "M" ] && echo 0 || echo 1)"
 (cd "$work" && "$rt" allows L) ; report "allows L under cap M -> rc 0" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
 (cd "$work" && "$rt" allows H) ; report "allows H under cap M -> rc 1" "$([ "$?" -eq 1 ] && echo 0 || echo 1)"
-out=$(cd "$work" && DEVLOOP_RISK_AUTOMERGECAP=L "$rt" cap); report "risk.autoMergeCap=L is honored" "$([ "$out" = "L" ] && echo 0 || echo 1)"
+out=$(cd "$work" && MAXINE_AGENTS_RISK_AUTOMERGECAP=L "$rt" cap); report "risk.autoMergeCap=L is honored" "$([ "$out" = "L" ] && echo 0 || echo 1)"
 printf 'on\n' > "$work/.claude/.pull-mode"
-out=$(cd "$work" && DEVLOOP_RISK_UNATTENDEDCAP=L "$rt" cap); report "pull mode on -> risk.unattendedCap wins" "$([ "$out" = "L" ] && echo 0 || echo 1)"
+out=$(cd "$work" && MAXINE_AGENTS_RISK_UNATTENDEDCAP=L "$rt" cap); report "pull mode on -> risk.unattendedCap wins" "$([ "$out" = "L" ] && echo 0 || echo 1)"
 rm -f "$work/.claude/.pull-mode"
 out=$(cd "$work" && "$rt" max L H); report "max L H = H" "$([ "$out" = "H" ] && echo 0 || echo 1)"
 out=$(cd "$work" && "$rt" max m l); report "max accepts lowercase (m l = M)" "$([ "$out" = "M" ] && echo 0 || echo 1)"
@@ -310,11 +310,11 @@ run_hook_split() { # run_hook_split <command> <cwd> [env...] -> out (stdout), er
     err=$(cat "${tmp:?}/hook-stderr")
 }
 
-# 11. on-switch: no dev-loop.json -> silent exit 0 even for a merge
+# 11. on-switch: no maxine-agents.json -> silent exit 0 even for a merge
 bare="$tmp/bare"
 make_fixture_repo "$bare"
 out=$(run_hook "gh pr merge --squash" "$bare"); rc=$?
-[ "$rc" -eq 0 ] && [ -z "$out" ] && report "hook on-switch: no dev-loop.json -> rc 0, zero bytes" 0 \
+[ "$rc" -eq 0 ] && [ -z "$out" ] && report "hook on-switch: no maxine-agents.json -> rc 0, zero bytes" 0 \
     || report "hook on-switch must be silent (rc=$rc out=$out)" 1
 
 # 12. a non-merge command is ignored
@@ -355,45 +355,45 @@ rsn=${out#*above the cap M (}; rsn=${rsn%%) -- a human*}
 if [ "${#rsn}" -le 303 ] && [ "${#rsn}" -gt 300 ]; then report "advisory notice: reasons capped at 300 chars + ... (length ${#rsn})" 0; else report "advisory notice: reasons length ${#rsn} not in 301..303" 1; fi
 case "$rsn" in *"...") report "advisory notice: a capped reasons list ends in ..." 0 ;; *) report "advisory notice: capped reasons should end in ... (got: $rsn)" 1 ;; esac
 git -C "$work" checkout -q ci-change
-out=$(run_hook "gh pr merge --squash --delete-branch" "$work" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge --squash --delete-branch" "$work" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: risk.gate=block: H merge is BLOCKED (exit 2)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 check_contains "block names the tier and cap" "tier H, above the auto-merge cap M" "$out"
 check_contains "block names the reason" "high-path(.github/workflows/ci.yml)" "$out"
 check_contains "block tells the loop a human merges" "A HUMAN merges" "$out"
 # the merge appears after a separator too
-out=$(run_hook "git push -u origin ci-change && gh pr merge --squash" "$work" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "git push -u origin ci-change && gh pr merge --squash" "$work" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: gh pr merge after && is still gated" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 # a REST merge is gated too
-out=$(run_hook "gh api -X PUT repos/o/r/pulls/7/merge" "$work" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh api -X PUT repos/o/r/pulls/7/merge" "$work" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 # LOOP171: an unresolvable head cannot be shown to carry no secret, so advisory blocks it too
 check_contains "hook: a REST pulls/<n>/merge is recognised (unresolvable offline -> held)" "[reason=unresolved]" "$out"
 
 # 15. risk.gate=advisory never blocks on the tier; risk.gate=off is silent
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook: risk.gate=advisory -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 check_contains "advisory still says a human should merge" "a human should merge this" "$out"
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_RISK_GATE=off); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_RISK_GATE=off); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] && report "hook: risk.gate=off -> silent exit 0" 0 \
     || report "hook: risk.gate=off must be silent (rc=$rc out=$out)" 1
 
 # 16. cap raised to H in config -> the same H merge passes
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_RISK_AUTOMERGECAP=H); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_RISK_AUTOMERGECAP=H); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] && report "hook: risk.autoMergeCap=H lets an H merge through" 0 \
     || report "hook: cap H should allow (rc=$rc out=$out)" 1
 
 # 17. `gh pr merge <branch>` classifies THAT branch, not the checkout
 git -C "$work" checkout -q docs-only
-out=$(run_hook "gh pr merge ci-change --squash" "$work" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge ci-change --squash" "$work" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: gh pr merge <branch> classifies the named branch (H -> blocked)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
-out=$(run_hook "gh pr merge docs-only --squash" "$work" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge docs-only --squash" "$work" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: gh pr merge <L branch> passes" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 
 # 18. an unresolvable PR number: block mode blocks, and (LOOP171) so does advisory -- an
 #     unclassifiable merge cannot be shown to carry no secret-shaped line
-out=$(run_hook "gh pr merge 123 --squash" "$work" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge 123 --squash" "$work" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: an unresolvable PR number BLOCKS in block mode (no under-the-cap pass)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 check_contains "unresolvable block explains itself" "cannot be tiered" "$out"
-out=$(run_hook "gh pr merge 123 --squash" "$work" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge 123 --squash" "$work" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 [ "$rc" -eq 2 ] && report "hook: an unresolvable PR number is held in advisory mode too (LOOP171)" 0 \
     || report "hook: advisory must hold an unresolvable PR (rc=$rc)" 1
 
@@ -408,7 +408,7 @@ out=$(run_hook "cd $foreign && gh pr merge --squash" "$work"); rc=$?
 # 20. the block emits a risk_gate telemetry row (best-effort, gitignored path)
 printf '.claude/.*.jsonl\n' > "$work/.gitignore"
 tlog="$tmp/lt.jsonl"
-out=$(run_hook "gh pr merge --squash" "$work" LOOP_TELEMETRY_LOG="$tlog" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" LOOP_TELEMETRY_LOG="$tlog" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 grep -q '"event":"risk_gate"' "$tlog" 2>/dev/null && grep -q '"decision":"block"' "$tlog" 2>/dev/null \
     && report "hook: a blocked merge emits a risk_gate decision=block telemetry row" 0 \
     || report "hook: expected a risk_gate row in loop telemetry (got: $(cat "$tlog" 2>/dev/null))" 1
@@ -427,18 +427,18 @@ rc_report() { # rc_report <file> <pass> <head>
     printf '## review-%s -- x @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Notes (max 5)\n' "$2" "$(printf '%s' "$3" | cut -c1-7)" > "$1"
 }
 git -C "$work" checkout -q docs-only
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook: review-clean required, unstamped head -> BLOCKED even in advisory mode" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 check_contains "hook: the block names the reason" "review panel not clean for" "$out"
 check_contains "hook: the block says no stamp" "no review stamp for" "$out"
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=off); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=off); rc=$?
 report "hook: risk.gate=off still skips the whole hook" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook: review-clean NOT required -> no review leg" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 dh=$(git -C "$work" rev-parse docs-only)
 rc_report "$tmp/rc-c.md" correctness "$dh"
 (cd "$work" && "$rs" write --head "$dh" --base origin/main --pass correctness="$tmp/rc-c.md") >/dev/null 2>&1
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] && report "hook: stamped L head passes the review leg and the tier logic" 0 \
     || report "hook: stamped L head should pass (rc=$rc out=$out)" 1
 # an H head stamped with the full panel still meets the tier logic
@@ -446,10 +446,10 @@ git -C "$work" checkout -q ci-change
 ch=$(git -C "$work" rev-parse ci-change)
 for pn in correctness security spec; do rc_report "$tmp/rc-$pn.md" "$pn" "$ch"; done
 (cd "$work" && "$rs" write --head "$ch" --base origin/main --pass correctness="$tmp/rc-correctness.md" --pass security="$tmp/rc-security.md" --pass spec="$tmp/rc-spec.md") >/dev/null 2>&1
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=block); rc=$?
 report "hook: stamped H head still hits the tier cap (exit 2)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 check_contains "hook: stamped H head -> tier block message" "above the auto-merge cap M" "$out"
-out=$(run_hook "gh pr merge --squash" "$work" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge --squash" "$work" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook: stamped H head, advisory -> notice, exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 
 # 22. LOOP128 B2: a PR head oid that is NOT in the local object store may not
@@ -466,15 +466,15 @@ esac
 GHSTUB
 chmod +x "$ghstub/gh"
 for gm in advisory block; do
-    out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE="$gm"); rc=$?
+    out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE="$gm"); rc=$?
     report "hook B2: unfetched PR head, review-clean required, $gm -> exit 2" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     check_contains "hook B2: $gm block says fetch" "head deadbee of PR #42 is not fetched locally; git fetch origin and retry" "$out"
 done
-out=$(run_hook "gh api -X PUT repos/o/r/pulls/42/merge" "$work" PATH="$ghstub:$PATH" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh api -X PUT repos/o/r/pulls/42/merge" "$work" PATH="$ghstub:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook B2: REST pulls/42/merge with an unfetched head -> exit 2" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
-out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" DEVLOOP_GATE_PRREQUIRES="$RC_REQ" DEVLOOP_RISK_GATE=off); rc=$?
+out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" MAXINE_AGENTS_GATE_PRREQUIRES="$RC_REQ" MAXINE_AGENTS_RISK_GATE=off); rc=$?
 report "hook B2: risk.gate=off still skips" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" DEVLOOP_RISK_GATE=advisory); rc=$?
+out=$(run_hook "gh pr merge 42 --squash" "$work" PATH="$ghstub:$PATH" MAXINE_AGENTS_RISK_GATE=advisory); rc=$?
 report "hook B2: review-clean not required, unfetched head, advisory -> held (LOOP171: unclassifiable)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 
 # LOOP229: a gitlink (mode 160000, a submodule pointer) change is at least H with gitlink(<path>);
@@ -542,83 +542,83 @@ report "classify --base <unresolvable> exits 2 and says so (rc $rc)" "$([ "$rc" 
 # distinguishes a weakened floor, and what merge-queue/review read.
 # ---------------------------------------------------------------------------
 branch_from_main cov-base
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "coverage floor 80"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "coverage floor 80"
 git -C "$work" push -q origin cov-base:main
 git -C "$work" fetch -q origin main
 branch_from_main cov-lower
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/dev-loop.json"; commit_all "lower the floor"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/maxine-agents.json"; commit_all "lower the floor"
 out=$(classify)
 report "LOOP127: lowering gate.coverage.floor is tier H (got: $out)" "$([ "$(field tier "$out")" = "H" ] && echo 0 || echo 1)"
 check_contains "LOOP127: the reason names the lowered floor" "coverage-floor-lowered(80->70)" "$out"
 branch_from_main cov-null
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"floor":null,"reason":"gave up"}}}' > "$work/.claude/dev-loop.json"; commit_all "drop the floor"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"floor":null,"reason":"gave up"}}}' > "$work/.claude/maxine-agents.json"; commit_all "drop the floor"
 out=$(classify)
 check_contains "LOOP127: a numeric floor turned null is reported lowered (->none)" "coverage-floor-lowered(80->none)" "$out"
 # LOOP289 (#514 N1): the floor is read with the awk reader (FIRST duplicate key), as the hooks do. Base
 # "floor":null,"floor":80 is a leg that is OFF (first wins), so lowering it adds no reason; base
 # "floor":80,"floor":null is floor 80, and a head of 70 IS a lowering.
 branch_from_main cov-dup-base
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":null,"floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "dup floor, null first"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":null,"floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "dup floor, null first"
 git -C "$work" push -q origin cov-dup-base:main
 git -C "$work" fetch -q origin main
 branch_from_main cov-dup-head
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/dev-loop.json"; commit_all "set 70 over a null-first base"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/maxine-agents.json"; commit_all "set 70 over a null-first base"
 out=$(classify)
 case "$out" in *coverage-floor-lowered*) report "LOOP289: base floor null,80 (null first = leg off) -> head 70 is not a lowering (hooks read the first key)" 1 ;; *) report "LOOP289: base floor null,80 (null first = leg off) -> head 70 is not a lowering (hooks read the first key)" 0 ;; esac
 branch_from_main cov-dup-base2
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"floor":null}}}' > "$work/.claude/dev-loop.json"; commit_all "dup floor, 80 first"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"floor":null}}}' > "$work/.claude/maxine-agents.json"; commit_all "dup floor, 80 first"
 git -C "$work" push -q origin cov-dup-base2:main
 git -C "$work" fetch -q origin main
 branch_from_main cov-dup-head2
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/dev-loop.json"; commit_all "lower 80-first to 70"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":70}}}' > "$work/.claude/maxine-agents.json"; commit_all "lower 80-first to 70"
 out=$(classify)
 check_contains "LOOP289: base floor 80,null (80 first) -> head 70 is reported lowered 80->70" "coverage-floor-lowered(80->70)" "$out"
 # head side: a head of "floor":null,"floor":80 is the leg OFF (first wins), so it is a removal, 80->none
 branch_from_main cov-dup-head3
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":null,"floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "head floor null,80"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":null,"floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "head floor null,80"
 git -C "$work" fetch -q origin main
 out=$(classify)
 check_contains "LOOP289: head floor null,80 (null first = leg off) over a base of 80 -> reported 80->none" "coverage-floor-lowered(80->none)" "$out"
 # reset main to the 80 base the rest of the LOOP127 rows build on
 branch_from_main cov-reset
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "back to floor 80"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "back to floor 80"
 git -C "$work" push -q origin cov-reset:main
 git -C "$work" fetch -q origin main
 branch_from_main cov-raise
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":85.5}}}' > "$work/.claude/dev-loop.json"; commit_all "raise the floor"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":85.5}}}' > "$work/.claude/maxine-agents.json"; commit_all "raise the floor"
 out=$(classify)
 case "$out" in *coverage-floor-lowered*) report "LOOP127: raising the floor is not reported as lowered" 1 ;; *) report "LOOP127: raising the floor is not reported as lowered" 0 ;; esac
 branch_from_main cov-other
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}},"risk":{"gate":"advisory"}}' > "$work/.claude/dev-loop.json"; commit_all "unrelated knob"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}},"risk":{"gate":"advisory"}}' > "$work/.claude/maxine-agents.json"; commit_all "unrelated knob"
 out=$(classify)
 case "$out" in *coverage-floor-lowered*) report "LOOP127: an unchanged floor beside another edit is not reported lowered" 1 ;; *) report "LOOP127: an unchanged floor beside another edit is not reported lowered" 0 ;; esac
 case "$out" in *coverage-command-emptied*|*coverage-scope-narrowed*) report "LOOP127: an unrelated edit reports no coverage weakening" 1 ;; *) report "LOOP127: an unrelated edit reports no coverage weakening" 0 ;; esac
 # fix round 1 (security N3): emptying the command and narrowing the scope name themselves
 branch_from_main cov-cmd-empty
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"","floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "empty the command"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"","floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "empty the command"
 out=$(classify)
 report "LOOP127: emptying gate.coverage.command is tier H (got: $out)" "$([ "$(field tier "$out")" = "H" ] && echo 0 || echo 1)"
 check_contains "LOOP127: ...reported as coverage-command-emptied" "coverage-command-emptied" "$out"
 branch_from_main cov-scope-narrow
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["src/*"]}}}' > "$work/.claude/dev-loop.json"; commit_all "narrow the scope"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["src/*"]}}}' > "$work/.claude/maxine-agents.json"; commit_all "narrow the scope"
 out=$(classify)
 check_contains "LOOP127: an empty scope (every path) becoming a list is coverage-scope-narrowed" "coverage-scope-narrowed" "$out"
 git -C "$work" push -q origin cov-scope-narrow:main
 git -C "$work" fetch -q origin main
 branch_from_main cov-scope-drop
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["lib/*"]}}}' > "$work/.claude/dev-loop.json"; commit_all "swap the scope glob"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["lib/*"]}}}' > "$work/.claude/maxine-agents.json"; commit_all "swap the scope glob"
 out=$(classify)
 check_contains "LOOP127: a scope glob dropped is coverage-scope-narrowed" "coverage-scope-narrowed" "$out"
 branch_from_main cov-scope-widen
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["src/*","lib/*"]}}}' > "$work/.claude/dev-loop.json"; commit_all "add a scope glob"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80,"scope":["src/*","lib/*"]}}}' > "$work/.claude/maxine-agents.json"; commit_all "add a scope glob"
 out=$(classify)
 case "$out" in *coverage-scope-narrowed*) report "LOOP127: adding a scope glob (wider) is not reported narrowed" 1 ;; *) report "LOOP127: adding a scope glob (wider) is not reported narrowed" 0 ;; esac
 branch_from_main cov-scope-all
-printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/dev-loop.json"; commit_all "scope back to every path"
+printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"coverage":{"command":"scripts/coverage.sh","floor":80}}}' > "$work/.claude/maxine-agents.json"; commit_all "scope back to every path"
 out=$(classify)
 case "$out" in *coverage-scope-narrowed*) report "LOOP127: dropping the scope (every path again) is not reported narrowed" 1 ;; *) report "LOOP127: dropping the scope (every path again) is not reported narrowed" 0 ;; esac
 # --files (planning time) carries no content: never reported there
-printf '.claude/dev-loop.json\n' > "$tmp/cov-files.txt"
+printf '.claude/maxine-agents.json\n' > "$tmp/cov-files.txt"
 out=$(cd "$work" && "$rt" classify --files "$tmp/cov-files.txt" 2>&1)
 case "$out" in *coverage-floor-lowered*) report "LOOP127: --files mode never reports a lowered floor (no content)" 1 ;; *) report "LOOP127: --files mode never reports a lowered floor (no content)" 0 ;; esac
 git -C "$work" checkout -q main

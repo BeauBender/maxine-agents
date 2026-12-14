@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-infra-health.sh -- selftest for
-# plugins/dev-loop/scripts/health/check-critical-infra.sh and
+# plugins/maxine-agents/scripts/health/check-critical-infra.sh and
 # check-orphan-infra.sh (LOOP6).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
@@ -10,7 +10,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 critical="$plugin_root/scripts/health/check-critical-infra.sh"
 orphan="$plugin_root/scripts/health/check-orphan-infra.sh"
 
@@ -33,7 +33,7 @@ report() {
 
 # ===========================================================================
 # 1. Regression check: run BOTH against this repo's own REAL, shipped
-#    plugins/dev-loop -- every hooks.json command must resolve, and every
+#    plugins/maxine-agents -- every hooks.json command must resolve, and every
 #    hooks/*.sh must be registered. This is the load-bearing assertion: it
 #    fails the instant hooks.json and hooks/*.sh drift apart.
 # ===========================================================================
@@ -95,7 +95,7 @@ report "check-orphan-infra: allow-listed file is not flagged" "$([ "$?" -eq 0 ] 
 
 # ===========================================================================
 # 5. LOOP82: a "not yet enabled" allow-list entry carries a not-after date.
-#    DEVLOOP_TODAY is the date seam. An expired or undated entry is RED with
+#    MAXINE_AGENTS_TODAY is the date seam. An expired or undated entry is RED with
 #    one line naming the entry (and the date); a future-dated one is green;
 #    other allow-list categories are unaffected by the date.
 # ===========================================================================
@@ -103,9 +103,9 @@ allow="$fx2/scripts/health/orphan-infra-allow.txt"
 run_orphan() {
     # $1 = pinned today (or empty for the real clock); output in $out, rc in $rc
     if [ -n "$1" ]; then
-        out=$(DEVLOOP_TODAY="$1" "$fx2/scripts/health/check-orphan-infra.sh" - 2>&1)
+        out=$(MAXINE_AGENTS_TODAY="$1" "$fx2/scripts/health/check-orphan-infra.sh" - 2>&1)
     else
-        out=$(env -u DEVLOOP_TODAY "$fx2/scripts/health/check-orphan-infra.sh" - 2>&1)
+        out=$(env -u MAXINE_AGENTS_TODAY "$fx2/scripts/health/check-orphan-infra.sh" - 2>&1)
     fi
     rc=$?
 }
@@ -145,7 +145,7 @@ report "not-yet-enabled: a malformed date -> RED" "$([ "$rc" -ne 0 ] && echo 0 |
 # the real clock is used when the seam is unset: a 2000-01-01 entry is long expired
 printf '%s\n' 'orphaned-hook.sh not-yet-enabled not-after: 2000-01-01' > "$allow"
 run_orphan ""
-report "not-yet-enabled: with DEVLOOP_TODAY unset the real clock applies (expired)" "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
+report "not-yet-enabled: with MAXINE_AGENTS_TODAY unset the real clock applies (expired)" "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
 
 # other categories: a bare entry is permanent whatever the date, and a
 # not-yet-enabled entry for a DIFFERENT, future-dated hook does not mask it

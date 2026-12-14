@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-agent-cap.sh -- selftest for plugins/dev-loop/scripts/agent-cap.sh: the effective subagent
+# tests/check-agent-cap.sh -- selftest for plugins/maxine-agents/scripts/agent-cap.sh: the effective subagent
 # cap (the lower of swarm.maxAgents and an unexpired per-machine override) and the live count read from the
 # spawn ledger (running records with a heartbeat inside swarm.agentStaleMinutes).
 #
@@ -14,7 +14,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 cap_sh="$plugin_root/scripts/agent-cap.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 # shellcheck source=/dev/null
@@ -37,13 +37,13 @@ check_contains() {
 work="$tmp/work"
 git init -q "${work:?}"
 mkdir -p "$work/.claude"
-printf '{"enabled":true,"swarm":{"maxAgents":3}}\n' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"swarm":{"maxAgents":3}}\n' > "$work/.claude/maxine-agents.json"
 devloop_ensure_gitignore "$work" >/dev/null
 git -C "$work" add -A
 git -C "$work" commit -q -m fixture
-ledger="$work/.git/devloop/agents"
+ledger="$work/.git/maxine-agents/agents"
 
-run_cap() { (cd "$work" && unset _DEVLOOP_ROOT_CACHE && "$cap_sh" "$@" 2>&1); }
+run_cap() { (cd "$work" && unset _MAXINE_AGENTS_ROOT_CACHE && "$cap_sh" "$@" 2>&1); }
 
 now=$(date +%s)
 rec() { # rec <id> <state> <beat_ts>
@@ -107,7 +107,7 @@ printf 'not json\n' > "$ledger/a5.json"
 out=$(run_cap show)
 check_contains "finished and malformed records do not count" "live=2" "$out"
 
-printf '{"enabled":true,"swarm":{"maxAgents":3,"agentStaleMinutes":90}}\n' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"swarm":{"maxAgents":3,"agentStaleMinutes":90}}\n' > "$work/.claude/maxine-agents.json"
 out=$(run_cap show)
 check_contains "swarm.agentStaleMinutes widens the window" "live=3" "$out"
 
@@ -119,13 +119,13 @@ for row in '2\tzzz cap=0 x' '1\tgarbage' '1\t2026-' '1\tnever'; do
 done
 rm -f "$ovf"
 
-printf '{"enabled":true,"swarm":{"maxAgents":0}}\n' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"swarm":{"maxAgents":0}}\n' > "$work/.claude/maxine-agents.json"
 out=$(run_cap show)
 check_contains "a configured cap of 0 reads as 1" "cap=1 config=1" "$out"
-out=$(cd "$work" && unset _DEVLOOP_ROOT_CACHE && DEVLOOP_SWARM_MAXAGENTS=0 "$cap_sh" show 2>&1)
+out=$(cd "$work" && unset _MAXINE_AGENTS_ROOT_CACHE && MAXINE_AGENTS_SWARM_MAXAGENTS=0 "$cap_sh" show 2>&1)
 check_contains "an env cap of 0 reads as 1" "cap=1 config=1" "$out"
 
-printf '{"enabled":true,"swarm":{"maxAgents":3,"agentStaleMinutes":0}}\n' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"swarm":{"maxAgents":3,"agentStaleMinutes":0}}\n' > "$work/.claude/maxine-agents.json"
 out=$(run_cap show)
 check_contains "an agentStaleMinutes of 0 reads as 1: fresh records still count" "live=2" "$out"
 

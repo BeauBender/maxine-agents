@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-manifest-complete.sh -- LOOP24. Manifest-ROT guard: catches a
 # plugin's manifest.txt (plugins/<name>/manifest.txt -- see
-# plugins/dev-loop/scripts/check-plugin-infra.sh's content-verify leg)
+# plugins/maxine-agents/scripts/check-plugin-infra.sh's content-verify leg)
 # drifting out of sync with the repo structure it's supposed to describe --
 # a new hook lands, nobody updates manifest.txt, and the installed-cache
 # content-verify leg silently under-verifies forever.

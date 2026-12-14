@@ -25,10 +25,10 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # LOOP361: the published identity is <machine token>/agent/<id>, never host/user.
-devloop_machine_token() ( . "$repo_root/plugins/dev-loop/lib/session-id.sh"; devloop_machine_token )
+devloop_machine_token() ( . "$repo_root/plugins/maxine-agents/lib/session-id.sh"; devloop_machine_token )
 . "$script_dir/lib/hermetic-git.sh"
 . "$script_dir/lib/fake-gh-rest.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 claim="$plugin_root/scripts/claim-card.sh"
 kanban_sh="$plugin_root/scripts/kanban.sh"
 escalate="$plugin_root/scripts/escalate-card.sh"
@@ -96,7 +96,7 @@ git -C "$work" config user.name "VSM Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 mkcard "$work" backlog FIX1
 mkcard "$work" backlog FIX9
 mkcard "$work" backlog FIX2
@@ -145,7 +145,7 @@ bin_dir="$tmp/bin"
 mkdir -p "$bin_dir"
 make_fake_gh_rest "$bin_dir"
 mk_rest_pr 42 "FIX9: lane" fix9 main loopbot closed x merged | jq -s . > "$tmp/pulls.json"
-export FAKE_GH_PULLS="$tmp/pulls.json" DEVLOOP_PR_REPO=o/r
+export FAKE_GH_PULLS="$tmp/pulls.json" MAXINE_AGENTS_PR_REPO=o/r
 
 (cd "$work" && "$claim" claim FIX9) >/dev/null 2>&1
 (cd "$work" && PATH="$bin_dir:$PATH" KANBAN_SOURCE=files "$ship_finish" 42 FIX9) >/dev/null 2>&1; rc=$?
@@ -163,7 +163,7 @@ fi
 # 5. vsm.enabled=false silences the SAME flows.
 # =============================================================================
 printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"],"vsm":{"enabled":false}}' \
-    > "$work/.claude/dev-loop.json"
+    > "$work/.claude/maxine-agents.json"
 before_lines=$(grep -c . "$log" 2>/dev/null || echo 0)
 (cd "$work" && "$claim" claim FIX2) >/dev/null 2>&1; rc=$?
 report "vsm-off: claim FIX2 still exits 0" "$rc"
@@ -195,7 +195,7 @@ git -C "$rwork" config user.name "VSM Refs Test"
 git -C "$rwork" config commit.gpgsign false
 git -C "$rwork" remote add origin "$rorigin"
 mkdir -p "$rwork/.claude"
-printf '{"enabled":true,"kanban":{"source":"refs"},"cardPrefixes":["FIX"]}' > "$rwork/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"refs"},"cardPrefixes":["FIX"]}' > "$rwork/.claude/maxine-agents.json"
 : > "$rwork/.keep"
 git -C "$rwork" add -A
 git -C "$rwork" commit -q -m init

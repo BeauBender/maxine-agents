@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-loop-telemetry.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-loop-telemetry.sh -- selftest for plugins/maxine-agents/scripts/
 # loop-telemetry.sh (LOOP5, ported from the upstream repository's
 # scripts/check-loop-telemetry.sh).
 #
@@ -22,7 +22,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-helper="$repo_root/plugins/dev-loop/scripts/loop-telemetry.sh"
+helper="$repo_root/plugins/maxine-agents/scripts/loop-telemetry.sh"
 
 fail=0
 report() {

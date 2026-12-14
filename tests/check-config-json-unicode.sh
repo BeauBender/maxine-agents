@@ -25,13 +25,13 @@ repo_root=$(cd "${script_dir:?}/.." && pwd) || exit 1
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-config-json-unicode.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 # The shadow list lives outside $tmp (the libs may run before $tmp exists); set after
-# hermetic-git.sh, which scrubs inherited DEVLOOP_* vars.
+# hermetic-git.sh, which scrubs inherited MAXINE_AGENTS_* vars.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 trap 'rm -rf "${tmp:?}"; devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 
-CONFIG_LIB="$repo_root/plugins/dev-loop/lib/config.sh"
+CONFIG_LIB="$repo_root/plugins/maxine-agents/lib/config.sh"
 export CONFIG_LIB
 
 fail=0

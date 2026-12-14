@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-issues-bounded.sh -- LOOP163: the issues-mode `gh issue list` reads
-# (plugins/dev-loop/scripts/kanban-issues-lib.sh, kanban-board.sh) run under lib/bounded.sh's
+# (plugins/maxine-agents/scripts/kanban-issues-lib.sh, kanban-board.sh) run under lib/bounded.sh's
 # devloop_bounded, so a remote that never answers cannot hang `claim-card.sh ready` or the board.
 #
 #   1. `claim-card.sh ready --source=issues` against a gh that hangs (and ignores SIGALRM/TERM)
@@ -20,7 +20,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"

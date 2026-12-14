@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/check-adopt-apply.sh -- selftest for
-# plugins/dev-loop/scripts/adopt-apply.sh (LOOP67, the staged-rollout +
+# plugins/maxine-agents/scripts/adopt-apply.sh (LOOP67, the staged-rollout +
 # CLAUDE.md stages of `/maxine-agents:adopt`) and, through it, its config-merge
-# primitive plugins/dev-loop/lib/adopt-json.awk.
+# primitive plugins/maxine-agents/lib/adopt-json.awk.
 #
 # Hermetic: throwaway git fixtures, gh manufactured ABSENT via
 # tests/lib/no-gh-path.sh (adopt-apply calls init-detect.sh, whose gh probes
@@ -25,25 +25,25 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-apply="$repo_root/plugins/dev-loop/scripts/adopt-apply.sh"
-json_awk="$repo_root/plugins/dev-loop/lib/adopt-json.awk"
+apply="$repo_root/plugins/maxine-agents/scripts/adopt-apply.sh"
+json_awk="$repo_root/plugins/maxine-agents/lib/adopt-json.awk"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 . "$script_dir/lib/no-gh-path.sh"
 
-PATH="$DEVLOOP_PATH_SANS_GH"
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 export PATH
-export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/dev-loop"
+export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/maxine-agents"
 
 fails=0
 total=0
@@ -60,7 +60,7 @@ trap 'rm -rf "${tmp:?}"; devloop_remove_shadows "$shadow_list"; command -p rm -f
 # resolver (lib/devloop-json.awk), not through a bespoke grep, so these
 # assertions measure what the loop itself would resolve at runtime.
 get() {
-    awk -v key="$2" -v mode=getpath -f "$repo_root/plugins/dev-loop/lib/devloop-json.awk" "$1" 2>/dev/null
+    awk -v key="$2" -v mode=getpath -f "$repo_root/plugins/maxine-agents/lib/devloop-json.awk" "$1" 2>/dev/null
 }
 
 # make_repo <name> -- a committed, clean fixture repo on main. Prints its
@@ -116,8 +116,8 @@ r2=$(make_repo r2)
 out2=$("$apply" --intensity observe --repo-root "$r2" 2>&1)
 rc2=$?
 [ "$rc2" -eq 0 ] && ok "T2: observe apply exits 0" || bad "T2: exit $rc2 -- $out2"
-cfg2="$r2/.claude/dev-loop.json"
-[ -f "$cfg2" ] && ok "T2: wrote .claude/dev-loop.json" || bad "T2: no config written"
+cfg2="$r2/.claude/maxine-agents.json"
+[ -f "$cfg2" ] && ok "T2: wrote .claude/maxine-agents.json" || bad "T2: no config written"
 [ "$(get "$cfg2" docs.lint)" = "off" ] && ok "T2: observe sets docs.lint=off" || bad "T2: docs.lint = $(get "$cfg2" docs.lint)"
 [ "$(get "$cfg2" contextGuard.mode)" = "off" ] && ok "T2: observe sets contextGuard.mode=off (LOOP169)" || bad "T2: contextGuard.mode = $(get "$cfg2" contextGuard.mode)"
 [ "$(get "$cfg2" probes.apiThrottle)" = "false" ] && ok "T2: observe sets probes.apiThrottle=false" || bad "T2: probes.apiThrottle = $(get "$cfg2" probes.apiThrottle)"
@@ -166,7 +166,7 @@ r5=$(make_repo r5)
 mkdir -p "$r5/scripts"
 printf '#!/bin/bash\nexit 0\n' > "$r5/scripts/test.sh"; chmod +x "$r5/scripts/test.sh"
 mkdir -p "$r5/.claude"
-cat > "$r5/.claude/dev-loop.json" <<'EOF'
+cat > "$r5/.claude/maxine-agents.json" <<'EOF'
 {
   "_comment": "hand-written",
   "enabled": true,
@@ -179,7 +179,7 @@ cat > "$r5/.claude/dev-loop.json" <<'EOF'
 EOF
 git -C "$r5" add -A >/dev/null 2>&1
 git -C "$r5" commit -q -m "fixture: pre-existing hand-written config" >/dev/null 2>&1
-cfg5="$r5/.claude/dev-loop.json"
+cfg5="$r5/.claude/maxine-agents.json"
 
 "$apply" --intensity advisory --repo-root "$r5" --no-claude-md >/dev/null 2>&1
 [ "$(get "$cfg5" docs.lint)" = "advisory" ] && ok "T5: advisory sets docs.lint=advisory" || bad "T5: docs.lint = $(get "$cfg5" docs.lint)"
@@ -217,7 +217,7 @@ grep -q '"prRequires": \[\]' "$cfg5" && ok "T5: gate -> observe disarms the pre-
 r7=$(make_repo r7)
 mkdir -p "$r7/scripts" "$r7/.claude"
 printf '#!/bin/bash\nexit 0\n' > "$r7/scripts/test.sh"; chmod +x "$r7/scripts/test.sh"
-printf '{"enabled": true, "gate": {"test": "scripts/test.sh"}}\n' > "$r7/.claude/dev-loop.json"
+printf '{"enabled": true, "gate": {"test": "scripts/test.sh"}}\n' > "$r7/.claude/maxine-agents.json"
 "$apply" --intensity observe --repo-root "$r7" >/dev/null 2>&1
 md7="$r7/CLAUDE.md"
 [ -f "$md7" ] && ok "T7: CLAUDE.md generated when none existed" || bad "T7: no CLAUDE.md generated"
@@ -225,7 +225,7 @@ grep -q '^## Project summary' "$md7" && ok "T7: skeleton has a project-summary s
 grep -q '^## Non-negotiables' "$md7" && ok "T7: skeleton has a non-negotiables section" || bad "T7: no non-negotiables"
 grep -q '^## Repo landmarks' "$md7" && ok "T7: skeleton has a repo-landmarks section" || bad "T7: no repo landmarks"
 grep -q 'scripts/test.sh' "$md7" && ok "T7: the non-negotiables name the detected gate command" || bad "T7: gate command missing from CLAUDE.md"
-grep -qF '<!-- dev-loop:adopt -->' "$md7" && ok "T7: the generated skeleton carries the adopt marker (so a re-run recognizes its own output)" || bad "T7: no adopt marker in the generated skeleton"
+grep -qF '<!-- maxine-agents:adopt -->' "$md7" && ok "T7: the generated skeleton carries the adopt marker (so a re-run recognizes its own output)" || bad "T7: no adopt marker in the generated skeleton"
 # LOOP100: the stop/keep-going rule, verbatim, in both the create and the
 # append path (T8 below).
 keep_going_rule="- **Keep going** (in addition to any stop or approval this file requires elsewhere): When a step doesn't need my input, keep going; put status notes in the same message as your next action; stop and ask only when you can't continue without me, or before anything destructive or a one-way door you have low confidence in."
@@ -262,7 +262,7 @@ grep -q 'Xcode project' "$md7b" && bad "T7b: an Xcode bullet appeared for a newl
 n7b_skip=$(printf '%s\n' "$out7b" | grep -c 'skipping detected' || true)
 [ "$n7b_skip" -ge 3 ] && ok "T7b: each skipped entry is reported ($n7b_skip NOTEs)" || bad "T7b: expected a skip NOTE per entry, got $n7b_skip: $out7b"
 case "$out7b" in *'Pkg'*) ok "T7b: the NOTE names the unsafe entry" ;; *) bad "T7b: the NOTE does not name the unsafe entry: $out7b" ;; esac
-n7b_mark=$(grep -cF '<!-- dev-loop:adopt -->' "$md7b" || true)
+n7b_mark=$(grep -cF '<!-- maxine-agents:adopt -->' "$md7b" || true)
 [ "$n7b_mark" -eq 1 ] && grep -qxF -- "$keep_going_rule" "$md7b" && ok "T7b: the adopt section and its rule are intact" || bad "T7b: adopt section damaged"
 
 # T7c -- a directory literally named `*`: the glob character stays literal
@@ -283,9 +283,9 @@ case "$out7c" in *"skipping detected"*) bad "T7c: a glob expansion produced skip
 # the repo root.
 r7d=$(make_repo r7d)
 mkdir -p "$r7d/.claude"
-printf '{"enabled": true, "gate": {"test": "*"}}\n' > "$r7d/.claude/dev-loop.json"
+printf '{"enabled": true, "gate": {"test": "*"}}\n' > "$r7d/.claude/maxine-agents.json"
 (cd "$r7d" && "$apply" --intensity gate --no-claude-md >/dev/null 2>&1)
-[ "$(get "$r7d/.claude/dev-loop.json" gate.stampCommands)" = '["*"]' ] && ok "T7d: gate.stampCommands keeps a * entry literal (no glob expansion in _json_arr)" || bad "T7d: stampCommands = $(get "$r7d/.claude/dev-loop.json" gate.stampCommands)"
+[ "$(get "$r7d/.claude/maxine-agents.json" gate.stampCommands)" = '["*"]' ] && ok "T7d: gate.stampCommands keeps a * entry literal (no glob expansion in _json_arr)" || bad "T7d: stampCommands = $(get "$r7d/.claude/maxine-agents.json" gate.stampCommands)"
 
 # =============================================================================
 # T8 — CLAUDE.md APPEND path: an existing file is never clobbered, gets
@@ -302,10 +302,10 @@ git -C "$r8" commit -q -m "fixture: an existing CLAUDE.md" >/dev/null 2>&1
 "$apply" --intensity advisory --repo-root "$r8" >/dev/null 2>&1
 md8="$r8/CLAUDE.md"
 grep -q 'Precious prose nobody may clobber' "$md8" && ok "T8: existing CLAUDE.md content is preserved" || bad "T8: existing content was clobbered"
-n8=$(grep -cF '<!-- dev-loop:adopt -->' "$md8" || true)
+n8=$(grep -cF '<!-- maxine-agents:adopt -->' "$md8" || true)
 case "$n8" in ''|*[!0-9]*) n8=0 ;; esac
 [ "$n8" -eq 1 ] && ok "T8: exactly one fenced adopt section appended" || bad "T8: $n8 adopt markers"
-grep -qF '<!-- /dev-loop:adopt -->' "$md8" && ok "T8: the section is closed by its end marker" || bad "T8: no closing marker"
+grep -qF '<!-- /maxine-agents:adopt -->' "$md8" && ok "T8: the section is closed by its end marker" || bad "T8: no closing marker"
 grep -qxF -- "$keep_going_rule" "$md8" && ok "T8: the appended section carries the keep-going rule verbatim (LOOP100)" || bad "T8: keep-going rule missing from the appended section"
 cp "$md8" "$tmp/md8-first"
 out8=$("$apply" --intensity gate --repo-root "$r8" 2>&1)
@@ -320,11 +320,11 @@ case "$out8" in *"already carries the"*) ok "T8: the skip is reported, not silen
 r8b=$(make_repo r8b)
 (cd "$r8b" && "$apply" --claude-md-only >/dev/null 2>&1)
 grep -qxF -- "$keep_going_rule" "$r8b/CLAUDE.md" 2>/dev/null && ok "T8b: --claude-md-only from inside the repo writes the rule" || bad "T8b: --claude-md-only did not write the rule"
-[ ! -f "$r8b/.claude/dev-loop.json" ] && ok "T8b: --claude-md-only writes no config" || bad "T8b: --claude-md-only wrote a config"
+[ ! -f "$r8b/.claude/maxine-agents.json" ] && ok "T8b: --claude-md-only writes no config" || bad "T8b: --claude-md-only wrote a config"
 grep -qF 'adopt.intensity' "$r8b/CLAUDE.md" && bad "T8b: a fresh init's CLAUDE.md names adopt.intensity, a key it never wrote" || ok "T8b: a fresh init's CLAUDE.md does not name adopt.intensity"
 grep -qF 'adopt.intensity' "$md8" && ok "T8b: an adopted repo's CLAUDE.md still names adopt.intensity" || bad "T8b: the adopted CLAUDE.md lost the adopt.intensity line"
 r8i=$(make_repo r8i)
-mkdir -p "$r8i/.claude"; printf '{"enabled":true,"adopt":{"intensity":"observe"}}\n' > "$r8i/.claude/dev-loop.json"
+mkdir -p "$r8i/.claude"; printf '{"enabled":true,"adopt":{"intensity":"observe"}}\n' > "$r8i/.claude/maxine-agents.json"
 (cd "$r8i" && "$apply" --claude-md-only >/dev/null 2>&1)
 grep -qF 'adopt.intensity' "$r8i/CLAUDE.md" && ok "T8b: --claude-md-only over a config holding adopt.intensity names it" || bad "T8b: config holds adopt.intensity but CLAUDE.md omits it"
 (cd "$r8b" && "$apply" --claude-md-only --dry-run >/dev/null 2>&1)
@@ -385,7 +385,7 @@ grep -qxF -- "$keep_going_rule" "$r8d/AGENTS.md" && ok "T8d: the section lands i
 # =============================================================================
 r9=$(make_repo r9)
 out9=$("$apply" --intensity gate --repo-root "$r9" --no-claude-md 2>&1)
-cfg9="$r9/.claude/dev-loop.json"
+cfg9="$r9/.claude/maxine-agents.json"
 case "$out9" in *"gate.test is unresolved"*) ok "T9: the missing gate entry point is called out by name" ;; *) bad "T9: expected a gate.test NOTE: $out9" ;; esac
 [ -z "$(get "$cfg9" gate.stampCommands)" ] && ok "T9: no stampCommands written when there is nothing to stamp" || bad "T9: stampCommands = $(get "$cfg9" gate.stampCommands)"
 
@@ -399,7 +399,7 @@ rc10=$?
 [ "$rc10" -eq 0 ] && ok "T10: --dry-run exits 0" || bad "T10: exit $rc10 -- $out10"
 after10=$(git -C "$r10" status --porcelain)
 [ "$before10" = "$after10" ] && ok "T10: --dry-run left the tree untouched" || bad "T10: --dry-run wrote: $after10"
-[ ! -f "$r10/.claude/dev-loop.json" ] && ok "T10: --dry-run wrote no config" || bad "T10: --dry-run wrote a config"
+[ ! -f "$r10/.claude/maxine-agents.json" ] && ok "T10: --dry-run wrote no config" || bad "T10: --dry-run wrote a config"
 case "$out10" in *"was NOT written"*) ok "T10: --dry-run says what it would have written" ;; *) bad "T10: no dry-run notice: $out10" ;; esac
 
 "$apply" --intensity paranoid --repo-root "$r10" >/dev/null 2>&1
@@ -413,13 +413,22 @@ case "$out10" in *"was NOT written"*) ok "T10: --dry-run says what it would have
 # =============================================================================
 r11=$(make_repo r11)
 mkdir -p "$r11/.claude"
-printf '{ "enabled": true, "kanban": { "source": "files" ' > "$r11/.claude/dev-loop.json"
-cp "$r11/.claude/dev-loop.json" "$tmp/cfg11-before"
+printf '{ "enabled": true, "kanban": { "source": "files" ' > "$r11/.claude/maxine-agents.json"
+cp "$r11/.claude/maxine-agents.json" "$tmp/cfg11-before"
 out11=$("$apply" --intensity observe --repo-root "$r11" --no-claude-md 2>&1)
 rc11=$?
 [ "$rc11" -ne 0 ] && ok "T11: a malformed config is a hard refusal" || bad "T11: exited 0 on malformed config"
-cmp -s "$tmp/cfg11-before" "$r11/.claude/dev-loop.json" && ok "T11: the malformed config was left exactly as found" || bad "T11: the malformed config was overwritten"
+cmp -s "$tmp/cfg11-before" "$r11/.claude/maxine-agents.json" && ok "T11: the malformed config was left exactly as found" || bad "T11: the malformed config was overwritten"
 case "$out11" in *"does not parse"*) ok "T11: the refusal says why" ;; *) bad "T11: no parse diagnostic: $out11" ;; esac
+
+# T12 -- an old-only repository: the merge starts from the old file's settings and writes the new name
+r12=$(make_repo r12)
+mkdir -p "$r12/.claude"
+printf '%s\n' '{"enabled":true,"risk":{"autoMergeCap":"L"},"redact":{"terms":["old-only-term"]}}' > "$r12/.claude/dev-loop.json"
+out12=$(cd "$r12" && "$apply" --intensity observe 2>&1)
+case "$(get "$r12/.claude/maxine-agents.json" risk.autoMergeCap)" in (L|'"L"') ok "T12: the old file's risk.autoMergeCap reached the new file" ;; (*) bad "T12: autoMergeCap: $(get "$r12/.claude/maxine-agents.json" risk.autoMergeCap) -- $out12" ;; esac
+case "$(get "$r12/.claude/maxine-agents.json" redact.terms)" in (*old-only-term*) ok "T12: the old file's redact.terms reached the new file" ;; (*) bad "T12: redact.terms lost -- $out12" ;; esac
+case "$out12" in (*"delete the old file once you have checked"*) ok "T12: one line says the old file can be deleted" ;; (*) bad "T12: no delete line: $out12" ;; esac
 
 # ---------------------------------------------------------------------------
 echo ""

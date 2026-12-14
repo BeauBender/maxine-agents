@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-swarm-scheduler.sh -- selftest for
-# plugins/dev-loop/scripts/swarm-scheduler.sh (AI-team S2): the
+# plugins/maxine-agents/scripts/swarm-scheduler.sh (AI-team S2): the
 # deterministic spawn/throttle decision + the DAG lint.
 #
 #   - fill: ready cards spawn in ready order up to the cap; an undeclared
@@ -24,7 +24,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 sched="$plugin_root/scripts/swarm-scheduler.sh"
 lane="$plugin_root/scripts/swarm-lane.sh"
 kanban="$plugin_root/scripts/kanban.sh"
@@ -120,7 +120,7 @@ git -C "$work" config user.name "Sched Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/kanban/backlog"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 mkcard FIX1 "src/a.sh"
 mkcard FIX2 "src/b.sh"
 mkcard FIX3 "src/a.sh"
@@ -197,7 +197,7 @@ check_not_contains "LOOP233: nothing spawns beside an escaped-quote lane" "spawn
 
 # LOOP227: an active lane whose touches are ALL swarm.overlapExempt entries is
 # undeclared too (overlap skips exempt entries, so it would read as disjoint).
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"],"swarm":{"overlapExempt":["CHANGELOG.md"]}}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"],"swarm":{"overlapExempt":["CHANGELOG.md"]}}' > "$work/.claude/maxine-agents.json"
 (cd "$work" && "$lane" set BUSY1X state=implementing touches=CHANGELOG.md) >/dev/null
 out=$(run_next)
 check_contains "LOOP227: exempt-only active lane blocks FIX1" "# conflict: FIX1 BUSY1X" "$out"
@@ -224,7 +224,7 @@ spawns=$(printf '%s\n' "$out" | grep -c '^spawn ')
 check_rc "LOOP227: a picked exempt-only candidate runs alone (spawn count)" 1 "$spawns"
 check_contains "LOOP227: a picked exempt-only candidate blocks later candidates" "# conflict: FIX1 FIX0" "$out"
 (cd "$work" && "$lane" set BUSY1Z state=implementing touches=zzz/none) >/dev/null
-out=$(cd "$work" && DEVLOOP_SWARM_MAXAGENTS=9 "$sched" next 2>/dev/null)   # budget reaches FIX0
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_MAXAGENTS=9 "$sched" next 2>/dev/null)   # budget reaches FIX0
 check_contains "LOOP227: exempt-only candidate blocked beside an active lane" "# conflict: FIX0 BUSY1Z" "$out"
 check_not_contains "LOOP227: exempt-only candidate never spawns beside an active lane" "spawn FIX0" "$out"
 (cd "$work" && "$lane" clear BUSY1Z) >/dev/null
@@ -246,13 +246,13 @@ git -C "$work" rm -q kanban/backlog/FIX5-x.md
 git -C "$work" commit -q -m unfix5
 git -C "$work" push -q origin HEAD:main
 git -C "$work" fetch -q origin main
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 
 # =============================================================================
 # 3. At-cap hold.
 # =============================================================================
 (cd "$work" && "$lane" set BUSY2 state=implementing touches=zzz/none) >/dev/null
-out=$(cd "$work" && DEVLOOP_SWARM_MAXAGENTS=1 "$sched" next 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_MAXAGENTS=1 "$sched" next 2>/dev/null)
 check_contains "at cap: hold" "# hold: at-cap" "$out"
 check_not_contains "at cap: nothing spawns" "spawn FIX" "$out"
 (cd "$work" && "$lane" clear BUSY2) >/dev/null
@@ -260,13 +260,13 @@ check_not_contains "at cap: nothing spawns" "spawn FIX" "$out"
 # =============================================================================
 # 3b. The cap counts every live subagent in the spawn ledger, not only lanes.
 # =============================================================================
-ledger="$work/.git/devloop/agents"
+ledger="$work/.git/maxine-agents/agents"
 mkdir -p "$ledger"
 l_now=$(date +%s)
 printf '{"agent":"rv1","type":"review","state":"running","spawn_ts":%s,"beat_ts":%s}\n' "$l_now" "$l_now" > "$ledger/rv1.json"
 out=$(run_next)
 check_contains "1 live reviewer, cap 3, no lanes: budget 2" "# cap=3 active=0 throttle=0 load=ok picked=2 live=1" "$out"
-out=$(cd "$work" && DEVLOOP_SWARM_MAXAGENTS=2 "$sched" next 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_MAXAGENTS=2 "$sched" next 2>/dev/null)
 check_contains "1 live reviewer, cap 2: budget 1 picks one card" "# cap=2 active=0 throttle=0 load=ok picked=1 live=1" "$out"
 check_contains "1 live reviewer, cap 2: the first card spawns" "spawn FIX1" "$out"
 check_not_contains "1 live reviewer, cap 2: the second card is held for the live reviewer's slot" "spawn FIX2" "$out"
@@ -294,7 +294,7 @@ printf '%s\n%s\n%s\n' \
     '{"timestamp":"'"$t_now"'","isApiErrorMessage":true,"apiErrorStatus":429}' \
     '{"timestamp":"'"$t_now"'","type":"assistant","isApiErrorMessage":true,"apiErrorStatus":529}' > "$t"
 (cd "$work" && "$lane" set BUSY3 state=implementing touches=zzz/none) >/dev/null
-out=$(cd "$work" && DEVLOOP_SWARM_THROTTLEDMAXAGENTS=1 "$sched" next --transcript "$t" 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_THROTTLEDMAXAGENTS=1 "$sched" next --transcript "$t" 2>/dev/null)
 check_contains "throttled: cap dropped to throttledMaxAgents -> at-cap" "# hold: at-cap" "$out"
 check_contains "audit reports throttle=1" "throttle=1" "$out"
 (cd "$work" && "$lane" clear BUSY3) >/dev/null
@@ -343,7 +343,7 @@ check_contains "the dangling dep warns" "warn: dangling depends_on DANG1 -> DONE
 # 6. lint's REFS arm (AR-16/LOOP62): the same DAG validator, sourced from
 #    card refs on a dedicated tracker remote instead of kanban/backlog/*.md
 #    (lint takes no --source= flag -- it reads _kanban_effective_source ""
-#    off the fixture's dev-loop.json, same as swarm-touchset.sh's extract).
+#    off the fixture's maxine-agents.json, same as swarm-touchset.sh's extract).
 #    Bare-tracker fixture (tests/check-kanban-refs-lib.sh's recipe) plus a
 #    dedicated fake gh on PATH as a zero-gh tripwire.
 # =============================================================================
@@ -356,7 +356,7 @@ git -C "$rwork" config user.name "Sched Refs Test"
 git -C "$rwork" config commit.gpgsign false
 git -C "$rwork" remote add origin "$rorigin"
 mkdir -p "$rwork/.claude"
-printf '{"kanban":{"source":"refs"}}\n' > "$rwork/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"}}\n' > "$rwork/.claude/maxine-agents.json"
 : > "$rwork/.keep"
 git -C "$rwork" add -A
 git -C "$rwork" commit -q -m init
@@ -416,23 +416,23 @@ else
     report "every card id in any next output is a fixture id" 0
 fi
 
-# The hermetic lib drops every _DEVLOOP_* variable, whether it is sourced first or inherits the guard.
+# The hermetic lib drops every _MAXINE_AGENTS_* variable, whether it is sourced first or inherits the guard.
 # The rows set the names themselves, so they bite without a leaking parent: the eight resolver, claims
 # and session caches, a tool-probe flag and a name no list knows. The child counts what is left by prefix.
 for g in "" 1; do
-    left=$(env DEVLOOP_HERMETIC_GIT="$g" _DEVLOOP_ROOT_CACHE="$tmp/elsewhere" _DEVLOOP_CFG_LOADED=1 \
-        _DEVLOOP_CFG_EXISTS=1 _DEVLOOP_CFG_JSON='{"kanban":{"source":"issues"}}' _DEVLOOP_CLAIMS_FETCHED=1 \
-        _DEVLOOP_HAS_JQ=1 _DEVLOOP_AWK_JSON_PATH="$tmp/elsewhere.awk" _DEVLOOP_SESSION_NONCE_CACHE=parentnonce \
-        _DEVLOOP_PROBE_GH=0 _DEVLOOP_FUTURE_CACHE=1 \
-        /bin/bash -c '. "$1"; set -- ${!_DEVLOOP_@}; echo $#' _ "$script_dir/lib/hermetic-git.sh")
-    [ "$left" = 0 ]; report "hermetic-git.sh drops every inherited _DEVLOOP_* variable (guard='$g', left: $left)" $?
+    left=$(env MAXINE_AGENTS_HERMETIC_GIT="$g" _MAXINE_AGENTS_ROOT_CACHE="$tmp/elsewhere" _MAXINE_AGENTS_CFG_LOADED=1 \
+        _MAXINE_AGENTS_CFG_EXISTS=1 _MAXINE_AGENTS_CFG_JSON='{"kanban":{"source":"issues"}}' _MAXINE_AGENTS_CLAIMS_FETCHED=1 \
+        _MAXINE_AGENTS_HAS_JQ=1 _MAXINE_AGENTS_AWK_JSON_PATH="$tmp/elsewhere.awk" _MAXINE_AGENTS_SESSION_NONCE_CACHE=parentnonce \
+        _MAXINE_AGENTS_PROBE_GH=0 _MAXINE_AGENTS_FUTURE_CACHE=1 \
+        /bin/bash -c '. "$1"; set -- ${!_MAXINE_AGENTS_@}; echo $#' _ "$script_dir/lib/hermetic-git.sh")
+    [ "$left" = 0 ]; report "hermetic-git.sh drops every inherited _MAXINE_AGENTS_* variable (guard='$g', left: $left)" $?
 done
 # An unrelated variable holding an invalid UTF-8 byte under a UTF-8 locale must not hide a name.
 BADBYTE=$(printf 'x\377y')
-left=$(env BADBYTE="$BADBYTE" LC_ALL=en_US.UTF-8 _DEVLOOP_ROOT_CACHE="$tmp/elsewhere" _DEVLOOP_PROBE_GH=0 \
-    _DEVLOOP_FUTURE_CACHE=1 \
-    /bin/bash -c '. "$1"; set -- ${!_DEVLOOP_@}; echo $#' _ "$script_dir/lib/hermetic-git.sh")
-[ "$left" = 0 ]; report "hermetic-git.sh drops every _DEVLOOP_* variable past an invalid UTF-8 byte (left: $left)" $?
+left=$(env BADBYTE="$BADBYTE" LC_ALL=en_US.UTF-8 _MAXINE_AGENTS_ROOT_CACHE="$tmp/elsewhere" _MAXINE_AGENTS_PROBE_GH=0 \
+    _MAXINE_AGENTS_FUTURE_CACHE=1 \
+    /bin/bash -c '. "$1"; set -- ${!_MAXINE_AGENTS_@}; echo $#' _ "$script_dir/lib/hermetic-git.sh")
+[ "$left" = 0 ]; report "hermetic-git.sh drops every _MAXINE_AGENTS_* variable past an invalid UTF-8 byte (left: $left)" $?
 
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

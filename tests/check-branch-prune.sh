@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-branch-prune.sh -- selftest for
-# plugins/dev-loop/scripts/prune-local-branches.sh and
-# plugins/dev-loop/hooks/cleanup-merged-branches.sh (LOOP6).
+# plugins/maxine-agents/scripts/prune-local-branches.sh and
+# plugins/maxine-agents/hooks/cleanup-merged-branches.sh (LOOP6).
 # scripts/prune-merged-branches.sh (the remote half) needs a real
 # authenticated `gh` against a real GitHub repo and is a manual/
 # capability-gated tool -- only its executability, usage/arg-parsing and (#211,
@@ -14,7 +14,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 prune_local="$plugin_root/scripts/prune-local-branches.sh"
 prune_remote="$plugin_root/scripts/prune-merged-branches.sh"
 cleanup_hook="$plugin_root/hooks/cleanup-merged-branches.sh"
@@ -185,7 +185,7 @@ for gone in gone-up own-unpushed tracked-own; do
 done
 
 # ===========================================================================
-# 5. cleanup-merged-branches.sh: on-switch -- no dev-loop.json -> exit 0,
+# 5. cleanup-merged-branches.sh: on-switch -- no maxine-agents.json -> exit 0,
 #    zero output, no branch mutation. The hook drains its stdin payload,
 #    so it is fed /dev/null explicitly: under a runner whose stdin is an
 #    open socket (a detached CI/harness shell) a bare invocation blocks in
@@ -198,7 +198,7 @@ rc=$?
 report "cleanup-merged-branches on-switch: exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "cleanup-merged-branches on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
-# 6. With dev-loop.json present, it delegates to prune-local-branches.sh
+# 6. With maxine-agents.json present, it delegates to prune-local-branches.sh
 #    --apply and logs to .claude/.branch-prune.log.
 work6="$tmp/work6"
 git init -q --bare "$tmp/origin6.git"
@@ -207,7 +207,7 @@ git -C "$work6" remote add origin "$tmp/origin6.git"
 git -C "$work6" push -q origin main
 out=$( (cd "$work6" && "$cleanup_hook" </dev/null) 2>&1 )
 rc=$?
-report "cleanup-merged-branches: dev-loop.json present -> exit 0 (never blocks Stop)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "cleanup-merged-branches: maxine-agents.json present -> exit 0 (never blocks Stop)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "cleanup-merged-branches: writes .claude/.branch-prune.log" "$([ -f "$work6/.claude/.branch-prune.log" ] && echo 0 || echo 1)"
 
 # ===========================================================================
@@ -320,7 +320,7 @@ out=$(cd "$work8" && FAKE_BR_FILE="$tmp/gh8-branches.txt" FAKE_BR_FAILPAGE=2 FAK
 out=$(cd "$work8" && FAKE_BR_SHORT=1 FAKE_GH_PULLS="$gh8_pulls" FAKE_GH_LOG="$gh8_log" PATH="$gh8:$PATH" "$prune_remote" --apply 2>&1); rc=$?
 { [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'incomplete branches page' && ! grep -q 'DELETE' "$gh8_log"; }; report "prune-merged-branches: a truncated branches page aborts (rc $rc) and deletes nothing" $?
 : > "$gh8_log"
-out=$(cd "$work8" && DEVLOOP_PR_MAXPAGES=2 FAKE_BR_FILE="$tmp/gh8-branches.txt" FAKE_GH_PULLS="$gh8_pulls" FAKE_GH_LOG="$gh8_log" PATH="$gh8:$PATH" "$prune_remote" --apply 2>&1); rc=$?
+out=$(cd "$work8" && MAXINE_AGENTS_PR_MAXPAGES=2 FAKE_BR_FILE="$tmp/gh8-branches.txt" FAKE_GH_PULLS="$gh8_pulls" FAKE_GH_LOG="$gh8_log" PATH="$gh8:$PATH" "$prune_remote" --apply 2>&1); rc=$?
 { [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'stopped after 2 branch page' && ! grep -q 'DELETE' "$gh8_log"; }; report "prune-merged-branches: the page cap aborts (rc $rc) and deletes nothing" $?
 # an origin that names no repo falls back to gh's own resolution (today's behaviour), now REST
 git -C "$work8" remote set-url origin "$tmp/not-a-url.git"

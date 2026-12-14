@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-doc-lint.sh -- selftest for
-# plugins/dev-loop/scripts/doc-lint.sh (AI-team D1): red/green per rule,
+# plugins/maxine-agents/scripts/doc-lint.sh (AI-team D1): red/green per rule,
 # fence + inline-code immunity, the structure carve-outs, docs.rules
 # subsetting, and the off/advisory/gate mode exits.
 #
@@ -9,7 +9,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 lint="$plugin_root/scripts/doc-lint.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -166,7 +166,7 @@ run_lint() { (cd "$work" && "$lint" 2>/dev/null); }
 # =============================================================================
 # 1. Rule red/green.
 # =============================================================================
-out=$(cd "$work" && DEVLOOP_DOCS_MAXLINES=50 "$lint" 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_DOCS_MAXLINES=50 "$lint" 2>/dev/null)
 check_contains "dup-headings flags the duplicate H2" "dup-headings:docs/rotten.md" "$out"
 check_contains "stale-markers flags (pending)" 'stale-markers:docs/rotten.md:9: contains "(pending)"' "$out"
 check_contains "single-h1 flags a missing H1 in docs/" "single-h1:docs/no-h1.md" "$out"
@@ -188,7 +188,7 @@ check_not_contains "the clean doc is clean" "clean.md:" "$out"
 # =============================================================================
 # 2. docs.rules subsetting.
 # =============================================================================
-out=$(cd "$work" && DEVLOOP_DOCS_RULES='["stale-markers"]' "$lint" 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_DOCS_RULES='["stale-markers"]' "$lint" 2>/dev/null)
 check_contains "subset keeps the chosen rule" "stale-markers:" "$out"
 check_not_contains "subset drops the others (dup)" "dup-headings:" "$out"
 check_not_contains "subset drops the others (h1)" "single-h1:" "$out"
@@ -196,22 +196,22 @@ check_not_contains "subset drops the others (h1)" "single-h1:" "$out"
 # =============================================================================
 # 3. Modes.
 # =============================================================================
-(cd "$work" && DEVLOOP_DOCS_LINT=off "$lint") >/dev/null 2>&1; rc=$?
+(cd "$work" && MAXINE_AGENTS_DOCS_LINT=off "$lint") >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && report "mode off: exit 0" 0 || report "mode off rc (rc=$rc)" 1
-out=$(cd "$work" && DEVLOOP_DOCS_LINT=off "$lint" 2>/dev/null)
+out=$(cd "$work" && MAXINE_AGENTS_DOCS_LINT=off "$lint" 2>/dev/null)
 [ -z "$out" ] && report "mode off: no output at all" 0 || report "mode off must be silent" 1
 
 run_lint >/dev/null; rc=$?
 [ "$rc" -eq 0 ] && report "mode advisory (default): findings but exit 0" 0 \
     || report "advisory must exit 0 (rc=$rc)" 1
 
-(cd "$work" && DEVLOOP_DOCS_LINT=gate "$lint") >/dev/null 2>&1; rc=$?
+(cd "$work" && MAXINE_AGENTS_DOCS_LINT=gate "$lint") >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 1 ] && report "mode gate: findings -> exit 1" 0 || report "gate must exit 1 (rc=$rc)" 1
 
 rm -f "$work/docs/rotten.md" "$work/docs/no-h1.md" "$work/docs/two-h1.md" \
       "$work/docs/skeleton.md" "$work/docs/links.md" "$work/sub/orphan.md" "$work/docs/long.md"
 git -C "$work" add -A && git -C "$work" commit -q -m clean
-(cd "$work" && DEVLOOP_DOCS_LINT=gate "$lint") >/dev/null 2>&1; rc=$?
+(cd "$work" && MAXINE_AGENTS_DOCS_LINT=gate "$lint") >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && report "mode gate: clean tree -> exit 0" 0 || report "gate clean must exit 0 (rc=$rc)" 1
 
 # =============================================================================

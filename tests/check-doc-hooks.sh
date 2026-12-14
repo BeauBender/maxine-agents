@@ -3,7 +3,7 @@
 # hooks/check-doc-hygiene.sh (PostToolUse Edit|Write|MultiEdit) and
 # hooks/check-doc-staleness.sh (Stop).
 #
-#   - silence-when-disabled: no dev-loop.json -> rc 0, zero bytes, both.
+#   - silence-when-disabled: no maxine-agents.json -> rc 0, zero bytes, both.
 #   - docs.lint=off -> both silent no-ops even with dev-loop on.
 #   - an edited TRACKED md with findings -> hygiene hook prints <= 5
 #     advisory stderr lines + a header naming the file; a clean md,
@@ -17,7 +17,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hyg="$plugin_root/hooks/check-doc-hygiene.sh"
 stl="$plugin_root/hooks/check-doc-staleness.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -52,10 +52,10 @@ hyg_payload() { printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd
 bare="$tmp/bare"
 make_fixture_repo "$bare"
 out=$(hyg_payload "$bare/x.md" "$bare" | (cd "$bare" && "$hyg") 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -z "$out" ] && report "hygiene: no dev-loop.json -> rc0, zero bytes" 0 \
+[ "$rc" -eq 0 ] && [ -z "$out" ] && report "hygiene: no maxine-agents.json -> rc0, zero bytes" 0 \
     || report "hygiene disabled must be silent (rc=$rc out=$out)" 1
 out=$(printf '{}' | (cd "$bare" && "$stl") 2>&1); rc=$?
-[ "$rc" -eq 0 ] && [ -z "$out" ] && report "staleness: no dev-loop.json -> rc0, zero bytes" 0 \
+[ "$rc" -eq 0 ] && [ -z "$out" ] && report "staleness: no maxine-agents.json -> rc0, zero bytes" 0 \
     || report "staleness disabled must be silent (rc=$rc out=$out)" 1
 
 # =============================================================================
@@ -120,7 +120,7 @@ out=$(hyg_payload "$work/docs/scratch.md" "$work" | (cd "$work" && "$hyg") 2>&1)
     || report "hygiene: untracked md must be silent (got: $out)" 1
 rm -f "$work/docs/scratch.md"
 
-out=$(hyg_payload "$work/docs/rot.md" "$work" | (cd "$work" && DEVLOOP_DOCS_LINT=off "$hyg") 2>&1)
+out=$(hyg_payload "$work/docs/rot.md" "$work" | (cd "$work" && MAXINE_AGENTS_DOCS_LINT=off "$hyg") 2>&1)
 [ -z "$out" ] && report "hygiene: docs.lint=off silences even a rotten doc" 0 \
     || report "hygiene: off must silence (got: $out)" 1
 
@@ -154,7 +154,7 @@ out=$(printf '{}' | (cd "$work" && "$stl") 2>&1); rc=$?
 [ "$rc" -eq 0 ] && report "staleness hook: exit 0" 0 || report "staleness hook rc (rc=$rc)" 1
 check_contains "staleness hook: surfaces the stale count" "stale doc(s)" "$out"
 
-out=$(printf '{}' | (cd "$work" && DEVLOOP_DOCS_STALECOMMITTHRESHOLD=999 "$stl") 2>&1)
+out=$(printf '{}' | (cd "$work" && MAXINE_AGENTS_DOCS_STALECOMMITTHRESHOLD=999 "$stl") 2>&1)
 [ -z "$out" ] && report "staleness hook: silent when nothing is stale" 0 \
     || report "staleness hook: must be silent when clean (got: $out)" 1
 

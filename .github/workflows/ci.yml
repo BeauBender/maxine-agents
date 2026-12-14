@@ -73,7 +73,7 @@ jobs:
       - name: Validate the plugin for the directory
         run: |
           claude --version
-          claude plugin validate --strict --profile directory plugins/dev-loop
+          claude plugin validate --strict --profile directory plugins/maxine-agents
 
   ci-ok:
     needs: [macos, linux, validate]

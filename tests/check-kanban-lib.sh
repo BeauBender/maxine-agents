@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-lib.sh -- selftest for the files-backend kanban engine
-# (plugins/dev-loop/scripts/kanban-lib.sh, LOOP4). Exercises the SOURCED
+# (plugins/maxine-agents/scripts/kanban-lib.sh, LOOP4). Exercises the SOURCED
 # functions directly against a real bare-origin + working-clone git fixture:
 #
 #   - card_field / card_deps / card_requires -- front-matter parsing,
@@ -34,25 +34,25 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 export KANBAN_LIB="$plugin_root/scripts/kanban-lib.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"   # baseline: gh ABSENT (LOOP73) -- fake-gh sections prepend their shims
 
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-kanban-lib-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -277,7 +277,7 @@ check_rc "gate_ok_value: empty gate -> open" 0 "$rc"
 kanban_call gate_ok_value FIX3 "manual:owner"; rc=$?
 check_rc "gate_ok_value: manual: gate blocked before gate-clear ref exists" 1 "$rc"
 
-git -C "$work" push -q origin HEAD:refs/heads/gate-clear/FIX3
+git -C "$work" push -q origin HEAD:refs/maxine-agents/gate-clear/FIX3
 kanban_call gate_ok_value FIX3 "manual:owner"; rc=$?
 check_rc "gate_ok_value: manual: gate open once gate-clear/FIX3 ref exists" 0 "$rc"
 
@@ -328,12 +328,12 @@ check_contains "card_block_reasons: FIX4 names the missing capability" "missing 
 kanban_call card_ready "$work/kanban/backlog/FIX4-x.md"; rc=$?
 check_rc "card_ready: FIX4 ready when agent caps are unknown (safe degrade)" 0 "$rc"
 
-git -C "$work" push -q origin HEAD:refs/heads/claim/FIX5
+git -C "$work" push -q origin HEAD:refs/maxine-agents/claim/FIX5
 kanban_call card_ready "$work/kanban/backlog/FIX5-x.md"; rc=$?
 check_rc "card_ready: FIX5 blocked once claimed" 1 "$rc"
 out=$(kanban_call card_block_reasons "$work/kanban/backlog/FIX5-x.md")
 check_contains "card_block_reasons: FIX5 names the claim" "already claimed (claim/FIX5 exists)" "$out"
-git -C "$work" push -q origin :refs/heads/claim/FIX5
+git -C "$work" push -q origin :refs/maxine-agents/claim/FIX5
 
 kanban_call card_ready "$work/kanban/backlog/MIN1-x.md"; rc=$?
 check_rc "card_ready: MIN1 (minimal front matter) is ready" 0 "$rc"
@@ -397,11 +397,11 @@ printf '%s\n' "$ready_out" | grep -qx STG1 \
 kanban_call _kanban_claimed CLM1; rc=$?
 check_rc "_kanban_claimed: CLM1 unclaimed initially (git-ls-remote backend)" 1 "$rc"
 
-git -C "$work" push -q origin HEAD:refs/heads/claim/CLM1
+git -C "$work" push -q origin HEAD:refs/maxine-agents/claim/CLM1
 kanban_call _kanban_claimed CLM1; rc=$?
 check_rc "_kanban_claimed: CLM1 claimed after ref pushed (git-ls-remote backend)" 0 "$rc"
 
-git -C "$work" push -q origin :refs/heads/claim/CLM1
+git -C "$work" push -q origin :refs/maxine-agents/claim/CLM1
 kanban_call _kanban_claimed CLM1; rc=$?
 check_rc "_kanban_claimed: CLM1 unclaimed again after ref deleted" 1 "$rc"
 
@@ -438,17 +438,17 @@ ts_tree=$(git -C "$work" hash-object -w -t tree /dev/null)
 ts_tomb=$(git -C "$work" commit-tree "$ts_tree" -m "released CLMT by h/u/s at 2026-01-01T00:00:00Z")
 ts_live=$(git -C "$work" commit-tree "$ts_tree" -m "claim CLML by h/u/s at 2026-01-01T00:00:00Z (lease 6h)")
 git clone -q "$origin" "$tmp/claims-clone" 2>/dev/null   # cloned BEFORE the claim refs exist: none of their objects is local
-git -C "$work" push -q origin "${ts_tomb}:refs/heads/claim/CLMT" "${ts_live}:refs/heads/claim/CLML"
-ts_out=$(cd "$tmp/claims-clone" && /bin/bash -c '. "$KANBAN_LIB"; _kanban_claimed CLML && echo held; _kanban_claimed CLMT || echo free; echo "fetched=${_DEVLOOP_CLAIMS_FETCHED:-}"' 2>&1)
+git -C "$work" push -q origin "${ts_tomb}:refs/maxine-agents/claim/CLMT" "${ts_live}:refs/maxine-agents/claim/CLML"
+ts_out=$(cd "$tmp/claims-clone" && /bin/bash -c '. "$KANBAN_LIB"; _kanban_claimed CLML && echo held; _kanban_claimed CLMT || echo free; echo "fetched=${_MAXINE_AGENTS_CLAIMS_FETCHED:-}"' 2>&1)
 check_contains "_kanban_claimed: a live claim reads held from a fresh clone (git backend)" "held" "$ts_out"
 check_contains "_kanban_claimed: a tombstone reads unclaimed from a fresh clone (git backend)" "free" "$ts_out"
 check_contains "_kanban_claimed: the claim refs are fetched once per process" "fetched=1" "$ts_out"
-ts_refs=$(git -C "$tmp/claims-clone" for-each-ref --format='%(refname)' refs/remotes/origin/claim/)
-check_contains "_kanban_claimed: ...into refs/remotes/origin/claim/*" "refs/remotes/origin/claim/CLMT" "$ts_refs"
-git -C "$work" push -q origin ":refs/heads/claim/CLMT" ":refs/heads/claim/CLML"
+ts_refs=$(git -C "$tmp/claims-clone" for-each-ref --format='%(refname)' refs/maxine-agents-cache/claim/)
+check_contains "_kanban_claimed: ...into refs/maxine-agents-cache/claim/*" "refs/maxine-agents-cache/claim/CLMT" "$ts_refs"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/CLMT" ":refs/maxine-agents/claim/CLML"
 
 # LOOP168: kanban-lib's fetches run under devloop_bounded (TERM then KILL), never `_kanban_git_tb` (a bare
-# SIGALRM kills git mid ref-transaction and leaves refs/remotes/origin/claim/<id>.lock in the checkout)
+# SIGALRM kills git mid ref-transaction and leaves refs/maxine-agents-cache/claim/<id>.lock in the checkout)
 kl_src="$plugin_root/scripts/kanban-lib.sh"
 grep -n '_kanban_git_tb fetch' "$kl_src" >/dev/null 2>&1; check_rc "kanban-lib: no fetch goes through the alarm-based _kanban_git_tb" 1 $?
 [ "$(grep -c 'devloop_bounded 3 git fetch' "$kl_src")" -ge 3 ]; check_rc "kanban-lib: the claim-ref and main fetches go through devloop_bounded" 0 $?
@@ -457,14 +457,14 @@ printf '%s\n' '#!/bin/sh' 'cat >/dev/null' '[ "$1" = prepared ] && sleep 4' 'exi
 chmod +x "$tmp/claims-clone-slow/.git/hooks/reference-transaction"
 # (a local clone copies every object of the origin, so the claim must be a commit made AFTER the clone)
 ts_slow=$(git -C "$work" commit-tree "$ts_tree" -m "claim CLMY by h/u/s at 2026-01-01T00:00:00Z (lease 6h) [nonce:slow$$]")
-git -C "$work" push -q origin "${ts_slow}:refs/heads/claim/CLMY"
+git -C "$work" push -q origin "${ts_slow}:refs/maxine-agents/claim/CLMY"
 (cd "$tmp/claims-clone-slow" && kanban_call _kanban_claimed CLMY) >/dev/null 2>&1; rc=$?
 check_rc "_kanban_claimed: a claim whose fetch times out reads held (fail-safe)" 0 "$rc"
 ts_locks=$(find "$tmp/claims-clone-slow/.git" -name '*.lock' 2>/dev/null | wc -l | tr -d ' ')
 [ "$ts_locks" = 0 ]; check_rc "_kanban_claimed: a timed-out fetch leaves no ref lock behind (found $ts_locks)" 0 $?
 rm -f "$tmp/claims-clone-slow/.git/hooks/reference-transaction"
 git -C "$tmp/claims-clone-slow" fetch -q origin >/dev/null 2>&1; check_rc "_kanban_claimed: ...and a plain fetch in that checkout still works" 0 $?
-git -C "$work" push -q origin ":refs/heads/claim/CLMY"
+git -C "$work" push -q origin ":refs/maxine-agents/claim/CLMY"
 
 # =============================================================================
 # _kanban_effective_source -- precedence (explicit > KANBAN_SOURCE env >
@@ -497,7 +497,7 @@ out=$(cd "$bare_repo" && PATH="$dummy_gh_bin:$PATH" kanban_call _kanban_effectiv
 check_case "_kanban_effective_source: built-in default 'issues' when nothing else resolves (gh present)" 0 "issues" "$rc" "$out"
 
 degrade_err="$tmp/degrade-err.txt"
-out=$(cd "$bare_repo" && PATH="$DEVLOOP_PATH_SANS_GH" kanban_call _kanban_effective_source "" 2>"$degrade_err"); rc=$?
+out=$(cd "$bare_repo" && PATH="$MAXINE_AGENTS_PATH_SANS_GH" kanban_call _kanban_effective_source "" 2>"$degrade_err"); rc=$?
 check_case "_kanban_effective_source: gh-absent auto-degrades 'issues' -> 'files'" 0 "files" "$rc" "$out"
 check_contains "_kanban_effective_source: gh-absent degrade prints a stderr notice" "gh not found" "$(cat "$degrade_err")"
 

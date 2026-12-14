@@ -6,7 +6,7 @@
 #
 # A check that spawns guard-risk-tier.sh once per command shape pays ~0.45 s a row to test what is a pure
 # function of the command text. mct_verdict <command> answers what the guard answers at the same points,
-# from plugins/dev-loop/lib/merge-cmd.sh sourced once into the caller's shell:
+# from plugins/maxine-agents/lib/merge-cmd.sh sourced once into the caller's shell:
 #   free         the guard exits 0 before the merge gate (no merge, no unreadable $'...')
 #   own-command  DL_MERGE_OWN_BAD: refused, reason=merge-not-own-command (DL_MERGE_OWN_WHY says why)
 #   unparsed     reason=merge-unparsed (a quoted mention of `; gh pr merge`, an unterminated quote)

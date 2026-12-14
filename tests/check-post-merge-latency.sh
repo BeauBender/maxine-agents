@@ -19,7 +19,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -72,7 +72,7 @@ under_cpu() { perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$ucpu" "$1"; }   # un
 # hook <command-file> <exit> <stdout-text> -- the payload is built first, so only the hook is timed
 hook() {
     python3 -c 'import json,sys; sys.stdout.write(json.dumps({"tool_input": {"command": open(sys.argv[1]).read()}, "tool_response": {"exit_code": int(sys.argv[2]), "stdout": sys.argv[3]}, "cwd": sys.argv[4]}))' "$1" "$2" "$3" "$work" > "$tmp/payload.json"
-    cpu=$(cd "$work" && perl -e 'my ($in, $of) = splice(@ARGV, 0, 2); my $pid = fork(); defined $pid or exit 125; if (!$pid) { open(STDIN, "<", $in) or exit 125; open(STDOUT, ">", $of) or exit 125; open(STDERR, ">&", \*STDOUT) or exit 125; exec { $ARGV[0] } @ARGV; exit 127 } local $SIG{ALRM} = sub { kill 9, $pid }; alarm 300; waitpid($pid, 0); my $st = $?; alarm 0; my @t = times; printf "%.2f %.2f %d", $t[2], $t[3], ($st & 127) ? 128 + ($st & 127) : $st >> 8' "$tmp/payload.json" "$tmp/hook.out" env PATH="$ghbin:$PATH" PM_LOG="$pmlog" DEVLOOP_MERGE_POSTMERGE="$PMCMD" /bin/bash "$pmh")
+    cpu=$(cd "$work" && perl -e 'my ($in, $of) = splice(@ARGV, 0, 2); my $pid = fork(); defined $pid or exit 125; if (!$pid) { open(STDIN, "<", $in) or exit 125; open(STDOUT, ">", $of) or exit 125; open(STDERR, ">&", \*STDOUT) or exit 125; exec { $ARGV[0] } @ARGV; exit 127 } local $SIG{ALRM} = sub { kill 9, $pid }; alarm 300; waitpid($pid, 0); my $st = $?; alarm 0; my @t = times; printf "%.2f %.2f %d", $t[2], $t[3], ($st & 127) ? 128 + ($st & 127) : $st >> 8' "$tmp/payload.json" "$tmp/hook.out" env PATH="$ghbin:$PATH" PM_LOG="$pmlog" MAXINE_AGENTS_MERGE_POSTMERGE="$PMCMD" /bin/bash "$pmh")
     rc=${cpu##* }; ucpu=${cpu%% *}; cpu="user ${ucpu}s sys $(printf '%s' "$cpu" | cut -d' ' -f2)s"; out=$(cat "$tmp/hook.out")
 }
 nothing_ran() { [ ! -s "$pmlog" ] && [ ! -s "$ghlog" ]; }

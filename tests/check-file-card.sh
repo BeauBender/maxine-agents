@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-file-card.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-file-card.sh -- selftest for plugins/maxine-agents/scripts/
 # file-card.sh (LOOP4), the "file a card end-to-end" entry point: mint/
 # claim an id, inject it into a card's front-matter, stage via kanban.sh,
 # in either backend.
@@ -26,15 +26,15 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-file_card="$repo_root/plugins/dev-loop/scripts/file-card.sh"
-claim_card="$repo_root/plugins/dev-loop/scripts/claim-card.sh"
-kanban_sh="$repo_root/plugins/dev-loop/scripts/kanban.sh"
+file_card="$repo_root/plugins/maxine-agents/scripts/file-card.sh"
+claim_card="$repo_root/plugins/maxine-agents/scripts/claim-card.sh"
+kanban_sh="$repo_root/plugins/maxine-agents/scripts/kanban.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
 [ -x "$file_card" ] || { echo "check-file-card: FAIL -- $file_card missing or not executable" >&2; exit 1; }
 
-export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/dev-loop"
+export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/maxine-agents"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-file-card-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 # the machine token lives under HOME: keep it (and its first mint) inside this scratch
@@ -56,7 +56,7 @@ report() {
 # sources tests/lib/hermetic-git.sh up top, so that's portable regardless
 # of the machine's init.defaultBranch config -- no per-function force
 # needed here anymore),
-# dev-loop.json (kanban.source: <source, default files>, cardPrefixes:
+# maxine-agents.json (kanban.source: <source, default files>, cardPrefixes:
 # [FIX]), empty kanban/<state>/ dirs, pushed. Prints the work dir's path.
 make_kanban_repo() {
     local name="$1" source="${2:-files}" origin work
@@ -70,9 +70,9 @@ make_kanban_repo() {
     git -C "$work" remote add origin "$origin"
     mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done"
     mkdir -p "$work/.claude"
-    printf '{"kanban":{"source":"%s"},"cardPrefixes":["FIX"]}' "$source" > "$work/.claude/dev-loop.json"
+    printf '{"kanban":{"source":"%s"},"cardPrefixes":["FIX"]}' "$source" > "$work/.claude/maxine-agents.json"
     : > "$work/.keep"
-    git -C "$work" add -- kanban .claude/dev-loop.json .keep
+    git -C "$work" add -- kanban .claude/maxine-agents.json .keep
     git -C "$work" commit -q -m "fixture: initial commit"
     git -C "$work" push -q -u origin main
     printf '%s' "$work"
@@ -178,7 +178,7 @@ esac
 fake_tip=$(git -C "$fwork" commit-tree "$(git -C "$fwork" rev-parse 'origin/main^{tree}')" \
     -p "$(git -C "$fwork" rev-parse origin/main)" \
     -m "claim FIX7 by fake/holder at 2026-01-01T00:00:00Z (lease 6h)")
-git -C "$fwork" push -q origin "${fake_tip}:refs/heads/claim/FIX7"
+git -C "$fwork" push -q origin "${fake_tip}:refs/maxine-agents/claim/FIX7"
 
 card3="$cards_dir/card3.md"
 write_valid_card "$card3" "Third card"
@@ -463,7 +463,7 @@ exec "$LAG_REAL_GH" "$@"
 LAGEOF
 chmod +x "$lag_bin/gh"
 export LAG_REAL_GH="$gh_bin_dir/gh"
-claim_subject() { git -C "$iorigin" log -1 --format=%s "refs/heads/claim/$1" 2>/dev/null; }
+claim_subject() { git -C "$iorigin" log -1 --format=%s "refs/maxine-agents/claim/$1" 2>/dev/null; }
 issue_labels() { jq -r '.labels | join(",")' "$gh_state_dir/issues/$1.json" 2>/dev/null; }
 
 # --- L1: session A files ZC1; its claim ends as a MINTED tombstone ------------
@@ -531,7 +531,7 @@ case "$out" in
 esac
 calls_after=$(grep -c '^issue create' "$gh_state_dir/calls.log" 2>/dev/null || true)
 [ "$calls_before" = "$calls_after" ]; report "L4: ...and nothing was filed" $?
-[ -z "$(git -C "$iorigin" for-each-ref 'refs/heads/claim/ZC3')" ]; report "L4: ...and no claim/ZC3 was taken" $?
+[ -z "$(git -C "$iorigin" for-each-ref 'refs/maxine-agents/claim/ZC3')" ]; report "L4: ...and no claim/ZC3 was taken" $?
 [ "$(cat "$iwork2/.claude/.issues-ready-cache.tsv")" = "$cache_before" ]; report "L4: ...and the stale cache was left alone" $?
 rm -f "$tmp/lag-fail"
 
@@ -541,7 +541,7 @@ card_l5a="$cards_dir/l5a.md"; write_valid_card "$card_l5a" "First filer"
 out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZD --file "$card_l5a" --kebab first --source issues 2>&1)
 d_first=$(printf '%s\n' "$out" | sed -n 's/.*ZD1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$d_first" ]; report "L5: fixture: the first filer holds ZD1 as issue #${d_first:-?}" $?
-git -C "$iorigin" update-ref -d refs/heads/claim/ZD1   # the ref guard is gone
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZD1   # the ref guard is gone
 printf '%s' 2 > "$tmp/lag-count"   # B's scan and its create-or-update lookup both miss the first filer's Issue
 card_l5b="$cards_dir/l5b.md"; write_valid_card "$card_l5b" "Second filer"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$d_first" LAG_HIDE_COUNT="$tmp/lag-count" \
@@ -583,7 +583,7 @@ card_l6a="$cards_dir/l6a.md"; write_valid_card "$card_l6a" "First filer E"
 out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZE --file "$card_l6a" --kebab first --source issues 2>&1)
 e_first=$(printf '%s\n' "$out" | sed -n 's/.*ZE1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$e_first" ]; report "L6: fixture: the first filer holds ZE1 as issue #${e_first:-?}" $?
-git -C "$iorigin" update-ref -d refs/heads/claim/ZE1
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZE1
 printf '%s' 2 > "$tmp/lag-count"
 : > "$tmp/lag-edit-fail"
 card_l6b="$cards_dir/l6b.md"; write_valid_card "$card_l6b" "Second filer E"
@@ -619,7 +619,7 @@ out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZF --file "$c
 f_first=$(printf '%s\n' "$out" | sed -n 's/.*ZF1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$f_first" ]; report "L7: fixture: the first filer holds ZF1 as issue #${f_first:-?}" $?
 f_second=$((f_first + 1))
-git -C "$iorigin" update-ref -d refs/heads/claim/ZF1
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZF1
 printf '%s' 2 > "$tmp/lag-count"
 card_l7b="$cards_dir/l7b.md"; write_valid_card "$card_l7b" "Second filer F"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$f_first" LAG_HIDE_COUNT="$tmp/lag-count" \
@@ -656,10 +656,10 @@ out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZH --file "$c
 h_first=$(printf '%s\n' "$out" | sed -n 's/.*ZH1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$h_first" ]; report "L8: fixture: the first filer holds ZH1 as issue #${h_first:-?}" $?
 h_second=$((h_first + 1))
-git -C "$iorigin" update-ref -d refs/heads/claim/ZH1
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZH1
 h_tree=$(git -C "$iorigin" hash-object -w -t tree /dev/null)
 h_rival=$(git -C "$iorigin" commit-tree "$h_tree" -m "claim ZH2 by rival-host/rival-user/rival-sid at $(date -u +%FT%TZ) (lease 6h)")
-git -C "$iorigin" update-ref refs/heads/claim/ZH2 "$h_rival"
+git -C "$iorigin" update-ref refs/maxine-agents/claim/ZH2 "$h_rival"
 printf '%s' 2 > "$tmp/lag-count"
 card_l8b="$cards_dir/l8b.md"; write_valid_card "$card_l8b" "Second filer H"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$h_first" LAG_HIDE_COUNT="$tmp/lag-count" \
@@ -687,7 +687,7 @@ case "$(claim_subject ZH1)" in
     "released ZH1 by "*"(minted ${h_first})") report "L8: claim/ZH1 ends (minted ${h_first})" 0 ;;
     *) report "L8: claim/ZH1 ends (minted ${h_first}) -- got: $(claim_subject ZH1)" 1 ;;
 esac
-git -C "$iorigin" update-ref -d refs/heads/claim/ZH2
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZH2
 
 # --- L9: the re-mint's scan fails after the old id was handed off: the exit trap must not release
 # (delete) the winner's minted tombstone
@@ -695,7 +695,7 @@ card_l9a="$cards_dir/l9a.md"; write_valid_card "$card_l9a" "First filer G"
 out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZG --file "$card_l9a" --kebab first --source issues 2>&1)
 g_first=$(printf '%s\n' "$out" | sed -n 's/.*ZG1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$g_first" ]; report "L9: fixture: the first filer holds ZG1 as issue #${g_first:-?}" $?
-git -C "$iorigin" update-ref -d refs/heads/claim/ZG1
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZG1
 printf '%s' 2 > "$tmp/lag-count"; rm -f "$tmp/lag-scan-count"
 card_l9b="$cards_dir/l9b.md"; write_valid_card "$card_l9b" "Second filer G"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$g_first" LAG_HIDE_COUNT="$tmp/lag-count" \
@@ -717,7 +717,7 @@ out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZJ --file "$c
 j_first=$(printf '%s\n' "$out" | sed -n 's/.*ZJ1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$j_first" ]; report "L10: fixture: the first filer holds ZJ1 as issue #${j_first:-?}" $?
 j_second=$((j_first + 1))
-git -C "$iorigin" update-ref -d refs/heads/claim/ZJ1
+git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZJ1
 printf '%s' 2 > "$tmp/lag-count"
 rm -f "$gh_state_dir/late-done"
 card_l10b="$cards_dir/l10b.md"; write_valid_card "$card_l10b" "Second filer J"
@@ -813,7 +813,7 @@ esac
 # attempted -- never silently guess (which would risk a mint colliding with
 # an id the unreachable tracker already holds).
 printf '{"kanban":{"source":"refs"},"cardPrefixes":["FIX"],"tracker":{"remote":"%s"}}\n' \
-    "$tmp/nonexistent-tracker.git" > "$rwork/.claude/dev-loop.json"
+    "$tmp/nonexistent-tracker.git" > "$rwork/.claude/maxine-agents.json"
 card12="$cards_dir/card12.md"
 write_valid_card "$card12" "Refs card that must not mint"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \
@@ -832,7 +832,7 @@ esac
 # Restore the real tracker and confirm no duplicate/gap: the mint resumes at
 # FIX7, proving the failed attempt above never silently burned or reused an
 # id (it never got far enough to claim anything).
-printf '{"kanban":{"source":"refs"},"cardPrefixes":["FIX"]}' > "$rwork/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"},"cardPrefixes":["FIX"]}' > "$rwork/.claude/maxine-agents.json"
 card13="$cards_dir/card13.md"
 write_valid_card "$card13" "Refs card after recovery"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \

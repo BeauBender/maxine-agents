@@ -1,7 +1,7 @@
 #!/bin/bash
-# tests/check-review-stamp.sh -- selftest for plugins/dev-loop/scripts/review-stamp.sh
+# tests/check-review-stamp.sh -- selftest for plugins/maxine-agents/scripts/review-stamp.sh
 # (LOOP128): write / amend / check / show against hermetic fixture repos.
-# Also the selftest of plugins/dev-loop/lib/doc-only.sh (devloop_is_doc_only_diff),
+# Also the selftest of plugins/maxine-agents/lib/doc-only.sh (devloop_is_doc_only_diff),
 # which `check` uses for the doc-only-ancestor grace (cases "doc-only commit").
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution.
@@ -9,7 +9,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-rs="$repo_root/plugins/dev-loop/scripts/review-stamp.sh"
+rs="$repo_root/plugins/maxine-agents/scripts/review-stamp.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -18,7 +18,7 @@ tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 trap 'rm -rf "${tmp:?}"' EXIT
 
 # no fixture call may leave the machine: a gh shim answers every call for the whole test, and no repository override leaks in
-unset KANBAN_ISSUES_REPO DEVLOOP_PR_REPO
+unset KANBAN_ISSUES_REPO MAXINE_AGENTS_PR_REPO
 mkdir -p "$tmp/ghbin" "$tmp/ghstate"
 cat > "$tmp/ghbin/gh" <<'GHSHIM'
 #!/bin/bash
@@ -293,7 +293,7 @@ w177="$tmp/work177"; make_fixture_repo "$w177" '{"enabled": true}'
 mkdir -p "$w177/x tier=L y/hooks"; printf 'echo hi\n' > "$w177/x tier=L y/hooks/a.sh"
 git -C "$w177" add -A; git -C "$w177" commit -q -m "a hook under a forged name"
 H177=$(git -C "$w177" rev-parse HEAD); B177=$(git -C "$w177" rev-parse HEAD~1)
-v177=$(cd "$w177" && "$repo_root/plugins/dev-loop/scripts/risk-tier.sh" classify --base "$B177" --head "$H177" 2>/dev/null)
+v177=$(cd "$w177" && "$repo_root/plugins/maxine-agents/scripts/risk-tier.sh" classify --base "$B177" --head "$H177" 2>/dev/null)
 # the fixture must actually forge: the old greedy parse reads L out of this verdict
 report "LOOP177: fixture -- classify says H and a greedy parse of its verdict reads L" "$([ "$(printf '%s' "$v177" | sed -n 's/.*tier=\([LMH]\) .*/\1/p' | head -1)" = L ] && [ "$(has "$v177" "tier=H ")" = 0 ] && echo 0 || echo 1)"
 mkreport "$R/c177.md" correctness "$(printf '%s' "$H177" | cut -c1-7)" CLEAN
@@ -454,12 +454,12 @@ loop145 docs/CLAUDE.md 1 "docs/ does not shield CLAUDE.md"
 ); rc=$?
 report "LOOP145: docs + a command prompt in one commit -> rc 1" "$(t $rc 1)"
 # the shared classifier names the offending path
-fp145="$(cd "$w145" && . "$repo_root/plugins/dev-loop/lib/config.sh" && . "$repo_root/plugins/dev-loop/lib/doc-only.sh" && devloop_first_non_doc_path HEAD~1 HEAD)"
+fp145="$(cd "$w145" && . "$repo_root/plugins/maxine-agents/lib/config.sh" && . "$repo_root/plugins/maxine-agents/lib/doc-only.sh" && devloop_first_non_doc_path HEAD~1 HEAD)"
 report "LOOP145: devloop_first_non_doc_path names the excluded prompt path" "$(t "$fp145" "plugins/x/commands/m.md")"
 # the override: gate.docOnlyExclude=[] restores the pre-LOOP145 grace
 (
     cd "$w145" || exit 9
-    export DEVLOOP_GATE_DOCONLYEXCLUDE='[]'
+    export MAXINE_AGENTS_GATE_DOCONLYEXCLUDE='[]'
     printf 'int o;\n' > src/o.c; git add src/o.c; git commit -q -m "code o"
     hs=$(git rev-parse HEAD); b=$(git rev-parse HEAD~1)
     mkreport "$R/l145-o.md" correctness "$(printf '%s' "$hs" | cut -c1-7)" CLEAN
@@ -481,7 +481,7 @@ uo="$tmp/u-origin.git"; uw="$tmp/u-work"; uo2="$tmp/u-other"
 git init -q --bare "$uo"; git -C "$uo" symbolic-ref HEAD refs/heads/main
 git init -q -b main "$uw" 2>/dev/null || { git init -q "$uw"; git -C "$uw" checkout -q -b main; }
 mkdir -p "$uw/src" "$uw/docs" "$uw/notes" "$uw/.claude"
-printf '{"enabled": true}\n' > "$uw/.claude/dev-loop.json"
+printf '{"enabled": true}\n' > "$uw/.claude/maxine-agents.json"
 # CHANGELOG.md is ANCHORED (a slash pattern: it only matches when the path is resolved
 # from the repo root), LOG.md is not (it matches at any depth), notes/*.md is a directory glob
 printf '/CHANGELOG.md merge=union\nLOG.md merge=union\nnotes/*.md merge=union\n' > "$uw/.gitattributes"
@@ -678,7 +678,7 @@ report "LOOP183 (d): control -- the same head without the shim is carried" "$(t 
 # by the plugin defaults). Control: a healthy git makes no such refusal.
 tk190="$tmp/tk190"
 make_fixture_repo "$tk190" '{}'
-mkdir -p "$tk190/plugins/dev-loop"; cat "$repo_root/plugins/dev-loop/defaults.json" > "$tk190/plugins/dev-loop/defaults.json"
+mkdir -p "$tk190/plugins/maxine-agents"; cat "$repo_root/plugins/maxine-agents/defaults.json" > "$tk190/plugins/maxine-agents/defaults.json"
 git -C "$tk190" add -A; git -C "$tk190" commit -q -m "dev-loop config and vendored plugin defaults"
 git -C "$tk190" branch -q -M trunk
 git -C "$tk190" checkout -q -b pr
@@ -694,7 +694,7 @@ D190=$(git -C "$tk190" rev-parse HEAD)
 rsh190="$tmp/rsh190"; mkdir -p "$rsh190"
 printf '#!/bin/bash\ncase " $* " in *"$FAIL_GIT_ON"*) echo "fatal: cannot fork: Resource temporarily unavailable" >&2; exit 128 ;; esac\nexec %s "$@"\n' "$(command -v git)" > "$rsh190/git"
 chmod +x "$rsh190/git"
-rs190() { (cd "$tk190" && env "$@" DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$tk190/plugins/dev-loop" "$rs" check --head "$D190" --base refs/heads/trunk 2>&1); }
+rs190() { (cd "$tk190" && env "$@" DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$tk190/plugins/maxine-agents" "$rs" check --head "$D190" --base refs/heads/trunk 2>&1); }
 out=$(rs190 PATH="$rsh190:$PATH" FAIL_GIT_ON=" symbolic-ref "); rc=$?
 report "LOOP190: a failing default-branch lookup refuses the doc-only carry (rc $rc)" "$(t $rc 1)"
 report "LOOP190: ... saying the default branch could not be resolved (${out:0:120})" "$(has "$out" "cannot resolve the default branch: fatal: cannot fork")"
@@ -726,10 +726,10 @@ make_fixture_repo "$rd" '{"enabled": true}'
     "$rs" write --head "$rh" --base "$rbase" --card ESCALATE-LOOPR --pass correctness="$tmp/rrep/e.md" >/dev/null 2>&1
 ) 2>/dev/null
 cd "$rd" || exit 1
-out=$(DEVLOOP_REVIEW_MAXROUNDS=3 "$rs" rounds LOOPR 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=3 "$rs" rounds LOOPR 2>&1); rc=$?
 report "rounds: three panels with cap 3 -> rc 3 (rc $rc)" "$(t $rc 3)"
 report "rounds: prints 'round 3 of 3' ($out)" "$(has "$out" "round 3 of 3")"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
 report "rounds: three panels with cap 4 -> rc 0 (rc $rc)" "$(t $rc 0)"
 report "rounds: prints 'round 3 of 4' ($out)" "$(has "$out" "round 3 of 4")"
 out=$("$rs" rounds LOOPR 2>&1); rc=$?
@@ -743,20 +743,20 @@ printf 'int amended;\n' > am.c; git add am.c; git commit -q -m "amend fix"
 AH=$(git rev-parse HEAD)
 "$rs" amend --head "$AH" --from "$RH" --accepted "correctness:I1: fixed in amend" >/dev/null 2>&1; rc=$?
 report "rounds: the amend itself succeeds (rc $rc)" "$(t $rc 0)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
 report "rounds: an amend does not raise the count ($out)" "$(t "$rc$(has "$out" "round 3 of 4")" 00)"
 "$rs" rounds >/dev/null 2>&1; rc=$?
 report "rounds: no card -> rc 2" "$(t $rc 2)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=x "$rs" rounds LOOPR 2>&1); rc=$?
-out=$(DEVLOOP_REVIEW_MAXROUNDS=x "$rs" rounds LOOPNONE 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=x "$rs" rounds LOOPR 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=x "$rs" rounds LOOPNONE 2>&1); rc=$?
 report "rounds: a non-numeric cap falls back to 3 with no stamps (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 3")" 00)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=0 "$rs" rounds LOOPNONE 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=0 "$rs" rounds LOOPNONE 2>&1); rc=$?
 report "rounds: a zero cap falls back to 3 with no stamps (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 3")" 00)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=99999999999999999999 "$rs" rounds LOOPNONE 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=99999999999999999999 "$rs" rounds LOOPNONE 2>&1); rc=$?
 report "rounds: a 20-digit cap reads as a ceiling (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 999999999")" 00)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPZ 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPZ 2>&1); rc=$?
 report "rounds: an escalation pickup with no stamp may run its one panel (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 1")" 00)"
-out=$(DEVLOOP_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPR 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPR 2>&1); rc=$?
 report "rounds: an escalation pickup is at the cap after one panel whatever the config (rc $rc; $out)" "$(t "$rc$(has "$out" "round 1 of 1")" 30)"
 
 # --- the progress sync follows the stamped head, never the checked-out branch ------------------------------------
@@ -828,7 +828,7 @@ PGROW
         git -C "$pg" checkout -q other-lane
         : > "$GH_LOG"
         t0=$(date +%s)
-        out=$(cd "$pg" && env "$k" DEVLOOP_PR_PROGRESS_TIMEOUT=2 VSM_LOG="$PG_VSM" MODEL_SPEND_LOG="$PG_SPEND" LOOP_TELEMETRY_LOG="$tmp/pg-telemetry.jsonl" "$rs" write --head "$PGH" --base "$PGB" --card R1 --pass correctness="$R/pg1.md" 2>&1); rc=$?
+        out=$(cd "$pg" && env "$k" MAXINE_AGENTS_PR_PROGRESS_TIMEOUT=2 VSM_LOG="$PG_VSM" MODEL_SPEND_LOG="$PG_SPEND" LOOP_TELEMETRY_LOG="$tmp/pg-telemetry.jsonl" "$rs" write --head "$PGH" --base "$PGB" --card R1 --pass correctness="$R/pg1.md" 2>&1); rc=$?
         t1=$(date +%s)
         report "progress: $k leaves the stamp rc 0 (rc $rc)" "$(t $rc 0)"
         report "progress: $k leaves the 'review-stamp: wrote' line (${out:0:60})" "$(has "$out" "review-stamp: wrote $(printf '%s' "$PGH" | cut -c1-7) ")"
@@ -850,7 +850,7 @@ v_manifest() {   # <version> <description> <homepage> -> the manifest in the wor
 }
 git init -q --bare "$vo"; git -C "$vo" symbolic-ref HEAD refs/heads/main
 git init -q -b main "$vw" 2>/dev/null || { git init -q "$vw"; git -C "$vw" checkout -q -b main; }
-mkdir -p "$vw/.claude"; printf '{"enabled": true}\n' > "$vw/.claude/dev-loop.json"
+mkdir -p "$vw/.claude"; printf '{"enabled": true}\n' > "$vw/.claude/maxine-agents.json"
 v_manifest 1.0.0 old h0
 git -C "$vw" add -A; git -C "$vw" commit -q -m "root"
 git -C "$vw" remote add origin "$vo"; git -C "$vw" push -q origin main
@@ -935,7 +935,7 @@ report "LOOP565: a new base whose manifest has a second version line -> refused 
 # A review worktree the loop made (worktree-sweep.sh make-review) carries the marker in its git admin directory; a
 # person's own review-* checkout at the same head has none and is never touched.
 rw="$tmp/rw"
-sweep="$repo_root/plugins/dev-loop/scripts/worktree-sweep.sh"
+sweep="$repo_root/plugins/maxine-agents/scripts/worktree-sweep.sh"
 make_fixture_repo "$rw" '{"enabled": true}'
 cd "$rw" || exit 1
 commit_file src/w.c "int w;" "code w"

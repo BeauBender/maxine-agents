@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-stack-pr.sh -- selftest for plugins/dev-loop/scripts/stack-pr.sh and the
+# tests/check-stack-pr.sh -- selftest for plugins/maxine-agents/scripts/stack-pr.sh and the
 # stacked-PR leg of hooks/check-pre-pr.sh (LOOP203, part of LOOP149):
 #   1. available: on when GET .../stacks answers; off when it does not, under prs.stacking
 #      off, and for a host that is not github.com;
@@ -81,7 +81,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 sp="$plugin_root/scripts/stack-pr.sh"
 rs="$plugin_root/scripts/review-stamp.sh"
 prepr="$plugin_root/hooks/check-pre-pr.sh"
@@ -165,7 +165,7 @@ out=$("$sp" available 2>&1); rc=$?
 check_eq "available: on when the stacks API answers" "0:stacking on" "$rc:$out"
 out=$(FAKE_STACKS_RC=1 "$sp" available 2>&1); rc=$?
 case "$rc:$out" in "1:stacking off GET repos/o/r/stacks did not answer 200"*) report "available: off when the stacks API does not answer" 0 ;; *) report "available: off on a non-200 (got $rc:$out)" 1 ;; esac
-out=$(DEVLOOP_PRS_STACKING=off "$sp" available 2>&1); rc=$?
+out=$(MAXINE_AGENTS_PRS_STACKING=off "$sp" available 2>&1); rc=$?
 check_eq "available: off under prs.stacking off" "1:stacking off prs.stacking is off" "$rc:$out"
 git remote set-url origin https://ghe.example.com/o/r
 out=$("$sp" available 2>&1); rc=$?
@@ -203,12 +203,12 @@ check_eq "plan: a fork's second child waits for the parent" "3:waits FIX1" "$rc:
 # LOOP213: the read-everything limit is derived from the page cap (devloop_pr_rest_all_limit = pages * 100 + 1):
 # 150 open PRs with a cap of one page FAIL the strict read (no stacking, with a notice), where the default cap reads them whole
 { i=100; while [ "$i" -lt 250 ]; do mk_rest_pr "$i" "OTHER$i: filler" "filler$i" main loopbot open; i=$((i + 1)); done; } | jq -s . > "$tmp/prs-many.json"
-out=$(DEVLOOP_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
+out=$(MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
 case "$rc:$out" in "0:base main${nl}notice could not list the open PRs for FIX2: no stacking") report "plan: the card's own-PR read fails strict at a one-page cap with 150 open PRs (no stacking, notice)" 0 ;; *) report "plan: capped own-PR read (got $rc:$out)" 1 ;; esac
 out=$(FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
 check_eq "plan: the same 150 PRs under the default cap are read whole (the parent has none: the card waits)" "3:waits FIX1" "$rc:$out"
 { mk_rest_pr 11 "FIX1: parent" fix1-parent main loopbot open; i=100; while [ "$i" -lt 250 ]; do mk_rest_pr "$i" "OTHER$i: filler" "filler$i" main loopbot open; i=$((i + 1)); done; } | jq -s . > "$tmp/prs-many-parent.json"
-out=$(DEVLOOP_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many-parent.json" "$sp" plan FIX2 2>&1); rc=$?
+out=$(MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many-parent.json" "$sp" plan FIX2 2>&1); rc=$?
 case "$rc:$out" in "0:base main${nl}notice could not list the open PRs for FIX2: no stacking") report "plan: ...and a parent PR on page 1 does not turn a capped read into a short list" 0 ;; *) report "plan: capped parent read (got $rc:$out)" 1 ;; esac
 # ...and the PARENT read is strict on its own: FIX2's own-PR read (the first pulls call) is served a short list that
 # fits the one-page cap, the parent read (the second) the 150-PR list that does not -- no stacking, with a notice
@@ -222,7 +222,7 @@ exec "$REAL_GH" "$@"
 GH2
 chmod +x "$tmp/bin2/gh"
 : > "$FAKE_GH_LOG"
-out=$(PATH="$tmp/bin2:$PATH" REAL_GH="$tmp/bin/gh" DEVLOOP_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-none.json" FAKE_GH_PULLS_2="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
+out=$(PATH="$tmp/bin2:$PATH" REAL_GH="$tmp/bin/gh" MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-none.json" FAKE_GH_PULLS_2="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
 case "$rc:$out" in "0:base main${nl}notice could not list the open PRs for parent FIX1: no stacking") report "plan: the parent read fails strict at a one-page cap with 150 open PRs (no stacking, notice) after the own-PR read fit" 0 ;; *) report "plan: capped parent read (got $rc:$out)" 1 ;; esac
 case "$(grep -c 'pulls?' "$FAKE_GH_LOG")" in 2|3) report "plan: ...and it was the second list read that failed (own-PR read passed)" 0 ;; *) report "plan: pulls reads (log: $(grep 'pulls?' "$FAKE_GH_LOG"))" 1 ;; esac
 out=$(FAKE_STACKS_RC=1 FAKE_GH_PULLS="$tmp/prs-one.json" "$sp" plan FIX2 2>&1); rc=$?
@@ -323,11 +323,11 @@ hookcpu() {
 out=$(hook "gh pr create --base fix1-parent --title t --body b"); rc=$?
 case "$rc:$out" in "2:"*"no refs/remotes/origin/fix1-parent"*"fork moved"*) report "check-pre-pr: an unfetched --base is checked against the default branch (refused for a stacked child)" 0 ;; *) report "check-pre-pr: an unfetched --base should fall back and refuse (got $rc: $out)" 1 ;; esac
 # with the review leg off, --base is not read at all (a PR to an unfetched develop passes, as before)
-cp .claude/dev-loop.json "$tmp/cfg.json"
-printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": []}}' > .claude/dev-loop.json
+cp .claude/maxine-agents.json "$tmp/cfg.json"
+printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": []}}' > .claude/maxine-agents.json
 out=$(hook "gh pr create --base release/1.x --title t --body b"); rc=$?
 check_eq "check-pre-pr: with the review leg off, an unfetched --base passes as before" "0" "$rc"
-cp "$tmp/cfg.json" .claude/dev-loop.json
+cp "$tmp/cfg.json" .claude/maxine-agents.json
 git update-ref refs/remotes/origin/fix1-parent "$P"
 out=$(hook "gh pr create --base fix1-parent --title t --body b"); rc=$?
 case "$rc:$out" in "2:"*"no single open PR"*"fork moved"*) report "check-pre-pr: a --base with no open parent PR is checked against the default branch (refused)" 0 ;; *) report "check-pre-pr: no open parent PR should fall back and refuse (got $rc: $out)" 1 ;; esac
@@ -439,8 +439,8 @@ done
 # blocks a repeated or clustered --head too. The cwd's HEAD (fix2-child) is stamped tests-green and
 # fix1-parent is not: a first-wins scan of `--head fix2-child --head fix1-parent` gated the stamped
 # head while gh opens the PR from fix1-parent, and saw no --head in `-dHfix1-parent` at all
-cp .claude/dev-loop.json "$tmp/cfg.json"
-printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": ["tests-green"]}}' > .claude/dev-loop.json
+cp .claude/maxine-agents.json "$tmp/cfg.json"
+printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": ["tests-green"]}}' > .claude/maxine-agents.json
 mkdir -p .claude/.pr-checks
 printf '{"sha":"%s","suite":"tests/run-all.sh","timestamp":"t","branch":"fix2-child"}\n' "$C" > ".claude/.pr-checks/sha-$C-tests-green.json"
 for c in "gh pr create --head fix2-child --head fix1-parent --title t --body b" "gh pr create -H fix2-child -Hfix1-parent --title t" "gh pr create --head=fix2-child --head fix1-parent --title t"; do
@@ -464,7 +464,7 @@ done
 # under a different head's name falls through to the missing-marker block.
 rm -f ".claude/.pr-checks/sha-$C-tests-green.json" ".claude/.pr-checks/HEAD-tests-green.json"
 # the fixture commits no gate suite: the env override is the same resolution the hook reads first
-mgsuite="tests/run-all.sh"; export DEVLOOP_GATE_MERGE="$mgsuite"
+mgsuite="tests/run-all.sh"; export MAXINE_AGENTS_GATE_MERGE="$mgsuite"
 mgstamp=".claude/.pr-checks/merge-$C.json"
 printf '{"sha":"%s","suite":"%s","timestamp":"t"}\n' "$C" "$mgsuite" > "$mgstamp"
 out=$(hook "gh pr create --title t --body b"); rc=$?
@@ -484,20 +484,20 @@ out=$(hook "gh pr create --title t --body b"); rc=$?
 case "$rc:$out" in "2:"*"no tests-green stamp"*) report "check-pre-pr LOOP324: a merge stamp filed under a different head's name does not satisfy tests-green" 0 ;; *) report "check-pre-pr LOOP324: other file name (got $rc: $out)" 1 ;; esac
 rm -f ".claude/.pr-checks/merge-$P.json"
 # LOOP324: a set-but-empty gate.merge falls back to gate.test; a set gate.merge outranks it
-export DEVLOOP_GATE_MERGE="" DEVLOOP_GATE_TEST="$mgsuite"
+export MAXINE_AGENTS_GATE_MERGE="" MAXINE_AGENTS_GATE_TEST="$mgsuite"
 printf '{"sha":"%s","suite":"%s","timestamp":"t"}\n' "$C" "$mgsuite" > "$mgstamp"
 out=$(hook "gh pr create --title t --body b"); rc=$?
 check_eq "check-pre-pr LOOP324: gate.merge empty -> the stamp's suite is matched against gate.test" "0" "$rc"
-export DEVLOOP_GATE_MERGE="other-merge.sh"
+export MAXINE_AGENTS_GATE_MERGE="other-merge.sh"
 out=$(hook "gh pr create --title t --body b"); rc=$?
 case "$rc:$out" in "2:"*"no tests-green stamp"*) report "check-pre-pr LOOP324: a set gate.merge outranks gate.test" 0 ;; *) report "check-pre-pr LOOP324: gate.merge outranks gate.test (got $rc: $out)" 1 ;; esac
 # the writer strips control characters from the suite: a configured suite differing only by a trailing tab still matches
-DEVLOOP_GATE_MERGE="$mgsuite$(printf '\t')"
-export DEVLOOP_GATE_MERGE DEVLOOP_GATE_TEST=""
+MAXINE_AGENTS_GATE_MERGE="$mgsuite$(printf '\t')"
+export MAXINE_AGENTS_GATE_MERGE MAXINE_AGENTS_GATE_TEST=""
 out=$(hook "gh pr create --title t --body b"); rc=$?
 check_eq "check-pre-pr LOOP324: a configured suite differing only by a control character still matches the stamp" "0" "$rc"
-rm -f "$mgstamp"; unset DEVLOOP_GATE_TEST
-unset DEVLOOP_GATE_MERGE
+rm -f "$mgstamp"; unset MAXINE_AGENTS_GATE_TEST
+unset MAXINE_AGENTS_GATE_MERGE
 printf '{"sha":"%s","suite":"tests/run-all.sh","timestamp":"t","branch":"fix2-child"}\n' "$C" > ".claude/.pr-checks/sha-$C-tests-green.json"
 out=$(hook "gh pr create --base fix1-parent --base main --title t"); rc=$?
 check_eq "check-pre-pr tests-green alone: a repeated --base is not read without the review leg (passes as before)" "0" "$rc"
@@ -764,10 +764,10 @@ case "$rc:$out" in "2:"*"over 64 KB"*) report "check-pre-pr LOOP335: a ~70 KB br
 hr_le "$cpu" 20; report "check-pre-pr LOOP335: ...and is read in bounded time (${cpu}s CPU; bound 20 s)" $?
 # LOOP335 rework 1b: under the cap a non-ASCII command over 16 KB is lexed under a time box that ends 20 s into the hook
 # (_JUR_LEX_SECS in lib/jurisdiction.sh); a lex it stops, or does not start, returns 3 and every caller blocks on it.
-# DEVLOOP_TEST_LEX_SECS=0 spends the budget up front: a ~29 KB create in each spelling blocks, and a non-ASCII command
+# MAXINE_AGENTS_TEST_LEX_SECS=0 spends the budget up front: a ~29 KB create in each spelling blocks, and a non-ASCII command
 # that names no gh pr passes, unlexed, as it always did
 mbc=$(awk 'BEGIN { for (i = 1; i <= 2500; i++) printf "caf\303\251 w%d ", i }')
-export DEVLOOP_TEST_LEX_SECS=0
+export MAXINE_AGENTS_TEST_LEX_SECS=0
 for c in "{gh,pr} create --title t --body \"$mbc\"" "gh pr create --head fix2-child --title t --body \"$mbc\"" \
     "gh api repos/o/r/pulls -f head=fix2-child -f body=\"$mbc\""; do
     hookcpu "$c"
@@ -775,7 +775,7 @@ for c in "{gh,pr} create --title t --body \"$mbc\"" "gh pr create --head fix2-ch
 done
 hookcpu "git commit -m \"$mbc\""
 check_eq "check-pre-pr LOOP335: with the lex budget spent, a ~29 KB non-ASCII command that names no gh pr passes" "0" "$rc"
-unset DEVLOOP_TEST_LEX_SECS
+unset MAXINE_AGENTS_TEST_LEX_SECS
 # the same create with the budget as shipped: it blocks, in bounded time (measured 4.4 s CPU on the dev host; bound 20 s)
 hookcpu "{gh,pr} create --title t --body \"$mbc\""
 case "$rc" in 2) report "check-pre-pr LOOP335: a ~29 KB non-ASCII create blocks under the shipped lex budget" 0 ;; *) report "check-pre-pr LOOP335: 29 KB non-ASCII create (got $rc: ${out:0:200})" 1 ;; esac
@@ -2441,7 +2441,7 @@ for c in "echo gh -R o/r pr create" "git commit -m \"use gh -R o/r pr create\"" 
     [ "$rc" -eq 0 ] || echo "  out: $out" >&2
 done
 # with no leg armed (observe/advisory: prRequires []), the widened shapes pass, as before LOOP208
-printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": []}}' > .claude/dev-loop.json
+printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"], "gate": {"prRequires": []}}' > .claude/maxine-agents.json
 for c in "gh pr create --title t \$X" "gh pr create --title t && gh pr create --head fix1-parent" "gh pr create --head fix2-child --head fix1-parent --title t" "gh pr create -fH main"; do
     out=$(hookj "$c"); rc=$?
     check_eq "check-pre-pr prRequires []: an unarmed gate passes the widened shape as before ($c)" "0" "$rc"
@@ -2449,7 +2449,7 @@ done
 out=$(hookj "gh pr create --head no-such-branch --title t"); rc=$?
 case "$rc:$out" in "2:"*"does not resolve locally"*) report "check-pre-pr prRequires []: a literal unresolvable --head still blocks, as before" 0 ;; *) report "check-pre-pr prRequires []: unresolvable --head (got $rc: $out)" 1 ;; esac
 rm -f ".claude/.pr-checks/sha-$C-tests-green.json"
-cp "$tmp/cfg.json" .claude/dev-loop.json
+cp "$tmp/cfg.json" .claude/maxine-agents.json
 # review-clean armed: a value that merely holds the letter (-tBmain, -tHotfix: titles) is not a cluster
 for c in "gh pr create --base fix1-parent -tBmain --body b" "gh pr create --base fix1-parent -tHotfix --body b"; do
     out=$(hookj "$c"); rc=$?
@@ -2487,7 +2487,7 @@ jq -n -c '[range(100; 350) | {number: ., title: ("noise \(.)"), body: null, stat
 out=$(FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
 check_eq "REST: the parent on the second page of 251 open PRs is found" "0:base fix1-parent${nl}parent FIX1 11" "$rc:$out"
 grep -q 'page=2 ' "$FAKE_GH_LOG" && grep -q 'page=3 ' "$FAKE_GH_LOG" && ! grep -q -e '--paginate' "$FAKE_GH_LOG"; report "REST: explicit page=2 and page=3 were requested, never --paginate" $?
-out=$(DEVLOOP_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
+out=$(MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_PULLS="$tmp/prs-many.json" "$sp" plan FIX2 2>&1); rc=$?
 check_eq "REST: the page cap is strict: a list cut at the cap is a failed lookup, not a shorter list" "0:$(notice_off FIX2)" "$rc:$out"
 # measured ~1.2 s idle and ~1.6 s under parallel load on the dev host (the fake gh sleeps 10 s per
 # call, the timeout is 1 s and kills its process group, sleep included); bound 6 s, far under the 10 s an

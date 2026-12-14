@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-context-guard.sh -- selftest for plugins/dev-loop/hooks/context-guard.sh (LOOP169, #212):
+# tests/check-context-guard.sh -- selftest for plugins/maxine-agents/hooks/context-guard.sh (LOOP169, #212):
 # the main-session context guard.
 #
 #   - a whole read of an over-size file, and of a log-shaped file at any size, is refused (enforce)
@@ -20,13 +20,13 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 . "$script_dir/lib/no-tool-path.sh"
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 
@@ -94,8 +94,8 @@ p_bash() { # p_bash <repo> <command>
 }
 p_stop='{"session_id":"s1","hook_event_name":"Stop","stop_hook_active":false}'
 p_session() { printf '{"session_id":"s1","hook_event_name":"SessionStart","source":"%s"}' "$1"; }
-reset() { rm -f "${1:?}/.git/devloop/context-guard/s1" "${1:?}/.git/devloop/context-guard/s1.level"; rm -f "${1:?}/.claude/.context-guard.log"; }
-state_bytes() { awk '{ s += $1 } END { printf "%.0f\n", s }' "${1:?}/.git/devloop/context-guard/s1" 2>/dev/null; }
+reset() { rm -f "${1:?}/.git/maxine-agents/context-guard/s1" "${1:?}/.git/maxine-agents/context-guard/s1.level"; rm -f "${1:?}/.claude/.context-guard.log"; }
+state_bytes() { awk '{ s += $1 } END { printf "%.0f\n", s }' "${1:?}/.git/maxine-agents/context-guard/s1" 2>/dev/null; }
 want() { # want <label> <want-rc> -- compares the global rc; sets _ok=1 on mismatch
     [ "$rc" -eq "$2" ] || { _ok=1; echo "  ($1: rc $rc, wanted $2; err: $err)" >&2; }
 }
@@ -258,13 +258,13 @@ c_parallel() { # 12 concurrent Reads lose no increment
 }
 c_sid() { # a session id of . .. or a dotfile name keeps no counter and escapes nowhere
     _ok=0
-    local gcd="${Re:?}/.git/devloop/context-guard"
+    local gcd="${Re:?}/.git/maxine-agents/context-guard"
     for sid in . .. .hidden; do
         printf '%s' "$(p_read "${Re:?}" data/small.txt)" | sed "s/\"session_id\":\"s1\"/\"session_id\":\"$sid\"/" | (cd "${Re:?}" && CLAUDE_PLUGIN_ROOT="$PR" "$H" pre) >/dev/null 2>&1
     done
     [ ! -e "$gcd/.hidden" ] || _ok=1
     # shellcheck disable=SC2010 # the directories hold only names this test and the guard write
-    [ -z "$(ls -A "${Re:?}/.git/devloop" 2>/dev/null | grep -v '^context-guard$')" ] || _ok=1
+    [ -z "$(ls -A "${Re:?}/.git/maxine-agents" 2>/dev/null | grep -v '^context-guard$')" ] || _ok=1
     # shellcheck disable=SC2010 # the directories hold only names this test and the guard write
     [ -z "$(ls -A "$gcd" 2>/dev/null | grep -v '^s1')" ] || _ok=1
     return $_ok
@@ -280,12 +280,12 @@ c_log_link() { # the log is never written through a symlink
 }
 c_prune() { # state files untouched for over a week are removed when a new session starts
     _ok=0; reset "${Re:?}"
-    mkdir -p "${Re:?}/.git/devloop/context-guard"
-    : > "${Re:?}/.git/devloop/context-guard/old-session"
-    touch -t 202001010000 "${Re:?}/.git/devloop/context-guard/old-session"
+    mkdir -p "${Re:?}/.git/maxine-agents/context-guard"
+    : > "${Re:?}/.git/maxine-agents/context-guard/old-session"
+    touch -t 202001010000 "${Re:?}/.git/maxine-agents/context-guard/old-session"
     run pre "${Re:?}" "$(p_read "${Re:?}" data/small.txt)"
-    [ ! -e "${Re:?}/.git/devloop/context-guard/old-session" ] || { _ok=1; echo "  (old file kept)" >&2; }
-    [ -f "${Re:?}/.git/devloop/context-guard/s1" ] || _ok=1
+    [ ! -e "${Re:?}/.git/maxine-agents/context-guard/old-session" ] || { _ok=1; echo "  (old file kept)" >&2; }
+    [ -f "${Re:?}/.git/maxine-agents/context-guard/s1" ] || _ok=1
     return $_ok
 }
 c_logglobs_space() { # a glob with a space is kept as written
@@ -388,7 +388,7 @@ out=$(p=$(p_read "${Re:?}" data/big.txt); printf '%s' "$p" | (cd "${Re:?}" && PA
 err=$(cat "${tmp:?}/err")
 ok=0; [ "$rc" -eq 2 ] || ok=1
 report "no jq: the guard still works (rc $rc)" "$ok"
-rm -rf "${Rx:?}/.git/devloop"
+rm -rf "${Rx:?}/.git/maxine-agents"
 run pre "${Rx:?}" "$(p_read "${Rx:?}" data/big.txt)"; ok=0; [ "$rc" -eq 0 ] && [ -z "$err" ] || ok=1
 report "repo without dev-loop config: silent (rc $rc)" "$ok"
 

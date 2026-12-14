@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-coverage-gate.sh -- selftest for the generic coverage gate (LOOP127):
-# plugins/dev-loop/hooks/stamp-coverage.sh (the writer) and the coverage leg of
-# plugins/dev-loop/hooks/check-pre-pr.sh (the reader), plus loop-telemetry.sh's
+# plugins/maxine-agents/hooks/stamp-coverage.sh (the writer) and the coverage leg of
+# plugins/maxine-agents/hooks/check-pre-pr.sh (the reader), plus loop-telemetry.sh's
 # `coverage` event.
 #
 #   stamp: on-switch silence; command absent (the default) never stamps; a green
@@ -27,7 +27,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 stamp="$plugin_root/hooks/stamp-coverage.sh"
 stamp_tg="$plugin_root/hooks/stamp-tests-green.sh"
 prepr="$plugin_root/hooks/check-pre-pr.sh"
@@ -35,7 +35,7 @@ lt="$plugin_root/scripts/loop-telemetry.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]'
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]'
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-coverage-gate-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -78,11 +78,11 @@ run_prepr() { prepr_payload "$1" | (cd "$1" && "$prepr") 2>&1; }
 cfg_on='{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"], "coverage": {"command": "scripts/coverage.sh", "floor": 70}}}'
 
 # ===========================================================================
-# 1. On-switch: no dev-loop.json -> exit 0, zero output.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output.
 # ===========================================================================
 w1="$tmp/w1"; make_fixture_repo "$w1"
 out=$(run_stamp "$w1" "scripts/coverage.sh" 0 '73.4\n' 2>&1); rc=$?
-report "stamp on-switch: no dev-loop.json -> exit 0, zero output (rc $rc, out [$out])" "$([ "$rc" -eq 0 ] && [ -z "$out" ] && echo 0 || echo 1)"
+report "stamp on-switch: no maxine-agents.json -> exit 0, zero output (rc $rc, out [$out])" "$([ "$rc" -eq 0 ] && [ -z "$out" ] && echo 0 || echo 1)"
 
 # ===========================================================================
 # 2. Command absent (the default): never stamps; the pre-PR leg is skipped.
@@ -409,47 +409,47 @@ cfg_unread='{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"], "c
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-tool-path.sh"
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"; export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"; export MAXINE_AGENTS_SHADOW_LIST
 trap 'rm -rf "${tmp:?}"; devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 nojq_path="${tmp:?}/bin:$(devloop_path_sans_tool jq)"
 devloop_path_has_tool "$nojq_path" jq && report "sans-jq: vacuity -- jq still resolves" 1
 for arm in jq nojq; do
     if [ "$arm" = "nojq" ]; then armpath="$nojq_path"; else armpath="$PATH"; fi
     wa="$tmp/w17-$arm-80"; make_fixture_repo "$wa" "$cfg_80"; git -C "$wa" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wa" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wa")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wa" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wa")
     grep -q '"total":5,"floor":80,' "$wa/.claude/.pr-checks/HEAD-coverage.json" 2>/dev/null; report "[$arm] stamp: floor 80 recorded as 80 (not 0)" "$?"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wa"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wa"); rc=$?
     report "[$arm] check-pre-pr: 5 < floor 80 -> BLOCKED (rc $rc)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     wb="$tmp/w17-$arm-pct"; make_fixture_repo "$wb" "$cfg_pct"; git -C "$wb" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wb" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wb")
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wb"); rc=$?
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wb" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wb")
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wb"); rc=$?
     report "[$arm] check-pre-pr: floor \"80%\" -> BLOCKED as not a number (rc $rc)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     check_contains "[$arm] check-pre-pr: ...saying so" "gate.coverage.floor is not a number" "$out"
     wc_="$tmp/w17-$arm-null"; make_fixture_repo "$wc_" "$cfg_null"; git -C "$wc_" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wc_" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wc_")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wc_" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wc_")
     report "[$arm] stamp: floor null -> the leg off, no marker" "$([ ! -f "$wc_/.claude/.pr-checks/HEAD-coverage.json" ] && echo 0 || echo 1)"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wc_"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wc_"); rc=$?
     report "[$arm] check-pre-pr: floor null -> the leg off, ALLOWED with no stamp (rc $rc)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
     wd="$tmp/w17-$arm-nested"; make_fixture_repo "$wd" "$cfg_nested"; git -C "$wd" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wd" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wd")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wd" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wd")
     grep -q '"total":5,"floor":80,' "$wd/.claude/.pr-checks/HEAD-coverage.json" 2>/dev/null; report "[$arm] stamp: a nested \"floor\":null under another key does not turn the leg off" "$?"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wd"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wd"); rc=$?
     report "[$arm] check-pre-pr: nested \"floor\":null, real floor 80, total 5 -> BLOCKED (rc $rc)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     we="$tmp/w17-$arm-dup1"; make_fixture_repo "$we" "$cfg_dup1"; git -C "$we" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$we" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$we")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$we" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$we")
     grep -q '"total":5,"floor":80,' "$we/.claude/.pr-checks/HEAD-coverage.json" 2>/dev/null; report "[$arm] stamp: \"floor\":80,\"floor\":null -> the first (80) is the floor, not 0" "$?"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$we"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$we"); rc=$?
     report "[$arm] check-pre-pr: \"floor\":80,\"floor\":null, total 5 -> BLOCKED against 80 (rc $rc)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     check_contains "[$arm] check-pre-pr: ...the floor it names is 80" "below gate.coverage.floor (80%)" "$out"
     wf="$tmp/w17-$arm-dup2"; make_fixture_repo "$wf" "$cfg_dup2"; git -C "$wf" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wf" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wf")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wf" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wf")
     report "[$arm] stamp: \"floor\":null,\"floor\":80 -> the first (null) turns the leg off, no marker" "$([ ! -f "$wf/.claude/.pr-checks/HEAD-coverage.json" ] && echo 0 || echo 1)"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wf"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wf"); rc=$?
     report "[$arm] check-pre-pr: \"floor\":null,\"floor\":80 -> the leg off, the same answer as the stamp (rc $rc)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
     wg="$tmp/w17-$arm-unread"; make_fixture_repo "$wg" "$cfg_unread"; git -C "$wg" commit -q -m config
-    (PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_stamp "$wg" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wg")
+    (PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_stamp "$wg" "scripts/coverage.sh" 0 '5\n' >/dev/null 2>&1; green_tests "$wg")
     grep -q '"total":5,"floor":null' "$wg/.claude/.pr-checks/HEAD-coverage.json" 2>/dev/null; report "[$arm] stamp: an unreadable floor ({\"min\": 80}) is stamped as floor null, not 0" "$?"
-    out=$(PATH="$armpath"; unset _DEVLOOP_HAS_JQ; run_prepr "$wg"); rc=$?
+    out=$(PATH="$armpath"; unset _MAXINE_AGENTS_HAS_JQ; run_prepr "$wg"); rc=$?
     report "[$arm] check-pre-pr: an unreadable floor -> BLOCKED (rc $rc)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
     check_contains "[$arm] check-pre-pr: ...saying it cannot be read" "gate.coverage.floor cannot be read" "$out"
     case "$out" in *devloop-awk-config*) report "[$arm] check-pre-pr: no raw awk-reader diagnostic ahead of its own message (LOOP289)" 1 ;; *) report "[$arm] check-pre-pr: no raw awk-reader diagnostic ahead of its own message (LOOP289)" 0 ;; esac

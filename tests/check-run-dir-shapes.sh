@@ -56,26 +56,26 @@
 # `for CDPATH in`, a nameref), a tilde form (cd ~root), a newline-named symlink, a `;` chain, a quoted target,
 # a quote inside a word, a variable the command assigns (HOME=, $_), a function that cds, the 64/65-target cap,
 # a prose `cd` in a body, and the controls (cd -P into an unadopted repo, unset CDPATH, `(cd "$WT" && make)`,
-# grep bash, the payload-cwd-only judge). DEVLOOP_TABLE_CROSSCHECK=1 runs table and spawn for every row.
+# grep bash, the payload-cwd-only judge). MAXINE_AGENTS_TABLE_CROSSCHECK=1 runs table and spawn for every row.
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution, no ${var^^}.
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
-# LOOP217: the no-*-path libs record each shadow dir they make in DEVLOOP_SHADOW_LIST; the EXIT trap
-# removes exactly those (set after the hermetic lib, which scrubs inherited DEVLOOP_* vars)
+# LOOP217: the no-*-path libs record each shadow dir they make in MAXINE_AGENTS_SHADOW_LIST; the EXIT trap
+# removes exactly those (set after the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars)
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 export PATH
 . "$script_dir/lib/no-tool-path.sh"   # fix round 4: a PATH with no perl
 . "$script_dir/lib/merge-cmd-table.sh"   # LOOP346: the in-process short and mid ways of guard_way
@@ -148,7 +148,7 @@ ln -s "$adopted" "$nlb"
 mkdir -p "$tmp/my dir"             # an adopted repository under a CDPATH entry that holds a space
 make_fixture_repo "$tmp/my dir/a" '{}'; git -C "$tmp/my dir/a" commit -q -m "dev-loop config"
 mkdir -p "$plain/sub" "$tmp/home/x"   # a HOME of the test's own, for the ~ and ~/x controls
-legs="DEVLOOP_GATE_PRREQUIRES=[] DEVLOOP_MERGE_CICHECKS=off"
+legs="MAXINE_AGENTS_GATE_PRREQUIRES=[] MAXINE_AGENTS_MERGE_CICHECKS=off"
 w=merge                            # never a literal merge command in this file's own text
 mg="gh pr $w 5 --squash"
 mid_pad="#$(printf '%6000s' '' | tr ' ' x)"
@@ -174,7 +174,7 @@ $c" ;;
     esac
     # LOOP346: the short and mid ways of the guard run IN-PROCESS (tests/lib/merge-cmd-table.sh: the guard's scan
     # steps, then its on-switch for the directory the merge runs in) -- a sampled row (spawn=1), a row with env
-    # other than CDPATH, a pre-pr hook row and the over-cap ways spawn the real hook. DEVLOOP_TABLE_CROSSCHECK=1
+    # other than CDPATH, a pre-pr hook row and the over-cap ways spawn the real hook. MAXINE_AGENTS_TABLE_CROSSCHECK=1
     # runs both and fails on a disagreement.
     local _inproc=0 _a
     if [ -z "${hook:-}" ] && [ "${spawn:-0}" != 2 ] && { [ "${spawn:-0}" != 1 ] || [ "$way" = mid ]; }; then   # a sampled row spawns short (and over), not mid
@@ -191,7 +191,7 @@ $c" ;;
                 if [ "$rc" -eq 1 ]; then rc=0; out=""; else rc=2; out="[guard-risk-tier] BLOCKED: the on-switch judged an adopted tree, or could not tell (in-process table)"; fi ;;
             *) rc=2; out="[guard-risk-tier] BLOCKED: merge gate: $MCT_VERDICT (in-process table)" ;;
         esac
-        [ "${DEVLOOP_TABLE_CROSSCHECK:-0}" = 1 ] || return 0
+        [ "${MAXINE_AGENTS_TABLE_CROSSCHECK:-0}" = 1 ] || return 0
         local _trc=$rc
         spawn=2 guard_way "$way" "$c0" "$@"
         [ "$rc" -eq "$_trc" ] || report "crosscheck: ($way) [${c0:0:80}] table rc=$_trc hook rc=$rc" 1

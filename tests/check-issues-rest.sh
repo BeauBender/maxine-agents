@@ -14,7 +14,7 @@
 #   8  the audit and the id enumeration (file-card.sh's mint safety)
 #   9  no GraphQL call was made by any of it, and --paginate never was
 #  10  the grep guard: no `gh issue list` / `gh issue view` on an executable line of
-#      plugins/dev-loop/scripts, hooks, lib or lib/gh-shim (comments and readiness-apply.sh's generated prose
+#      plugins/maxine-agents/scripts, hooks, lib or lib/gh-shim (comments and readiness-apply.sh's generated prose
 #      excepted); LOOP210 adds `gh pr list` / `gh pr view` (the PR reads ride REST too, see
 #      tests/check-pr-rest.sh), with the merge-path debt listed below, and the same for the snippets in
 #      commands/*.md (a line that says why the command is NOT used -- it names GraphQL -- is prose)
@@ -24,7 +24,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
@@ -345,7 +345,7 @@ for f in "$plugin_root"/scripts/*.sh "$plugin_root"/hooks/* "$plugin_root"/lib/*
     esac
     [ -n "$hit" ] && guard="$guard ${f#"$repo_root"/}:$(printf '%s' "$hit" | cut -d: -f1 | tr '\n' ',')"
 done
-[ -z "$guard" ]; report "no executable gh issue list|view / gh pr list|view / gh repo view --json / gh label list / gh pr checks / --paginate in plugins/dev-loop scripts, hooks, lib or lib/gh-shim (the LOOP210 merge-path debt is paid)${guard:+ (found:$guard)}" $?
+[ -z "$guard" ]; report "no executable gh issue list|view / gh pr list|view / gh repo view --json / gh label list / gh pr checks / --paginate in plugins/maxine-agents scripts, hooks, lib or lib/gh-shim (the LOOP210 merge-path debt is paid)${guard:+ (found:$guard)}" $?
 [ -z "$(printf '%s' "$pr_debt" | tr -d ' ')" ]; report "the LOOP210 merge-path debt list is empty (LOOP213)" $?
 stale=""
 for d in $pr_debt; do
@@ -364,7 +364,7 @@ for f in "$plugin_root"/commands/*.md "$plugin_root"/docs/orchestrate/*.md; do
     hit=$(grep -nE "$re_gh_read_md" "$f" | grep -vE 'GraphQL.*gh[[:space:]]+(issue|pr)[[:space:]]+(list|view)|`gh[[:space:]]+(issue|pr)[[:space:]]+(list|view)[^`]*`[^#]*GraphQL' || true)
     [ -n "$hit" ] && mdguard="$mdguard ${f#"$repo_root"/}:$(printf '%s' "$hit" | cut -d: -f1 | tr '\n' ',')"
 done
-[ -z "$mdguard" ]; report "no gh issue|pr list|view in the plugins/dev-loop/commands or docs/orchestrate snippets${mdguard:+ (found:$mdguard)}" $?
+[ -z "$mdguard" ]; report "no gh issue|pr list|view in the plugins/maxine-agents/commands or docs/orchestrate snippets${mdguard:+ (found:$mdguard)}" $?
 # the guard sees what it should: a sample line is caught, a comment is not
 printf '%s\n' '# gh issue list in a comment' '  out=$(gh issue view 3 --json body)' '  x=$(gh pr list --state open --json number)' '  y=$(gh  pr   view 4 --json state)' '  z=$(gh pr create --title t)' '  r=$(gh repo view o/r --json hasIssuesEnabled)' '  l=$(gh label list -R o/r --limit 200)' '  q=$(gh repo set-default --view)' '  c=$(gh pr checks 41 --json bucket)' '  p=$(gh api --paginate repos/o/r/issues)' '  # gh pr checks 41 and --paginate in a comment' > "$tmp/guard-probe.sh"
 n=$(grep -nE "$re_gh_read" "$tmp/guard-probe.sh" | grep -cvE '^[0-9]+:[[:space:]]*#')

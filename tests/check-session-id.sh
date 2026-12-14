@@ -1,16 +1,16 @@
 #!/bin/bash
-# tests/check-session-id.sh -- selftest for plugins/dev-loop/lib/session-id.sh
+# tests/check-session-id.sh -- selftest for plugins/maxine-agents/lib/session-id.sh
 # (AI-team F1): the <machine token>/agent/<sid> session identity that claim-card.sh
 # (and, as later phases land, telemetry actors and swarm lanes) stamp into
 # durable state.
 #
-#   - env precedence: DEVLOOP_SESSION_ID > CLAUDE_CODE_SESSION_ID (LOOP162) >
+#   - env precedence: MAXINE_AGENTS_SESSION_ID > CLAUDE_CODE_SESSION_ID (LOOP162) >
 #     CLAUDE_SESSION_ID > minted nonce,
 #     with the env branches read LIVE (an env override never mints a file).
 #   - sanitization: components are stripped to [A-Za-z0-9._-] so the
 #     identity stays space-free (claim messages are parsed `by \([^ ]*\) at`).
 #   - mint path: no env -> an 8-hex nonce persisted INSIDE the checkout's
-#     git dir (<git-common-dir>/devloop/session-nonce), stable across
+#     git dir (<git-common-dir>/maxine-agents/session-nonce), stable across
 #     calls (cross-process identity), and -- the LOOP25 regression class --
 #     the WORKING TREE stays byte-clean (`git status --porcelain` empty):
 #     minting state that dirties a consumer's tree is exactly what moved
@@ -31,8 +31,8 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 # LOOP361: the published identity is <machine token>/agent/<id>, never host/user.
-devloop_machine_token() ( . "$repo_root/plugins/dev-loop/lib/session-id.sh"; devloop_machine_token )
-plugin_root="$repo_root/plugins/dev-loop"
+devloop_machine_token() ( . "$repo_root/plugins/maxine-agents/lib/session-id.sh"; devloop_machine_token )
+plugin_root="$repo_root/plugins/maxine-agents"
 session_lib="$plugin_root/lib/session-id.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -61,24 +61,24 @@ check_eq() {
     fi
 }
 
-# run_sid <dir> <DEVLOOP_SESSION_ID-val> <CLAUDE_SESSION_ID-val> [<CLAUDE_CODE_SESSION_ID-val>] -- resolve
+# run_sid <dir> <MAXINE_AGENTS_SESSION_ID-val> <CLAUDE_SESSION_ID-val> [<CLAUDE_CODE_SESSION_ID-val>] -- resolve
 # devloop_session_id from <dir> in a fresh subprocess. Empty env values
 # behave as unset (the lib tests [ -n ]), so passing "" explicitly clears
 # whatever the ambient harness environment carries -- hermetic by
-# construction, matching run-all.sh's DEVLOOP_* scrub posture.
+# construction, matching run-all.sh's MAXINE_AGENTS_* scrub posture.
 run_sid() {
     (cd "$1" && env SESSION_LIB="$session_lib" \
-        DEVLOOP_SESSION_ID="$2" CLAUDE_SESSION_ID="$3" CLAUDE_CODE_SESSION_ID="${4:-}" \
+        MAXINE_AGENTS_SESSION_ID="$2" CLAUDE_SESSION_ID="$3" CLAUDE_CODE_SESSION_ID="${4:-}" \
         /bin/bash -c '. "$SESSION_LIB" && devloop_session_id')
 }
 run_identity() {
     (cd "$1" && env SESSION_LIB="$session_lib" \
-        DEVLOOP_SESSION_ID="$2" CLAUDE_SESSION_ID="$3" CLAUDE_CODE_SESSION_ID="${4:-}" \
+        MAXINE_AGENTS_SESSION_ID="$2" CLAUDE_SESSION_ID="$3" CLAUDE_CODE_SESSION_ID="${4:-}" \
         /bin/bash -c '. "$SESSION_LIB" && devloop_session_identity')
 }
 # run_lib <dir> <CLAUDE_CODE_SESSION_ID-val> <shell snippet> -- the lib sourced, the rest unset
 run_lib() {
-    (cd "$1" && env SESSION_LIB="$session_lib" DEVLOOP_SESSION_ID= CLAUDE_SESSION_ID= \
+    (cd "$1" && env SESSION_LIB="$session_lib" MAXINE_AGENTS_SESSION_ID= CLAUDE_SESSION_ID= \
         CLAUDE_CODE_SESSION_ID="$2" /bin/bash -c ". \"\$SESSION_LIB\" && $3")
 }
 
@@ -95,27 +95,27 @@ make_fixture_worktree "$r1" "$wt"
 # =============================================================================
 # 1. Env precedence.
 # =============================================================================
-nonce_file="$r1/.git/devloop/session-nonce"
+nonce_file="$r1/.git/maxine-agents/session-nonce"
 
 out=$(run_sid "$r1" "fromdevloop" "")
-check_eq "DEVLOOP_SESSION_ID wins when set" "fromdevloop" "$out"
+check_eq "MAXINE_AGENTS_SESSION_ID wins when set" "fromdevloop" "$out"
 [ ! -f "$nonce_file" ] \
     && report "an env-resolved sid mints NO nonce file" 0 \
     || report "an env-resolved sid must not mint a nonce file" 1
 
 out=$(run_sid "$r1" "" "fromclaude")
-check_eq "CLAUDE_SESSION_ID used when DEVLOOP_SESSION_ID is unset" "fromclaude" "$out"
+check_eq "CLAUDE_SESSION_ID used when MAXINE_AGENTS_SESSION_ID is unset" "fromclaude" "$out"
 
 out=$(run_sid "$r1" "fromdevloop" "fromclaude")
-check_eq "DEVLOOP_SESSION_ID beats CLAUDE_SESSION_ID when both set" "fromdevloop" "$out"
+check_eq "MAXINE_AGENTS_SESSION_ID beats CLAUDE_SESSION_ID when both set" "fromdevloop" "$out"
 
 # LOOP162: the Claude Code harness's id, the one every tool call of a conversation carries
 out=$(run_sid "$r1" "" "" "fromharness")
-check_eq "CLAUDE_CODE_SESSION_ID used when DEVLOOP_SESSION_ID is unset" "fromharness" "$out"
+check_eq "CLAUDE_CODE_SESSION_ID used when MAXINE_AGENTS_SESSION_ID is unset" "fromharness" "$out"
 out=$(run_sid "$r1" "" "fromclaude" "fromharness")
 check_eq "CLAUDE_CODE_SESSION_ID beats CLAUDE_SESSION_ID" "fromharness" "$out"
 out=$(run_sid "$r1" "fromdevloop" "" "fromharness")
-check_eq "DEVLOOP_SESSION_ID beats CLAUDE_CODE_SESSION_ID" "fromdevloop" "$out"
+check_eq "MAXINE_AGENTS_SESSION_ID beats CLAUDE_CODE_SESSION_ID" "fromdevloop" "$out"
 [ ! -f "$nonce_file" ] \
     && report "a harness-resolved sid mints NO nonce file" 0 \
     || report "a harness-resolved sid must not mint a nonce file" 1
@@ -137,7 +137,7 @@ case "$sid1" in
     *)           report "minted sid is lowercase hex" 0 ;;
 esac
 [ -f "$nonce_file" ] \
-    && report "mint path persists <git-common-dir>/devloop/session-nonce" 0 \
+    && report "mint path persists <git-common-dir>/maxine-agents/session-nonce" 0 \
     || report "mint path should persist $nonce_file" 1
 nonce_on_disk=$(head -1 "$nonce_file" 2>/dev/null)
 check_eq "persisted nonce matches the printed sid" "$sid1" "$nonce_on_disk"

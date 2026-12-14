@@ -5,7 +5,7 @@
 # predictable name, so a planted symlink was written through and a pre-existing attacker file was
 # adopted as GIT_CONFIG_GLOBAL. It now writes the gitconfig inside the per-process `mktemp -d`
 # directory (0700, unguessable). This check pins that, driving the lib from child bash processes
-# (DEVLOOP_HERMETIC_GIT unset, TMPDIR a private scratch dir) so the parent's own setup is untouched.
+# (MAXINE_AGENTS_HERMETIC_GIT unset, TMPDIR a private scratch dir) so the parent's own setup is untouched.
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -27,7 +27,7 @@ trap 'rm -rf "${work:?}"' EXIT
 
 # Run a child bash with the guard unset and TMPDIR pointed at $1; the body is $2 (it can source "$LIB").
 child() {
-    env -u DEVLOOP_HERMETIC_GIT TMPDIR="$1" LIB="$lib" /bin/bash -c "$2"
+    env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$1" LIB="$lib" /bin/bash -c "$2"
 }
 
 # --- (a) gitconfig lives in a 0700 dir the lib created, not at the pid-named path ------------------
@@ -52,7 +52,7 @@ tb="$work/b"
 mkdir "$tb"
 sentinel="$work/sentinel"
 echo "do-not-touch" > "$sentinel"
-out=$(SENTINEL="$sentinel" env -u DEVLOOP_HERMETIC_GIT TMPDIR="$tb" LIB="$lib" /bin/bash -c \
+out=$(SENTINEL="$sentinel" env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$tb" LIB="$lib" /bin/bash -c \
     'ln -s "$SENTINEL" "$TMPDIR/devloop-hermetic-git.$$"; . "$LIB"; echo "$$"; echo "$GIT_CONFIG_GLOBAL"' 2>&1)
 cpid=$(printf '%s\n' "$out" | sed -n 1p)
 cfg=$(printf '%s\n' "$out" | sed -n 2p)
@@ -65,7 +65,7 @@ report "(b) a symlink at the pid-named path is not written through and not used"
 # --- (c) a pre-existing regular file at the pid-named path is not adopted ---------------------------
 tc="$work/c"
 mkdir "$tc"
-out=$(env -u DEVLOOP_HERMETIC_GIT TMPDIR="$tc" LIB="$lib" /bin/bash -c \
+out=$(env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$tc" LIB="$lib" /bin/bash -c \
     'printf "[user]\n\tname = Attacker\n" > "$TMPDIR/devloop-hermetic-git.$$"; . "$LIB"; echo "$$"; git config --global user.name' 2>&1)
 cpid=$(printf '%s\n' "$out" | sed -n 1p)
 name=$(printf '%s\n' "$out" | sed -n 2p)
@@ -83,7 +83,7 @@ if [ "$(id -u)" -eq 0 ]; then
 else
     tc2="$work/c2"
     mkdir "$tc2"
-    out=$(env -u DEVLOOP_HERMETIC_GIT TMPDIR="$tc2" LIB="$lib" /bin/bash -c \
+    out=$(env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$tc2" LIB="$lib" /bin/bash -c \
         'f="$TMPDIR/devloop-hermetic-git.$$"; printf "[user]\n\tname = Attacker\n" > "$f"; chmod 444 "$f"; . "$LIB"; echo "$$"; git config --global user.name' 2>&1)
     cpid=$(printf '%s\n' "$out" | sed -n 1p)
     name=$(printf '%s\n' "$out" | sed -n 2p)
@@ -110,7 +110,7 @@ report "(d) an uncreatable scratch dir exits non-zero with the refusing message"
 # (no file data) still succeeds -- so this reaches the `cat >` failure branch, not the mktemp one.
 te="$work/e"
 mkdir "$te"
-out=$(env -u DEVLOOP_HERMETIC_GIT TMPDIR="$te" LIB="$lib" /bin/bash -c 'trap "" XFSZ; ulimit -f 0; . "$LIB"; echo continued' 2>&1)
+out=$(env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$te" LIB="$lib" /bin/bash -c 'trap "" XFSZ; ulimit -f 0; . "$LIB"; echo continued' 2>&1)
 rc=$?
 ok=1
 [ "$rc" -ne 0 ] || ok=0
@@ -119,12 +119,12 @@ case "$out" in *continued*) ok=0 ;; esac
 report "(e) a failed gitconfig write exits non-zero with the 'cannot write the gitconfig' message" $((1 - ok))
 
 # --- (f) the discard sink is not a character device: refuse to run, naming the cause (LOOP220) ------
-# DEVLOOP_HERMETIC_NULL_PATH is the test-only override; the real /dev/null is never touched. The
+# MAXINE_AGENTS_HERMETIC_NULL_PATH is the test-only override; the real /dev/null is never touched. The
 # override points at a regular file in the private scratch dir (what a deleted-and-recreated /dev/null is).
 tf="$work/f"
 mkdir "$tf"
 : > "$tf/fake-null"
-out=$(env -u DEVLOOP_HERMETIC_GIT DEVLOOP_HERMETIC_NULL_PATH="$tf/fake-null" TMPDIR="$tf" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
+out=$(env -u MAXINE_AGENTS_HERMETIC_GIT MAXINE_AGENTS_HERMETIC_NULL_PATH="$tf/fake-null" TMPDIR="$tf" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
 rc=$?
 ok=1
 [ "$rc" -ne 0 ] || ok=0
@@ -133,25 +133,41 @@ case "$out" in *"$tf/fake-null"*) ;; *) ok=0 ;; esac
 case "$out" in *SURVIVED*) ok=0 ;; esac
 report "(f) a non-character-device sink exits non-zero with the 'not a character device' message" $((1 - ok))
 
-# --- (f2) already hermetic (DEVLOOP_HERMETIC_GIT=1 exported): the sink check still runs -------------
+# --- (f2) already hermetic (MAXINE_AGENTS_HERMETIC_GIT=1 exported): the sink check still runs -------------
 # A run that breaks /dev/null mid-way must name the cause in every later check, not only the first.
-out=$(DEVLOOP_HERMETIC_GIT=1 DEVLOOP_HERMETIC_NULL_PATH="$tf/fake-null" TMPDIR="$tf" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
+out=$(MAXINE_AGENTS_HERMETIC_GIT=1 MAXINE_AGENTS_HERMETIC_NULL_PATH="$tf/fake-null" TMPDIR="$tf" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
 rc=$?
 ok=1
 [ "$rc" -ne 0 ] || ok=0
 case "$out" in *"is not a character device"*"refusing to run"*) ;; *) ok=0 ;; esac
 case "$out" in *SURVIVED*) ok=0 ;; esac
-report "(f2) with DEVLOOP_HERMETIC_GIT=1 already exported a non-character-device sink still refuses" $((1 - ok))
+report "(f2) with MAXINE_AGENTS_HERMETIC_GIT=1 already exported a non-character-device sink still refuses" $((1 - ok))
 
 # --- (g) override unset: the real /dev/null (only read with [ -c ]) passes -------------------------
 tg="$work/g"
 mkdir "$tg"
-out=$(env -u DEVLOOP_HERMETIC_GIT -u DEVLOOP_HERMETIC_NULL_PATH TMPDIR="$tg" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
+out=$(env -u MAXINE_AGENTS_HERMETIC_GIT -u MAXINE_AGENTS_HERMETIC_NULL_PATH TMPDIR="$tg" LIB="$lib" /bin/bash -c '. "$LIB"; echo SURVIVED' 2>&1)
 rc=$?
 ok=1
 [ "$rc" -eq 0 ] || ok=0
 case "$out" in *SURVIVED*) ;; *) ok=0 ;; esac
 report "(g) with the override unset the real sink passes and the lib carries on" $((1 - ok))
+
+# --- (h) the consumer registry is pinned to scratch, replacing an operator-exported path ----------
+th="$work/h"
+mkdir "$th"
+got=$(env -u MAXINE_AGENTS_HERMETIC_GIT MAXINE_AGENTS_REPOS_LIST="$work/operator.list" TMPDIR="$th" LIB="$lib" /bin/bash -c '. "$LIB"; printf %s "$MAXINE_AGENTS_REPOS_LIST"' 2>&1)
+ok=1
+case "$got" in "$th"/devloop-hermetic-logs.*/repos.list) ;; *) ok=0 ;; esac
+report "(h) MAXINE_AGENTS_REPOS_LIST points at scratch, not the operator's path" $((1 - ok))
+
+# --- (i) the home folder is pinned to scratch, so devloop_home_dir never names the real home -------
+ti="$work/i"
+mkdir "$ti"
+got=$(env -u MAXINE_AGENTS_HERMETIC_GIT -u MAXINE_AGENTS_HOME_DIR TMPDIR="$ti" LIB="$lib" HOMELIB="$script_dir/../plugins/maxine-agents/lib/home-dir.sh" /bin/bash -c '. "$LIB"; . "$HOMELIB"; devloop_home_dir' 2>&1)
+ok=1
+case "$got" in "$ti"/devloop-hermetic-logs.*/*) ;; *) ok=0 ;; esac
+report "(i) devloop_home_dir points under the scratch root, not the real home" $((1 - ok))
 
 if [ "$fail" -ne 0 ]; then
     echo "check-hermetic-git: $fail failure(s)" >&2

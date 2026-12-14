@@ -13,7 +13,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
 
-# Contract headers (paths under plugins/dev-loop/) allowed to exceed 12 lines.
+# Contract headers (paths under plugins/maxine-agents/) allowed to exceed 12 lines.
 contract_headers=" scripts/plugin-update.sh scripts/redact.sh scripts/access-apply.sh scripts/stack-order.sh
 scripts/pr-read.sh scripts/session-proficiency.sh scripts/readiness-apply.sh scripts/agentic-readiness.sh
 scripts/init-detect.sh scripts/init-generate.sh scripts/vsm.sh scripts/log-review-catch.sh
@@ -108,18 +108,18 @@ id_scan() {
 }
 
 fail=0
-plugin="$repo_root/plugins/dev-loop"
-out=$(scan "$plugin" "plugins/dev-loop/")
+plugin="$repo_root/plugins/maxine-agents"
+out=$(scan "$plugin" "plugins/maxine-agents/")
 if [ -n "$out" ]; then printf '%s\n' "$out"; echo "FAIL: shipped shell breaks the comment standard"; fail=1; fi
 
-out=$(id_scan "$plugin" "plugins/dev-loop/")
+out=$(id_scan "$plugin" "plugins/maxine-agents/")
 if [ -n "$out" ]; then printf '%s\n' "$out"; echo "FAIL: shipped shell carries a card id (rule 1b)"; fail=1; fi
 
-if ! inventory_ok "$plugin" 100; then echo "FAIL: inventory is vacuous (fewer than 100 files under plugins/dev-loop)"; fail=1; fi
+if ! inventory_ok "$plugin" 100; then echo "FAIL: inventory is vacuous (fewer than 100 files under plugins/maxine-agents)"; fail=1; fi
 
 sz_out=$(size_scan "$repo_root/plugins" "plugins/")
 if [ -n "$sz_out" ]; then printf '%s\n' "$sz_out"; fail=1; fi
-[ -f "$plugin/hooks/check-pre-pr.sh" ] || { echo "plugins/dev-loop/hooks/check-pre-pr.sh:1: file missing, size cap cannot be checked"; fail=1; }
+[ -f "$plugin/hooks/check-pre-pr.sh" ] || { echo "plugins/maxine-agents/hooks/check-pre-pr.sh:1: file missing, size cap cannot be checked"; fail=1; }
 
 # Teeth: each rule has a planted case that must trip, and a skip must end where bash ends it.
 T=$(mktemp -d "${TMPDIR:-/tmp}/comment-std.XXXXXX") || exit 1

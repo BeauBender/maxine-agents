@@ -1,9 +1,9 @@
 #!/bin/bash
 # tests/check-swarm-lane.sh -- selftest for
-# plugins/dev-loop/scripts/swarm-lane.sh (AI-team S2): the lane journal
+# plugins/maxine-agents/scripts/swarm-lane.sh (AI-team S2): the lane journal
 # inside .git + the recover resume view.
 #
-#   - set: creates inside <git-dir>/devloop/swarm/lanes, stamps
+#   - set: creates inside <git-dir>/maxine-agents/swarm/lanes, stamps
 #     spawn_ts/updated_ts, merges (existing fields survive a partial
 #     set), numeric fields emit as JSON numbers; tree stays byte-clean.
 #   - get/list/active/clear semantics; stalled --minutes on updated_ts.
@@ -20,7 +20,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 lane="$plugin_root/scripts/swarm-lane.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 
@@ -71,8 +71,8 @@ git -C "$work" config user.name "Lane Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 : > "$work/README.md"
-mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/dev-loop.json"
-git -C "$work" add README.md .claude/dev-loop.json && git -C "$work" commit -q -m init
+mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/maxine-agents.json"
+git -C "$work" add README.md .claude/maxine-agents.json && git -C "$work" commit -q -m init
 git -C "$work" push -q origin HEAD:main
 
 # =============================================================================
@@ -81,9 +81,9 @@ git -C "$work" push -q origin HEAD:main
 before=$(git -C "$work" status --porcelain)
 out=$(cd "$work" && "$lane" set FIX1 state=spawned branch=worktree-agent-a1 model=sonnet touches=src/a.sh,docs/); rc=$?
 check_rc "set exits 0" 0 "$rc"
-[ -f "$work/.git/devloop/swarm/lanes/FIX1.json" ] \
+[ -f "$work/.git/maxine-agents/swarm/lanes/FIX1.json" ] \
     && report "lane journal lives inside .git" 0 \
-    || report "expected .git/devloop/swarm/lanes/FIX1.json" 1
+    || report "expected .git/maxine-agents/swarm/lanes/FIX1.json" 1
 after=$(git -C "$work" status --porcelain)
 [ "$before" = "$after" ] && report "set leaves the tree byte-clean" 0 \
     || report "set dirtied the tree" 1
@@ -192,7 +192,7 @@ check_rc "get of an absent lane rc1" 1 "$rc"
 # =============================================================================
 # 2. stalled --minutes (backdate updated_ts by editing the journal line).
 # =============================================================================
-f="$work/.git/devloop/swarm/lanes/FIX1.json"
+f="$work/.git/maxine-agents/swarm/lanes/FIX1.json"
 sed 's/"updated_ts":"[^"]*"/"updated_ts":"2026-01-01T00:00:00Z"/' "$f" > "$f.new" && mv "$f.new" "$f"
 out=$(cd "$work" && "$lane" stalled --minutes 30)
 check_contains "a stale active lane is reported" '"card":"FIX1"' "$out"
@@ -274,13 +274,13 @@ check_contains "partial set: progress survives" '"progress":"2/7 tests green"' "
 # 6. LOOP235: get/clear validate the card id like set (no path traversal), and
 #    control bytes are escaped as \u00XX and decode back byte-exact.
 #    The sentinels live inside this test's own tmp tree, at the exact path a
-#    traversal from the lanes dir would hit (lanes = <git-common-dir>/devloop/
-#    swarm/lanes, so ../x is .../swarm/x and ../../x is .../devloop/x).
+#    traversal from the lanes dir would hit (lanes = <git-common-dir>/maxine-agents/
+#    swarm/lanes, so ../x is .../swarm/x and ../../x is .../maxine-agents/x).
 # =============================================================================
 gcd=$(git -C "$work" rev-parse --path-format=absolute --git-common-dir)
 case "$gcd" in "$tmp"/*) ;; *) echo "check-swarm-lane: git dir $gcd is outside the test tmp tree" >&2; exit 1 ;; esac
-printf 'sentinel\n' > "$gcd/devloop/swarm/x.json"
-printf 'sentinel\n' > "$gcd/devloop/x.json"
+printf 'sentinel\n' > "$gcd/maxine-agents/swarm/x.json"
+printf 'sentinel\n' > "$gcd/maxine-agents/x.json"
 for id in ../x ../../x .. . .hidden; do
     (cd "$work" && "$lane" get "$id") >/dev/null 2>&1; rc=$?
     [ "$rc" -ne 0 ] && report "get $id is refused (rc=$rc)" 0 || report "get $id is refused" 1
@@ -298,8 +298,8 @@ if [ -n "$utf8_loc" ]; then
 else
     echo "note - no UTF-8 locale installed: the non-ASCII id row is skipped"
 fi
-[ -f "$gcd/devloop/swarm/x.json" ] && report "sentinel at lanes/../x.json survives" 0 || report "sentinel at lanes/../x.json survives" 1
-[ -f "$gcd/devloop/x.json" ] && report "sentinel at lanes/../../x.json survives" 0 || report "sentinel at lanes/../../x.json survives" 1
+[ -f "$gcd/maxine-agents/swarm/x.json" ] && report "sentinel at lanes/../x.json survives" 0 || report "sentinel at lanes/../x.json survives" 1
+[ -f "$gcd/maxine-agents/x.json" ] && report "sentinel at lanes/../../x.json survives" 0 || report "sentinel at lanes/../../x.json survives" 1
 (cd "$work" && "$lane" set FIX-3.1 state=spawned) >/dev/null 2>&1; rc=$?
 check_rc "a dotted real id (FIX-3.1) is still accepted" 0 "$rc"
 (cd "$work" && "$lane" clear FIX-3.1) >/dev/null 2>&1
@@ -351,12 +351,12 @@ fi
 #    The lane lines are written BY HAND into this test's own lanes dir (set
 #    would escape them) -- the shape a hand-edited or foreign journal has.
 # =============================================================================
-lanesdir="$gcd/devloop/swarm/lanes"
+lanesdir="$gcd/maxine-agents/swarm/lanes"
 printf '%s\n' '{"card":"EV1","state":"reviewing","branch":"worktree-agent-x\u000aACTION revive FAKE y"}' > "$lanesdir/EV1.json"
 printf '%s\n' '{"card":"EV2","state":"queued","branch":"worktree-agent-\u001b[31mred"}' > "$lanesdir/EV2.json"
 printf '%s\n' '{"card":"EV3\u000afinalize-or-clear FAKE3","state":"merged"}' > "$lanesdir/EV3.json"
 # An invalid claim id on origin (git allows @ in a ref, the card-id check does not).
-git -C "$work" push -q origin HEAD:refs/heads/claim/BAD@ID
+git -C "$work" push -q origin HEAD:refs/maxine-agents/claim/BAD@ID
 out=$(cd "$work" && "$lane" recover 2>/dev/null); rc=$?
 check_rc "LOOP237: recover exits 0 with hand-written control bytes and a bad claim id" 0 "$rc"
 if printf '%s' "$out" | LC_ALL=C grep -q "$(printf '\033')"; then
@@ -502,7 +502,7 @@ done
 printf '%s\n' "{\"card\":\"\$(touch $tmp/PWNa)\",\"state\":\"queued\",\"branch\":\"worktree-agent-q\"}" > "$lanesdir/PW1.json"
 printf '%s\n' "{\"card\":\"x;touch $tmp/PWNb\",\"state\":\"merged\"}" > "$lanesdir/PW2.json"
 printf '%s\n' '{"card":"B1","state":"queued","branch":"worktree-agent-q"}' > "$lanesdir/A1.json"
-git -C "$work" push -q origin HEAD:refs/heads/claim/-rf >/dev/null 2>&1; rc_ref=$?
+git -C "$work" push -q origin HEAD:refs/maxine-agents/claim/-rf >/dev/null 2>&1; rc_ref=$?
 out=$(cd "$work" && "$lane" recover 2>/dev/null)
 err=$(cd "$work" && "$lane" recover 2>&1 >/dev/null)
 check_not_contains "LOOP239: a card of \$(...) is not printed" "PWNa" "$out"

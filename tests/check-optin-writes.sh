@@ -1,15 +1,15 @@
 #!/bin/bash
 # tests/check-optin-writes.sh -- the kanban write scripts refuse a repo that has not opted in
-# (no .claude/dev-loop.json): exit 3, one line, no commit, no push, no ref; read-only verbs still work;
+# (no .claude/maxine-agents.json): exit 3, one line, no commit, no push, no ref; read-only verbs still work;
 # the same calls succeed once the config exists.
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-scripts="$repo_root/plugins/dev-loop/scripts"
+scripts="$repo_root/plugins/maxine-agents/scripts"
 . "$script_dir/lib/hermetic-git.sh"
 
-export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/dev-loop"
+export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/maxine-agents"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-optin-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 HOME="${tmp:?}/home"; mkdir -p "$HOME"; export HOME
 trap 'rm -rf "${tmp:?}"' EXIT
@@ -75,8 +75,8 @@ out=$(cd "$work" && KANBAN_SOURCE=files "$scripts/kanban-backfill-issues.sh" 2>&
 
 # once opted in, the same calls go through
 mkdir -p "$work/.claude"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
-git -C "$work" add -- .claude/dev-loop.json
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
+git -C "$work" add -- .claude/maxine-agents.json
 git -C "$work" commit -q -m config
 git -C "$work" push -q origin main 2>/dev/null
 
@@ -97,7 +97,7 @@ git -C "${tmp:?}/main2" commit -q -m init
 git -C "${tmp:?}/main2" push -q origin main 2>/dev/null
 git -C "${tmp:?}/main2" worktree add -q -b linked "${tmp:?}/linked2" 2>/dev/null
 mkdir -p "${tmp:?}/main2/.claude"
-printf '{}' > "${tmp:?}/main2/.claude/dev-loop.json"
+printf '{}' > "${tmp:?}/main2/.claude/maxine-agents.json"
 out=$(cd "${tmp:?}/linked2" && "$scripts/claim-card.sh" claim FIX88 2>&1); rc=$?
 [ "$rc" -eq 0 ]; report "claim-card.sh claim succeeds from a linked worktree opted in by the main checkout (rc=$rc)" $?
 
@@ -113,8 +113,8 @@ out=$(cd "${tmp:?}/linked2" && KANBAN_SOURCE=files "$scripts/kanban.sh" stage "$
 # an inherited root cache naming an opted-in repo must not opt another repo in
 git init -q "${tmp:?}/noconf"
 mkdir -p "${tmp:?}/noconf/kanban/backlog"
-out=$(cd "${tmp:?}/noconf" && _DEVLOOP_ROOT_CACHE="${tmp:?}/main2" KANBAN_SOURCE=files "$scripts/kanban.sh" stage "$card" backlog 2>&1); rc=$?
-[ "$rc" -eq 3 ] && [ "$out" = "$msg" ]; report "kanban.sh stage ignores an inherited _DEVLOOP_ROOT_CACHE (rc=$rc)" $?
+out=$(cd "${tmp:?}/noconf" && _MAXINE_AGENTS_ROOT_CACHE="${tmp:?}/main2" KANBAN_SOURCE=files "$scripts/kanban.sh" stage "$card" backlog 2>&1); rc=$?
+[ "$rc" -eq 3 ] && [ "$out" = "$msg" ]; report "kanban.sh stage ignores an inherited _MAXINE_AGENTS_ROOT_CACHE (rc=$rc)" $?
 
 if [ "$fail" -ne 0 ]; then echo "check-optin-writes: FAIL ($fail)" >&2; exit 1; fi
 echo "check-optin-writes: ok"

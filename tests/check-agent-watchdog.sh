@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-agent-watchdog.sh -- selftest for
-# plugins/dev-loop/scripts/agent-watchdog.sh and
-# plugins/dev-loop/hooks/agent-spawn-ledger.sh (LOOP112).
+# plugins/maxine-agents/scripts/agent-watchdog.sh and
+# plugins/maxine-agents/hooks/agent-spawn-ledger.sh (LOOP112).
 #
 # Hermetic: every scenario builds its own fixture repo (with a real
 # `git worktree` at the configured worktree.root) under a scratch dir; the
@@ -23,7 +23,7 @@ repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
 # shellcheck source=/dev/null
 . "$script_dir/lib/fixture-repo.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 wd="$plugin_root/scripts/agent-watchdog.sh"
 hook="$plugin_root/hooks/agent-spawn-ledger.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -113,7 +113,7 @@ spawn() {
     must "register $1" aw register "$1" --type implementer --session s1
 }
 
-rec() { cat "$REPO/.git/devloop/agents/$1.json" 2>/dev/null; }
+rec() { cat "$REPO/.git/maxine-agents/agents/$1.json" 2>/dev/null; }
 
 # verdict <agent> -> V (word) and RC
 verdict() {
@@ -153,17 +153,17 @@ check_rc "an unknown verb is a usage error (rc 2)" 2 "$rc"
 
 aw complete ghost >/dev/null 2>&1; rc=$?
 check_rc "complete of an unknown agent exits 0" 0 "$rc"
-if [ ! -e "$REPO/.git/devloop/agents/ghost.json" ]; then rc=0; else rc=1; fi; report "complete of an unknown agent creates no record" "$rc"
+if [ ! -e "$REPO/.git/maxine-agents/agents/ghost.json" ]; then rc=0; else rc=1; fi; report "complete of an unknown agent creates no record" "$rc"
 aw beat ghost start Bash >/dev/null 2>&1; rc=$?
 check_rc "beat of an unknown agent exits 0" 0 "$rc"
-if [ ! -e "$REPO/.git/devloop/agents/ghost.json" ]; then rc=0; else rc=1; fi; report "beat of an unknown agent creates no record" "$rc"
+if [ ! -e "$REPO/.git/maxine-agents/agents/ghost.json" ]; then rc=0; else rc=1; fi; report "beat of an unknown agent creates no record" "$rc"
 
 # corrupt / empty record: treated as absent; watch continues with the others
 mkfix corrupt
 spawn c1
-mkdir -p "$REPO/.git/devloop/agents"
-printf '%s\n' '{"agent":"bad","sta' > "$REPO/.git/devloop/agents/bad.json"
-: > "$REPO/.git/devloop/agents/empty.json"
+mkdir -p "$REPO/.git/maxine-agents/agents"
+printf '%s\n' '{"agent":"bad","sta' > "$REPO/.git/maxine-agents/agents/bad.json"
+: > "$REPO/.git/maxine-agents/agents/empty.json"
 out=$(aw list 2>&1)
 check_not_contains "disposition: a corrupt record is not listed" '"agent":"bad"' "$out"
 check_contains "disposition: the healthy record is still listed" '"agent":"c1"' "$out"
@@ -193,16 +193,16 @@ mkfix stalepid
 spawn sp1
 beat_at() { NOW=$((T0 + $2 * 60)); must "beat $1" aw beat "$1" end Bash; }
 beat_at sp1 0
-mkdir -p "$REPO/.git/devloop/agents"
+mkdir -p "$REPO/.git/maxine-agents/agents"
 dead=$( (sleep 0 & echo $!; wait) 2>/dev/null )
-printf '%s\n' "$dead" > "$REPO/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$dead" > "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 mins 1
-( cd "$REPO" && exec env AGENT_WATCHDOG_NOW="$NOW" AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch ) >"$tmp/watch.out" 2>&1 &
+( cd "$REPO" && exec env AGENT_WATCHDOG_NOW="$NOW" AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch ) >"$tmp/watch.out" 2>&1 &
 wpid=$!
 armed=1
 i=0
 while [ "$i" -lt 40 ]; do
-    cur=$(head -1 "$REPO/.git/devloop/agents/.watchdog.pid" 2>/dev/null)
+    cur=$(head -1 "$REPO/.git/maxine-agents/agents/.watchdog.pid" 2>/dev/null)
     [ "$cur" = "$wpid" ] && { armed=0; break; }
     sleep 0.1
     i=$((i + 1))
@@ -216,7 +216,7 @@ out=$(aw unwatched 2>&1)
 check_empty "unwatched is empty while a watchdog pid is live (armed watch)" "$out"
 wait "$wpid"; rc=$?
 check_rc "the armed watch ends after the bounded passes (rc 0)" 0 "$rc"
-if [ ! -e "$REPO/.git/devloop/agents/.watchdog.pid" ]; then rc=0; else rc=1; fi; report "the pid file is removed when the watchdog exits" "$rc"
+if [ ! -e "$REPO/.git/maxine-agents/agents/.watchdog.pid" ]; then rc=0; else rc=1; fi; report "the pid file is removed when the watchdog exits" "$rc"
 
 # =============================================================================
 # 2. unwatched: spawn without a worktree; the Stop-hook feed
@@ -239,10 +239,10 @@ mins 1
 out=$(aw unwatched 2>&1); rc=$?
 check_rc "unwatched always exits 0" 0 "$rc"
 check_contains "unwatched lists a live watched spawn with no watchdog pid" "u1 no-watchdog" "$out"
-printf '%s\n' "$$" > "$REPO/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$$" > "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 out=$(aw unwatched 2>&1)
 check_empty "unwatched does not list it when the watchdog pid is live (own shell pid)" "$out"
-rm -f "$REPO/.git/devloop/agents/.watchdog.pid"
+rm -f "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 must "complete u1" aw complete u1
 out=$(aw unwatched 2>&1)
 check_empty "unwatched does not list a spawn after complete" "$out"
@@ -359,7 +359,7 @@ spawn ne1
 beat_at ne1 0
 mins 30
 rm -f "$tmp/eval-marker"
-out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" DEVLOOP_PROBES_BUILDPROCESS="touch $tmp/eval-marker; echo 4242" AGENT_WATCHDOG_LSOF_CMD="$tmp/fake-lsof.sh" FAKE_LSOF_CWD="$REPO/.wt/agent-ne1" "$wd" probe ne1 2>&1); rc=$?
+out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" MAXINE_AGENTS_PROBES_BUILDPROCESS="touch $tmp/eval-marker; echo 4242" AGENT_WATCHDOG_LSOF_CMD="$tmp/fake-lsof.sh" FAKE_LSOF_CWD="$REPO/.wt/agent-ne1" "$wd" probe ne1 2>&1); rc=$?
 if [ ! -e "$tmp/eval-marker" ]; then rc=0; else rc=1; fi; report "R1: the configured probes.buildProcess command is never run" "$rc"
 # R1: one lsof listing per pass, not one per agent
 mkfix onelsof
@@ -379,16 +379,16 @@ mkfix cfg
 spawn cf1
 beat_at cf1 0
 mins 20
-out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" DEVLOOP_SWARM_STALLSOFTMINUTES=banana "$wd" probe cf1 2>&1); rc=$?
+out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=banana "$wd" probe cf1 2>&1); rc=$?
 check_rc "a non-numeric threshold falls back to the default" 21 "$rc"
-out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" DEVLOOP_SWARM_STALLSOFTMINUTES=25 "$wd" probe cf1 2>&1); rc=$?
+out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=25 "$wd" probe cf1 2>&1); rc=$?
 check_rc "swarm.stallSoftMinutes is configurable" 0 "$rc"
 
 # =============================================================================
 # 5. watch --once, ack, unwatched feed, lane card lookup, telemetry
 # =============================================================================
 mkfix none
-mkdir -p "$REPO/.git/devloop/agents"
+mkdir -p "$REPO/.git/maxine-agents/agents"
 mins 5
 out=$(aw watch --once 2>&1); rc=$?
 check_rc "watch --once with no live spawns exits 0" 0 "$rc"
@@ -416,7 +416,7 @@ check_contains "telemetry recorded the verdict" '"event":"agent_stall"' "$(cat "
 check_contains "telemetry names the agent and card" '"card":"CARD7"' "$(cat "$LOOP_TELEMETRY_LOG" 2>/dev/null)"
 out=$(aw unwatched)
 check_contains "unwatched lists the spawn with an un-acked verdict" "w1 pending-verdict=never-started" "$out"
-printf '%s\n' "$$" > "$REPO/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$$" > "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 out=$(aw unwatched)
 check_contains "an un-acked verdict is listed even when a watchdog pid is live" "w1 pending-verdict" "$out"
 must "ack nudged" aw ack w1 nudged
@@ -491,12 +491,12 @@ mins 3
 runhook '{"session_id":"sess9","hook_event_name":"PostToolUse","agent_id":"h1","tool_name":"Bash","tool_response":{}}'
 check_contains "hook: PostToolUse records beat end" '"beat":"end"' "$(rec h1)"
 check_contains "hook: the beat time follows the clock" "\"beat_ts\":$NOW" "$(rec h1)"
-before=$(rec h1); files_before=$(ls "$REPO/.git/devloop/agents" | wc -l)
+before=$(rec h1); files_before=$(ls "$REPO/.git/maxine-agents/agents" | wc -l)
 mins 4
 runhook '{"session_id":"sess9","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}'
 check_rc "hook: a tool-use payload without agent_id exits 0" 0 "$HRC"
 check_empty "hook: a tool-use payload without agent_id prints nothing" "$HOUT"
-if [ "$(rec h1)" = "$before" ] && [ "$(ls "$REPO/.git/devloop/agents" | wc -l)" = "$files_before" ]; then rc=0; else rc=1; fi
+if [ "$(rec h1)" = "$before" ] && [ "$(ls "$REPO/.git/maxine-agents/agents" | wc -l)" = "$files_before" ]; then rc=0; else rc=1; fi
 report "hook: a tool-use payload without agent_id changes nothing" "$rc"
 runhook '{"hook_event_name":"PreToolUse","agentId":"h1","tool_name":"Read"}'
 check_contains "hook: camelCase agentId is accepted" '"beat_tool":"Read"' "$(rec h1)"
@@ -504,7 +504,7 @@ runhook '{"session_id":"sess9","hook_event_name":"SubagentStop","agent_type":"im
 check_rc "hook: SubagentStop exits 0" 0 "$HRC"
 check_contains "hook: SubagentStop completes with the stop_reason" '"state":"failed"' "$(rec h1)"
 runhook '{"hook_event_name":"SubagentStop","agent_id":"ghost2","stop_reason":"complete"}'
-if [ ! -e "$REPO/.git/devloop/agents/ghost2.json" ]; then rc=0; else rc=1; fi; report "hook: SubagentStop for an unknown agent creates no record" "$rc"
+if [ ! -e "$REPO/.git/maxine-agents/agents/ghost2.json" ]; then rc=0; else rc=1; fi; report "hook: SubagentStop for an unknown agent creates no record" "$rc"
 runhook '{{{ not json "agent_id'
 check_rc "hook: a malformed payload exits 0" 0 "$HRC"
 check_empty "hook: a malformed payload prints nothing" "$HOUT"
@@ -548,7 +548,7 @@ runwatch() {
     for q in "$@"; do printf '%s\n' "$q" >> "$tmp/queue.txt"; done
     WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
         AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES="$passes" \
-        DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch 2>&1); WRC=$?
+        MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch 2>&1); WRC=$?
 }
 mkfix pause
 spawn ps1
@@ -638,15 +638,15 @@ beat_at r6a 0
 rm -f "$tmp/mark6"
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"
 printf '%s\n' "$((T0 + 60))" > "$tmp/queue.txt"
-(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" FS_PIDFILE="$REPO/.git/devloop/agents/.watchdog.pid" FS_MARK="$tmp/mark6" \
-    AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch r6a >/dev/null 2>&1)
+(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" FS_PIDFILE="$REPO/.git/maxine-agents/agents/.watchdog.pid" FS_MARK="$tmp/mark6" \
+    AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch r6a >/dev/null 2>&1)
 if [ ! -e "$tmp/mark6" ]; then rc=0; else rc=1; fi; report "R6: watch <agent-id> never creates the pid file" "$rc"
 out=$(aw unwatched 2>&1)
 check_contains "R6: so unwatched still lists the spawn after a single-agent watch" "r6a no-watchdog" "$out"
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"
 printf '%s\n' "$((T0 + 60))" > "$tmp/queue.txt"
-(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" FS_PIDFILE="$REPO/.git/devloop/agents/.watchdog.pid" FS_MARK="$tmp/mark6" \
-    AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch >/dev/null 2>&1)
+(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" FS_PIDFILE="$REPO/.git/maxine-agents/agents/.watchdog.pid" FS_MARK="$tmp/mark6" \
+    AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch >/dev/null 2>&1)
 if [ -e "$tmp/mark6" ]; then rc=0; else rc=1; fi; report "R6: control: the all-agents watch does hold the pid file while it runs" "$rc"
 
 # R7: the ledger shrinks -- stale terminal records go, running ones never
@@ -658,10 +658,10 @@ NOW=$T0;                     must "complete r7old" aw complete r7old
 NOW=$((T0 + 2 * 86400));     must "complete r7mid" aw complete r7mid
 NOW=$((T0 + 8 * 86400 + 60))
 must "register a new agent" aw register r7new
-if [ ! -e "$REPO/.git/devloop/agents/r7old.json" ]; then rc=0; else rc=1; fi; report "R7: a terminal record over 7 days old is deleted on register" "$rc"
-if [ -e "$REPO/.git/devloop/agents/r7mid.json" ]; then rc=0; else rc=1; fi; report "R7: a terminal record under 7 days old is kept" "$rc"
-if [ -e "$REPO/.git/devloop/agents/r7run.json" ]; then rc=0; else rc=1; fi; report "R7: a running record is never deleted, however old" "$rc"
-if [ -e "$REPO/.git/devloop/agents/r7new.json" ]; then rc=0; else rc=1; fi; report "R7: the newly registered record exists" "$rc"
+if [ ! -e "$REPO/.git/maxine-agents/agents/r7old.json" ]; then rc=0; else rc=1; fi; report "R7: a terminal record over 7 days old is deleted on register" "$rc"
+if [ -e "$REPO/.git/maxine-agents/agents/r7mid.json" ]; then rc=0; else rc=1; fi; report "R7: a terminal record under 7 days old is kept" "$rc"
+if [ -e "$REPO/.git/maxine-agents/agents/r7run.json" ]; then rc=0; else rc=1; fi; report "R7: a running record is never deleted, however old" "$rc"
+if [ -e "$REPO/.git/maxine-agents/agents/r7new.json" ]; then rc=0; else rc=1; fi; report "R7: the newly registered record exists" "$rc"
 
 # =============================================================================
 # 8. R8: session scope. The ledger is shared by every session in the checkout.
@@ -677,7 +677,7 @@ sspawn() {
         must "register $1 (no session)" aw register "$1" --type implementer
     fi
 }
-AGDIR() { printf '%s' "$REPO/.git/devloop/agents"; }
+AGDIR() { printf '%s' "$REPO/.git/maxine-agents/agents"; }
 
 mkfix sess
 sspawn a1 A
@@ -779,7 +779,7 @@ mkdir -p "$(AGDIR)"
 dead=$( (sleep 0 & echo $!; wait) 2>/dev/null )
 printf '%s\n' "$dead" > "$(AGDIR)/.watchdog.A.pid"
 mins 1
-( cd "$REPO" && exec env AGENT_WATCHDOG_NOW="$NOW" AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session A ) >"$tmp/watch.out" 2>&1 &
+( cd "$REPO" && exec env AGENT_WATCHDOG_NOW="$NOW" AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session A ) >"$tmp/watch.out" 2>&1 &
 wpid=$!
 armed=1
 i=0
@@ -831,13 +831,13 @@ lwatch() {
     : > "$tmp/sleeps114.log"
     WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now114.txt" CSLEEP_LOG="$tmp/sleeps114.log" \
         AGENT_WATCHDOG_SLEEP_CMD="$tmp/count-sleep.sh" AGENT_WATCHDOG_MAX_PASSES="$passes" \
-        DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=3600 "$wd" watch "$@" 2>/dev/null); WRC=$?
+        MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=3600 "$wd" watch "$@" 2>/dev/null); WRC=$?
     WSLEEPS=$(wc -l < "$tmp/sleeps114.log" | tr -d ' ')
 }
 
 # row: no rows -> prints "nothing live", exits 0
 mkfix l114a
-mkdir -p "$REPO/.git/devloop/agents"
+mkdir -p "$REPO/.git/maxine-agents/agents"
 lwatch 3
 check_rc "L114 row 1: watch with no rows exits 0" 0 "$WRC"
 check_contains "L114 row 1: ... and says nothing is live" "nothing live" "$WOUT"
@@ -917,10 +917,10 @@ out=$(aw watch --once 2>&1); rc=$?
 check_rc "L114 row 6: watch --once finds it live and healthy (rc 0)" 0 "$rc"
 check_not_contains "L114 row 6: ... it does NOT say nothing is live (agrees with unwatched)" "nothing live" "$out"
 check_contains "L114 row 6: ... the --once line says why it exited" "--once" "$out"
-printf '%s\n' "$$" > "$REPO/.git/devloop/agents/.watchdog.pid"
+printf '%s\n' "$$" > "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 out=$(aw unwatched 2>&1)
 check_empty "L114 row 6: unwatched is quiet once a watchdog pid is live" "$out"
-rm -f "$REPO/.git/devloop/agents/.watchdog.pid"
+rm -f "$REPO/.git/maxine-agents/agents/.watchdog.pid"
 mins 10
 expect "L114 row 6: a beating non-worktree agent is ok well past the first window" nwa ok 0
 mins 46
@@ -960,19 +960,19 @@ check_contains "L114 row 8: an abandoned no-worktree row is not live" "nothing l
 
 # row: ledger directory missing or unreadable -> prints why, exit 0, never blocks a stop
 mkfix l114i
-if [ ! -d "$REPO/.git/devloop/agents" ]; then rc=0; else rc=1; fi; report "L114 row 9: fixture has no ledger directory" "$rc"
+if [ ! -d "$REPO/.git/maxine-agents/agents" ]; then rc=0; else rc=1; fi; report "L114 row 9: fixture has no ledger directory" "$rc"
 lwatch 2
 check_rc "L114 row 9: a missing ledger directory exits 0" 0 "$WRC"
 check_contains "L114 row 9: ... and says so" "no ledger directory" "$WOUT"
-if [ ! -d "$REPO/.git/devloop/agents" ]; then rc=0; else rc=1; fi; report "L114 row 9: ... without creating it" "$rc"
+if [ ! -d "$REPO/.git/maxine-agents/agents" ]; then rc=0; else rc=1; fi; report "L114 row 9: ... without creating it" "$rc"
 out=$(aw watch --once 2>&1); rc=$?
 check_rc "L114 row 9: --once with a missing ledger directory exits 0" 0 "$rc"
 check_contains "L114 row 9: ... and says so" "no ledger directory" "$out"
 if [ "$(id -u)" -ne 0 ]; then
-    mkdir -p "$REPO/.git/devloop/agents"
-    chmod 000 "$REPO/.git/devloop/agents"
+    mkdir -p "$REPO/.git/maxine-agents/agents"
+    chmod 000 "$REPO/.git/maxine-agents/agents"
     lwatch 2
-    chmod 755 "$REPO/.git/devloop/agents"
+    chmod 755 "$REPO/.git/maxine-agents/agents"
     check_rc "L114 row 9: an unreadable ledger directory exits 0" 0 "$WRC"
     check_contains "L114 row 9: ... and says it is not readable" "not readable" "$WOUT"
 fi
@@ -1050,7 +1050,7 @@ case "$REPO" in *[[:space:]\"\\]*) echo "fixture path has whitespace or a quote;
 spawn q1
 mins "$first"
 badrec='{"agent":"q1","type":"implementer","state":"running","spawn_ts":"now[$(touch PWN-spawn)]","resume_ts":"now[$(touch PWN-resume)]","beat_ts":"now[$(touch PWN-beat)]","beat":"start","nudged_ts":"now[$(touch PWN-nudged)]","worktree":"'"$REPO"'/.wt/agent-q1","base":"main"}'
-printf '%s\n' "$badrec" > "$REPO/.git/devloop/agents/q1.json"
+printf '%s\n' "$badrec" > "$REPO/.git/maxine-agents/agents/q1.json"
 out=$(aw watch --once 2>&1); rc=$?
 case "$rc" in 0|2|20|21|22|23|24) rc=0 ;; *) rc="crash:$rc" ;; esac
 check_rc "LOOP238: watch --once over a record with non-digit numerics does not crash" 0 "$rc"
@@ -1066,7 +1066,7 @@ check_contains "LOOP238: a non-digit spawn_ts reads as missing (age 0m, not a ga
 # for base"), 010 is 8 and made a fresh agent expired. Both read as missing.
 for z in 09 010; do
     spawn "z$z"
-    printf '%s\n' '{"agent":"z'"$z"'","type":"implementer","state":"running","spawn_ts":'"$z"'}' > "$REPO/.git/devloop/agents/z$z.json"
+    printf '%s\n' '{"agent":"z'"$z"'","type":"implementer","state":"running","spawn_ts":'"$z"'}' > "$REPO/.git/maxine-agents/agents/z$z.json"
     out=$(aw probe "z$z" 2>&1); rc=$?
     check_rc "LOOP238: spawn_ts $z reads as missing (probe rc 0)" 0 "$rc"
     check_contains "LOOP238: spawn_ts $z reads as missing (age 0m)" "age=0m" "$out"
@@ -1075,25 +1075,25 @@ done
 out=$(aw watch --once 2>&1); rc=$?
 check_not_contains "LOOP238: a leading-zero spawn_ts does not abort the watch pass" "value too great" "$out"
 spawn pz
-printf '%s\n' '{"agent":"pz","type":"implementer","state":"done","spawn_ts":1,"done_ts":09}' > "$REPO/.git/devloop/agents/pz.json"
+printf '%s\n' '{"agent":"pz","type":"implementer","state":"done","spawn_ts":1,"done_ts":09}' > "$REPO/.git/maxine-agents/agents/pz.json"
 spawn pz2
 out=$(aw register pz3 2>&1); rc=$?
 check_rc "LOOP238: register (prune) over a record with done_ts 09 succeeds" 0 "$rc"
 check_not_contains "LOOP238: prune does not evaluate a leading-zero done_ts" "value too great" "$out"
-if [ -f "$REPO/.git/devloop/agents/pz.json" ]; then rc=0; else rc=1; fi
+if [ -f "$REPO/.git/maxine-agents/agents/pz.json" ]; then rc=0; else rc=1; fi
 report "LOOP238: a done_ts 09 record is skipped by prune, not read as octal and pruned" "$rc"
 
 # LOOP238: a non-digit spawn_ts with a valid beat reads as missing (age 0m, rc 0). Unfixed it dies
 # with "abc: unbound variable" (rc 1); the payload row above cannot show that (now[...] resolves).
 mkfix sp
 spawn w1 nowt
-printf '%s\n' '{"agent":"w1","type":"implementer","state":"running","spawn_ts":"abc","beat_ts":'"$T0"',"beat":"end"}' > "$REPO/.git/devloop/agents/w1.json"
+printf '%s\n' '{"agent":"w1","type":"implementer","state":"running","spawn_ts":"abc","beat_ts":'"$T0"',"beat":"end"}' > "$REPO/.git/maxine-agents/agents/w1.json"
 out=$(aw probe w1 2>&1); rc=$?
 check_rc "LOOP238: spawn_ts abc with a valid beat_ts: probe rc 0" 0 "$rc"
 check_contains "LOOP238: spawn_ts abc with a valid beat_ts: age 0m" "age=0m" "$out"
 # The watch pass persists the fallback once, so the clocks run: a bad spawn_ts with a stale beat
 # must go quiet/stalled as time passes, not read ok forever.
-printf '%s\n' '{"agent":"w1","type":"implementer","state":"running","spawn_ts":"abc","beat_ts":'$((T0 - 1000))',"beat":"end"}' > "$REPO/.git/devloop/agents/w1.json"
+printf '%s\n' '{"agent":"w1","type":"implementer","state":"running","spawn_ts":"abc","beat_ts":'$((T0 - 1000))',"beat":"end"}' > "$REPO/.git/maxine-agents/agents/w1.json"
 out=$(aw watch --once 2>&1); rc=$?
 check_rc "LOOP238: bad spawn_ts, first pass: ok (clock starts now)" 0 "$rc"
 check_contains "LOOP238: the first pass persisted a numeric spawn_ts" "\"spawn_ts\":$T0" "$(rec w1)"
@@ -1128,7 +1128,7 @@ fi
 check_eq() { if [ "$3" = "$2" ]; then report "$1" 0; else report "$1 (expected [$2], got [$3])" 1; fi; }
 mkfix fk
 spawn fk1
-printf '%s\n' '{"spawn_ts":"abc","agent":"fk1","type":"implementer","state":"running","beat_ts":'$((T0 - 1000))',"beat":"end"}' > "$REPO/.git/devloop/agents/fk1.json"
+printf '%s\n' '{"spawn_ts":"abc","agent":"fk1","type":"implementer","state":"running","beat_ts":'$((T0 - 1000))',"beat":"end"}' > "$REPO/.git/maxine-agents/agents/fk1.json"
 mins 0
 out=$(aw watch --once 2>&1); rc=$?
 check_rc "LOOP242: first-key spawn_ts abc, first pass: ok" 0 "$rc"
@@ -1188,7 +1188,7 @@ fi
 
 # the public path: beat start deletes a (hand-written) first-key reason and leaves valid JSON
 spawn fk2
-printf '%s\n' '{"reason":"stale","agent":"fk2","type":"implementer","state":"done","spawn_ts":'"$T0"'}' > "$REPO/.git/devloop/agents/fk2.json"
+printf '%s\n' '{"reason":"stale","agent":"fk2","type":"implementer","state":"done","spawn_ts":'"$T0"'}' > "$REPO/.git/maxine-agents/agents/fk2.json"
 aw beat fk2 start Bash >/dev/null 2>&1
 r=$(rec fk2)
 check_not_contains "LOOP242: beat start deletes a first-key reason" '"reason"' "$r"
@@ -1234,7 +1234,7 @@ q=90
 while [ "$q" -le $((90 + 17 * 60)) ]; do printf '%s\n' "$((T0 + q))" >> "$tmp/queue.txt"; q=$((q + 60)); done
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" FS_WD="$wd" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/revive-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=30 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 DEVLOOP_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1); WRC=$?
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 MAXINE_AGENTS_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1); WRC=$?
 check_rc "LOOP246: a record revived to running mid-grace is watched (quiet verdict rc 2)" 2 "$WRC"
 check_contains "LOOP246: ... the verdict names the revived agent" "quiet g2 " "$WOUT"
 
@@ -1247,7 +1247,7 @@ runwatch_at() { # runwatch_at <clock> <grace> -- one watch, max 2 passes
     : > "$tmp/queue.txt"
     WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
         AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 \
-        DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 DEVLOOP_SWARM_WATCHDOGIDLEGRACESECONDS="$2" "$wd" watch 2>&1); WRC=$?
+        MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 MAXINE_AGENTS_SWARM_WATCHDOGIDLEGRACESECONDS="$2" "$wd" watch 2>&1); WRC=$?
 }
 runwatch_at "$((T0 + 30 + 400))" 300
 check_rc "LOOP246: a done record older than the grace window exits at once (rc 0)" 0 "$WRC"
@@ -1275,11 +1275,11 @@ NOW=$((T0 + 30)); must "complete g5" aw complete g5
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"; : > "$tmp/queue.txt"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session s1 2>&1)
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session s1 2>&1)
 check_contains "LOOP246: another session's fresh done record does not keep a scoped watch lingering" "nothing live" "$WOUT"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=2 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session s2 2>&1)
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch --session s2 2>&1)
 check_contains "LOOP246: ... while its own session's watch does linger" "stopped after 2 passes" "$WOUT"
 mkfix grace6
 spawn g6 nowt
@@ -1296,18 +1296,18 @@ check_contains "LOOP246: a fresh stopped record lingers" "stopped after 2 passes
 mkfix grace8
 spawn g8 nowt
 NOW=$((T0 + 30)); must "complete g8" aw complete g8
-printf '%s\n' '{"agent":"g8","type":"implementer","session":"s1","state":"done","spawn_ts":'"$T0"',"done_ts":'"$((T0 - 100000))"',"beat_ts":'"$((T0 + 900000))"'}' > "$REPO/.git/devloop/agents/g8.json"
+printf '%s\n' '{"agent":"g8","type":"implementer","session":"s1","state":"done","spawn_ts":'"$T0"',"done_ts":'"$((T0 - 100000))"',"beat_ts":'"$((T0 + 900000))"'}' > "$REPO/.git/maxine-agents/agents/g8.json"
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"
 printf '%s\n' "$((T0 + 120))" "$((T0 + 180))" "$((T0 + 240))" "$((T0 + 300))" "$((T0 + 360))" "$((T0 + 420))" > "$tmp/queue.txt"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=20 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 DEVLOOP_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1); WRC=$?
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 MAXINE_AGENTS_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1); WRC=$?
 check_rc "LOOP246: a future beat_ts exits once the grace has passed on the watch's own clock (rc 0)" 0 "$WRC"
 check_contains "LOOP246: ... saying nothing is live" "nothing live" "$WOUT"
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"; : > "$tmp/queue.txt"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=3 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch 2>&1)
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 "$wd" watch 2>&1)
 check_contains "LOOP246: a future beat_ts counts as recent: watch lingers inside the grace window" "stopped after 3 passes" "$WOUT"
 runwatch_at "$((T0 + 60))" 0
 check_contains "LOOP246: grace 0 exits at once with a future timestamp present" "nothing live" "$WOUT"
@@ -1323,7 +1323,7 @@ printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"
 printf '%s\n' "$((T0 + 200))" "$((T0 + 1000))" "$((T0 + 4000))" > "$tmp/queue.txt"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=20 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1 DEVLOOP_SWARM_WATCHDOGIDLEGRACESECONDS=99999999999999999999 "$wd" watch 2>&1)
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1 MAXINE_AGENTS_SWARM_WATCHDOGIDLEGRACESECONDS=99999999999999999999 "$wd" watch 2>&1)
 check_not_contains "LOOP248: ... a 20-digit grace gives no integer-expression error (fixture g9)" "integer expression" "$WOUT"
 check_contains "LOOP250: ... and reads as the 3600 ceiling: the record done 3970s ago expires" "nothing live" "$WOUT"
 qleft=$(cat "$tmp/queue.txt" | wc -l | tr -d " ")
@@ -1331,7 +1331,7 @@ check_eq "LOOP250: ... lingered through T0+200 and T0+1000 (970s old: the old de
 printf '%s\n' "$((T0 + 60))" > "$tmp/now.txt"; : > "$tmp/queue.txt"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW_FILE="$tmp/now.txt" FS_QUEUE="$tmp/queue.txt" \
     AGENT_WATCHDOG_SLEEP_CMD="$tmp/fake-sleep.sh" AGENT_WATCHDOG_MAX_PASSES=3 \
-    DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=08 DEVLOOP_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1)
+    MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=08 MAXINE_AGENTS_SWARM_WATCHDOGIDLEGRACESECONDS=300 "$wd" watch 2>&1)
 check_not_contains "LOOP248: swarm.watchdogPollSeconds=08 is read as decimal (no arithmetic error)" "too great for base" "$WOUT"
 check_contains "LOOP248: ... and the watch runs its passes" "stopped after 3 passes" "$WOUT"
 
@@ -1347,12 +1347,12 @@ spawn p250 nowt
 beat_at p250 0
 : > "$tmp/rs.log"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$T0" RS_LOG="$tmp/rs.log" AGENT_WATCHDOG_SLEEP_CMD="$tmp/rec-sleep.sh" \
-    AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=99999 "$wd" watch 2>&1)
+    AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=99999 "$wd" watch 2>&1)
 check_contains "LOOP250: the watch ran its passes with an oversized poll" "stopped after 2 passes" "$WOUT"
 check_eq "LOOP250: swarm.watchdogPollSeconds=99999 sleeps at most 3600 between passes" "3600" "$(head -1 "$tmp/rs.log")"
 : > "$tmp/rs.log"
 WOUT=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$T0" RS_LOG="$tmp/rs.log" AGENT_WATCHDOG_SLEEP_CMD="$tmp/rec-sleep.sh" \
-    AGENT_WATCHDOG_MAX_PASSES=2 DEVLOOP_SWARM_WATCHDOGPOLLSECONDS=1234567890 "$wd" watch 2>&1)
+    AGENT_WATCHDOG_MAX_PASSES=2 MAXINE_AGENTS_SWARM_WATCHDOGPOLLSECONDS=1234567890 "$wd" watch 2>&1)
 check_eq "LOOP250: a 10-digit swarm.watchdogPollSeconds reads as the 3600 ceiling, not the default 30" "3600" "$(head -1 "$tmp/rs.log")"
 mkfix grace250
 spawn g250 nowt
@@ -1364,7 +1364,7 @@ check_not_contains "LOOP250: ... no max-passes linger" "stopped after" "$WOUT"
 mkfix cap250
 spawn c250 nowt
 NOW=$((T0 + 1441 * 60)); must "beat c250" aw beat c250 end Bash
-out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" DEVLOOP_SWARM_WATCHDOGCAPMINUTES=99999 "$wd" probe c250 2>&1); rc=$?
+out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" MAXINE_AGENTS_SWARM_WATCHDOGCAPMINUTES=99999 "$wd" probe c250 2>&1); rc=$?
 check_rc "LOOP250: swarm.watchdogCapMinutes=99999 is clamped to 1440, so a spawn 1441 minutes old expires" 24 "$rc"
 check_contains "LOOP250: ... with the expired verdict" "expired c250" "$out"
 
@@ -1431,7 +1431,7 @@ expect "LOOP264: ... and it is expired at nudged_ts + cap" p264 expired 24
 # never-started calculation read active; a digit string over 18 digits is a missing numeric.
 mkfix fut266s
 spawn s266
-printf '%s\n' '{"agent":"s266","type":"implementer","session":"s1","state":"running","spawn_ts":9999999999,"worktree":"'"$REPO"'/.wt/agent-s266","base":"main"}' > "$REPO/.git/devloop/agents/s266.json"
+printf '%s\n' '{"agent":"s266","type":"implementer","session":"s1","state":"running","spawn_ts":9999999999,"worktree":"'"$REPO"'/.wt/agent-s266","base":"main"}' > "$REPO/.git/maxine-agents/agents/s266.json"
 NOW=$((T0 + 5 * 60)); must "watch pass over a future spawn_ts" aw watch --once
 check_contains "LOOP266: a future spawn_ts is replaced by the pass time" "\"spawn_ts\":$NOW" "$(rec s266)"
 NOW=$((T0 + (cap + 20) * 60)); must "beat s266" aw beat s266 end Bash
@@ -1443,7 +1443,7 @@ NOW=$((T0 + (first + 5) * 60))
 expect "LOOP266: a future nudged_ts does not hide a never-started agent" n266 never-started 20
 mkfix big266
 spawn b266
-printf '%s\n' '{"agent":"b266","type":"implementer","session":"s1","state":"running","spawn_ts":99999999999999999999,"beat_ts":99999999999999999999,"nudged_ts":99999999999999999999,"worktree":"'"$REPO"'/.wt/agent-b266","base":"main"}' > "$REPO/.git/devloop/agents/b266.json"
+printf '%s\n' '{"agent":"b266","type":"implementer","session":"s1","state":"running","spawn_ts":99999999999999999999,"beat_ts":99999999999999999999,"nudged_ts":99999999999999999999,"worktree":"'"$REPO"'/.wt/agent-b266","base":"main"}' > "$REPO/.git/maxine-agents/agents/b266.json"
 NOW=$((T0 + 5 * 60)); out=$(aw probe b266 2>&1)
 check_not_contains "LOOP266: a 20-digit record numeric gives no integer-expression noise" "integer expression" "$out"
 check_contains "LOOP266: ... and reads as missing (age 0m)" "age=0m" "$out"
@@ -1454,36 +1454,36 @@ mkfix fb267
 spawn fb267
 printf 'x\n' > "$REPO/.wt/agent-fb267/f.txt"
 epoch_touch "$REPO/.wt/agent-fb267/f.txt" $((T0 - 100))
-printf '%s\n' '{"agent":"fb267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"beat_ts":9999999999,"beat":"end","worktree":"'"$REPO"'/.wt/agent-fb267","base":"main"}' > "$REPO/.git/devloop/agents/fb267.json"
+printf '%s\n' '{"agent":"fb267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"beat_ts":9999999999,"beat":"end","worktree":"'"$REPO"'/.wt/agent-fb267","base":"main"}' > "$REPO/.git/maxine-agents/agents/fb267.json"
 NOW=$((T0 + (soft + 5) * 60))
 expect "LOOP267: a future beat_ts does not hide a quiet agent" fb267 quiet 21
 mkfix fr267
 spawn fr267
 printf 'x\n' > "$REPO/.wt/agent-fr267/f.txt"
 epoch_touch "$REPO/.wt/agent-fr267/f.txt" $((T0 - 100))
-printf '%s\n' '{"agent":"fr267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"resume_ts":9999999999,"worktree":"'"$REPO"'/.wt/agent-fr267","base":"main"}' > "$REPO/.git/devloop/agents/fr267.json"
+printf '%s\n' '{"agent":"fr267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"resume_ts":9999999999,"worktree":"'"$REPO"'/.wt/agent-fr267","base":"main"}' > "$REPO/.git/maxine-agents/agents/fr267.json"
 NOW=$((T0 + (soft + 5) * 60))
 expect "LOOP267: a future resume_ts does not hide a quiet agent" fr267 quiet 21
 mkfix fn267
 spawn fn267 nowt
-printf '%s\n' '{"agent":"fn267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"resume_ts":9999999999}' > "$REPO/.git/devloop/agents/fn267.json"
+printf '%s\n' '{"agent":"fn267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"resume_ts":9999999999}' > "$REPO/.git/maxine-agents/agents/fn267.json"
 NOW=$((T0 + (first + 5) * 60))
 expect "LOOP267: a future resume_ts does not hide a never-started agent" fn267 never-started 20
-printf '%s\n' '{"agent":"fn267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"beat_ts":9999999999,"beat":"start"}' > "$REPO/.git/devloop/agents/fn267.json"
+printf '%s\n' '{"agent":"fn267","type":"implementer","session":"s1","state":"running","spawn_ts":'"$T0"',"beat_ts":9999999999,"beat":"start"}' > "$REPO/.git/maxine-agents/agents/fn267.json"
 expect "LOOP267: a future start beat_ts does not hide a never-started agent" fn267 never-started 20
 # 19 digits overflow bash's integer range: no noise, read as missing (a mutant `-le 19` fails here)
 mkfix d19267
 spawn d19 nowt
-printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":9999999999999999999}' > "$REPO/.git/devloop/agents/d19.json"
+printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":9999999999999999999}' > "$REPO/.git/maxine-agents/agents/d19.json"
 NOW=$((T0 + 5 * 60)); out=$(aw probe d19 2>&1)
 check_not_contains "LOOP267: a 19-digit spawn_ts gives no integer-expression noise" "integer expression" "$out"
 check_contains "LOOP267: ... and reads as missing (age 0m)" "age=0m" "$out"
 # a 12-digit clock and spawn_ts are values, not missing (a mutant `-le 10` reads spawn as now)
-printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":299999999000}' > "$REPO/.git/devloop/agents/d19.json"
+printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":299999999000}' > "$REPO/.git/maxine-agents/agents/d19.json"
 NOW=300000000000; out=$(aw probe d19 2>&1)
 check_contains "LOOP267: a 12-digit spawn_ts is read as a value (age 16m)" "age=16m" "$out"
 # an 18-digit clock and spawn_ts are still values (a mutant `-le 17` reads spawn as now)
-printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":299999999999999000}' > "$REPO/.git/devloop/agents/d19.json"
+printf '%s\n' '{"agent":"d19","type":"implementer","session":"s1","state":"running","spawn_ts":299999999999999000}' > "$REPO/.git/maxine-agents/agents/d19.json"
 NOW=300000000000000000; out=$(aw probe d19 2>&1)
 check_contains "LOOP267: an 18-digit spawn_ts is read as a value (age 16m)" "age=16m" "$out"
 

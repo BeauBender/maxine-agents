@@ -33,7 +33,7 @@
 # or after `;`/`&`/`(`/backtick) followed by a flag (`-x`) or a quoted
 # program (`'...'`/`"..."`). This intentionally does NOT match:
 #   - `--jq` (gh's own flag, e.g. `gh issue list --jq '...'` — sanctioned)
-#   - `_devloop_jq_getpath` / `_DEVLOOP_HAS_JQ` etc. (jq flanked by
+#   - `_devloop_jq_getpath` / `_MAXINE_AGENTS_HAS_JQ` etc. (jq flanked by
 #     identifier characters, not a standalone word)
 #   - the word "jq" appearing in human-readable prose/output strings, e.g.
 #     deps.sh's dependency-tier table (`jq: config fast path ...`) — no

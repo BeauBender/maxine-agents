@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-plugin-memory-dedup.sh -- LOOP13. Fixture selftest for
-# plugins/dev-loop/scripts/check-memory-dedup.sh, the CONSUMER-facing
+# plugins/maxine-agents/scripts/check-memory-dedup.sh, the CONSUMER-facing
 # collision check (a script a consumer wires into its own gate flow, not
 # a hook this repo runs on itself). Exercises it against scratch fixture
 # "consumer repos" -- never touches a real consumer or the real
@@ -13,7 +13,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 memory_dir="$plugin_root/memory"
 dedup="$plugin_root/scripts/check-memory-dedup.sh"
 

@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/check-hooks-json.sh -- structural validation of
-# plugins/dev-loop/hooks/hooks.json PLUS the on-switch smoke test (LOOP6):
+# plugins/maxine-agents/hooks/hooks.json PLUS the on-switch smoke test (LOOP6):
 # every registered hook, invoked against a fixture repo with NO
-# .claude/dev-loop.json, exits 0 with zero stdout/stderr.
+# .claude/maxine-agents.json, exits 0 with zero stdout/stderr.
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
 # no ${var^^}. `set -u` only.
@@ -10,7 +10,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hooks_json="$plugin_root/hooks/hooks.json"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -134,7 +134,7 @@ readme_to=$(sed -n 's/.*`guard-risk-tier\.sh`.*Hook timeout \([0-9][0-9]*\) s.*/
 report "hooks/README.md states guard-risk-tier's timeout as hooks.json sets it (README '${readme_to}', hooks.json '${grt_to}')" $?
 
 # ===========================================================================
-# 3. SMOKE: fixture repo WITHOUT .claude/dev-loop.json -- every registered
+# 3. SMOKE: fixture repo WITHOUT .claude/maxine-agents.json -- every registered
 #    hook, fed a plausible synthetic payload on stdin, exits 0 with ZERO
 #    stdout and ZERO stderr.
 # ===========================================================================
@@ -170,7 +170,7 @@ EOF
 # registered by basename under scripts/, not hooks/ (already covered above
 # since its path is also extracted from hooks.json's "command" fields).
 
-report "smoke: every registered hook exits 0 with zero output (no dev-loop.json)" "$([ "$smoke_fail" -eq 0 ] && echo 0 || echo 1)"
+report "smoke: every registered hook exits 0 with zero output (no maxine-agents.json)" "$([ "$smoke_fail" -eq 0 ] && echo 0 || echo 1)"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-hooks-json: ok"

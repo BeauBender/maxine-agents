@@ -1,13 +1,13 @@
 #!/bin/bash
 # tests/check-cadence-due.sh -- selftest for
-# plugins/dev-loop/scripts/cadence-due.sh (AI-team F3): the generic,
+# plugins/maxine-agents/scripts/cadence-due.sh (AI-team F3): the generic,
 # DURABLE cadence trigger (reflect-due.sh generalized; reflect-due has its
 # own selftest, tests/check-reflect-due.sh).
 #
 #   - no marker anywhere -> the first check records a local baseline (not
 #     due, nothing pushed) under base_ts/base_sha, never a real run's
 #     ts/sha; due once the legs pass it; record -> not due.
-#   - record writes BOTH the durable ref (refs/heads/devloop/cadence/<n>
+#   - record writes BOTH the durable ref (refs/maxine-agents/cadence/<n>
 #     on origin) and the .git-anchored local cache, and leaves the
 #     WORKING TREE byte-clean (the session-nonce/LOOP25 lesson).
 #   - merges leg: due at >= N origin/main commits since the marker.
@@ -20,7 +20,7 @@
 #   - OFFLINE: with origin unreachable, check degrades to the local cache
 #     and still answers.
 #   - two names are isolated; `all` prints one due line per due cadence,
-#     honors DEVLOOP_CADENCE_* env knobs, exits 0.
+#     honors MAXINE_AGENTS_CADENCE_* env knobs, exits 0.
 #   - CLAIM (atomic single-firing): of two sessions in the same due
 #     window exactly one `claim` wins (rc0), the loser gets rc10 naming
 #     the holder; `record` releases the window's lock and flips the
@@ -43,7 +43,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 cadence="$plugin_root/scripts/cadence-due.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 
@@ -113,10 +113,10 @@ refs_before=$(git ls-remote "$origin")
 out=$(cd "$work" && "$cadence" check fresh-case --merge-cadence 2 --max-age-hours 0 --loc-cadence 0); rc=$?
 check_rc "no marker: the first check is not due" 1 "$rc"
 check_contains "first-check verdict says a baseline was recorded" "not due: fresh-case -- first check, baseline recorded" "$out"
-grep -q '"merge_count":1,' "$work/.git/devloop/cadence/fresh-case" 2>/dev/null \
+grep -q '"merge_count":1,' "$work/.git/maxine-agents/cadence/fresh-case" 2>/dev/null \
     && report "the first check leaves a local cache marker at the current merge count" 0 \
-    || report "expected a baseline marker in .git/devloop/cadence/fresh-case" 1
-bl=$(head -1 "$work/.git/devloop/cadence/fresh-case" 2>/dev/null)
+    || report "expected a baseline marker in .git/maxine-agents/cadence/fresh-case" 1
+bl=$(head -1 "$work/.git/maxine-agents/cadence/fresh-case" 2>/dev/null)
 case "$bl" in
     *'"ts":'*|*'"sha":'*) report "the baseline marker uses a real run's \"ts\"/\"sha\" key: [$bl]" 1 ;;
     *'"base_ts":"'*'"base_sha":"'*) report "the baseline marker keys base_ts/base_sha, never a real run's ts/sha" 0 ;;
@@ -133,7 +133,7 @@ bump 2
 out=$(cd "$work" && "$cadence" check fresh-case --merge-cadence 2 --max-age-hours 0 --loc-cadence 0); rc=$?
 check_rc "2 merges past the baseline (cadence 2): due" 0 "$rc"
 check_contains "the due verdict counts from the baseline" "2 merges since last run" "$out"
-devloop_refs=$(git ls-remote "$origin" 'refs/heads/devloop/*')
+devloop_refs=$(git ls-remote "$origin" 'refs/maxine-agents/*')
 [ -z "$devloop_refs" ] \
     && report "no check wrote a devloop ref on origin" 0 \
     || report "a check wrote a devloop ref on origin: [$devloop_refs]" 1
@@ -157,12 +157,12 @@ check_contains "record confirms the durable ref" "durable ref + cache" "$out"
 after=$(git -C "$work" status --porcelain)
 [ "$before" = "$after" ] && report "record leaves the working tree byte-clean" 0 \
     || report "record dirtied the tree: [$after]" 1
-git ls-remote "$origin" 'refs/heads/devloop/cadence/groom' | grep -q . \
+git ls-remote "$origin" 'refs/maxine-agents/cadence/groom' | grep -q . \
     && report "durable ref exists on origin" 0 \
-    || report "expected refs/heads/devloop/cadence/groom on origin" 1
-[ -f "$work/.git/devloop/cadence/groom" ] \
+    || report "expected refs/maxine-agents/cadence/groom on origin" 1
+[ -f "$work/.git/maxine-agents/cadence/groom" ] \
     && report "local cache written inside .git" 0 \
-    || report "expected .git/devloop/cadence/groom cache" 1
+    || report "expected .git/maxine-agents/cadence/groom cache" 1
 
 out=$(cd "$work" && "$cadence" check groom --merge-cadence 3 --max-age-hours 0 --loc-cadence 0); rc=$?
 check_rc "freshly recorded: not due" 1 "$rc"
@@ -230,7 +230,7 @@ check_contains "offline verdict sourced from the cache" "[cache]" "$out"
 git -C "$work" remote set-url origin "$origin"
 
 # =============================================================================
-# 8. Name isolation + `all` (config knobs via DEVLOOP_CADENCE_* env).
+# 8. Name isolation + `all` (config knobs via MAXINE_AGENTS_CADENCE_* env).
 # =============================================================================
 out=$(cd "$work" && "$cadence" check archReview --merge-cadence 1 --max-age-hours 0 --loc-cadence 0); rc=$?
 check_rc "a name never recorded takes its own baseline, whatever groom's marker says" 1 "$rc"
@@ -240,9 +240,9 @@ out=$(cd "$work" && "$cadence" check archReview --merge-cadence 1 --max-age-hour
 check_rc "one merge past its own baseline: archReview is due" 0 "$rc"
 
 all_out=$(cd "$work" \
-    && DEVLOOP_CADENCE_GROOM_MERGES=999 DEVLOOP_CADENCE_GROOM_MAXAGEHOURS=0 DEVLOOP_CADENCE_GROOM_LOC=0 \
-       DEVLOOP_CADENCE_ARCHREVIEW_MERGES=1 DEVLOOP_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 DEVLOOP_CADENCE_ARCHREVIEW_LOC=0 \
-       DEVLOOP_CADENCE_HARVEST_MERGES=0 DEVLOOP_CADENCE_HARVEST_MAXAGEHOURS=0 DEVLOOP_CADENCE_HARVEST_LOC=0 \
+    && MAXINE_AGENTS_CADENCE_GROOM_MERGES=999 MAXINE_AGENTS_CADENCE_GROOM_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_GROOM_LOC=0 \
+       MAXINE_AGENTS_CADENCE_ARCHREVIEW_MERGES=1 MAXINE_AGENTS_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_ARCHREVIEW_LOC=0 \
+       MAXINE_AGENTS_CADENCE_HARVEST_MERGES=0 MAXINE_AGENTS_CADENCE_HARVEST_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_HARVEST_LOC=0 \
        "$cadence" all); rc=$?
 check_rc "all exits 0" 0 "$rc"
 check_contains "all reports the due cadence (archReview, past its baseline)" "due: archReview" "$all_out"
@@ -256,8 +256,8 @@ case "$all_out" in
 esac
 
 # cadence.<name>.mode: off prints nothing, nudge prints `nudge:` and is not due, unset/unknown read as auto.
-mode_run() { (cd "$work" && DEVLOOP_CADENCE_ARCHREVIEW_MERGES=1 DEVLOOP_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 \
-    DEVLOOP_CADENCE_ARCHREVIEW_LOC=0 DEVLOOP_CADENCE_ARCHREVIEW_MODE="$1" "$cadence" $2 2>&1); }
+mode_run() { (cd "$work" && MAXINE_AGENTS_CADENCE_ARCHREVIEW_MERGES=1 MAXINE_AGENTS_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 \
+    MAXINE_AGENTS_CADENCE_ARCHREVIEW_LOC=0 MAXINE_AGENTS_CADENCE_ARCHREVIEW_MODE="$1" "$cadence" $2 2>&1); }
 out=$(mode_run nudge all)
 check_contains "mode nudge: all prints a nudge line" "nudge: archReview -- " "$out"
 case "$out" in *"due: archReview"*) report "mode nudge: no due line" 1 ;; *) report "mode nudge: no due line" 0 ;; esac
@@ -274,11 +274,11 @@ check_contains "unknown mode reads as auto" "due: archReview" "$out"
 check_contains "unknown mode warns on stderr" "unknown cadence.archReview.mode" "$out"
 
 # groom under nudge and off; a fresh repo in mode off writes no marker; the warning prints a cleaned value.
-gout=$(cd "$work" && DEVLOOP_CADENCE_GROOM_MERGES=1 DEVLOOP_CADENCE_GROOM_MAXAGEHOURS=0 DEVLOOP_CADENCE_GROOM_LOC=0 \
-    DEVLOOP_CADENCE_GROOM_MODE=nudge "$cadence" all 2>&1)
+gout=$(cd "$work" && MAXINE_AGENTS_CADENCE_GROOM_MERGES=1 MAXINE_AGENTS_CADENCE_GROOM_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_GROOM_LOC=0 \
+    MAXINE_AGENTS_CADENCE_GROOM_MODE=nudge "$cadence" all 2>&1)
 check_contains "mode nudge: groom prints a nudge line" "nudge: groom -- " "$gout"
-gout=$(cd "$work" && DEVLOOP_CADENCE_GROOM_MERGES=1 DEVLOOP_CADENCE_GROOM_MAXAGEHOURS=0 DEVLOOP_CADENCE_GROOM_LOC=0 \
-    DEVLOOP_CADENCE_GROOM_MODE=off "$cadence" all 2>&1)
+gout=$(cd "$work" && MAXINE_AGENTS_CADENCE_GROOM_MERGES=1 MAXINE_AGENTS_CADENCE_GROOM_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_GROOM_LOC=0 \
+    MAXINE_AGENTS_CADENCE_GROOM_MODE=off "$cadence" all 2>&1)
 case "$gout" in *groom*) report "mode off: all prints nothing for groom" 1 ;; *) report "mode off: all prints nothing for groom" 0 ;; esac
 out=$(mode_run "$(printf 'bad\033[31mX')" all)
 case "$out" in
@@ -289,10 +289,10 @@ esac
 nm="$tmp/nomarker-mode-off"
 mkdir -p "$nm"
 ( cd "$nm" && git init -q -b main && git -c user.email=t@t.com -c user.name=t commit -q -m seed --allow-empty ) >/dev/null 2>&1
-out=$(cd "$nm" && DEVLOOP_CADENCE_GROOM_MODE=off "$cadence" check groom 2>&1); rc=$?
+out=$(cd "$nm" && MAXINE_AGENTS_CADENCE_GROOM_MODE=off "$cadence" check groom 2>&1); rc=$?
 check_rc "mode off, no marker: check is not due" 1 "$rc"
 [ -z "$out" ] && report "mode off, no marker: prints nothing" 0 || report "mode off, no marker prints: $out" 1
-[ ! -e "$nm/.git/devloop/cadence/groom" ] && report "mode off, no marker: no marker written" 0 || report "mode off wrote a marker" 1
+[ ! -e "$nm/.git/maxine-agents/cadence/groom" ] && report "mode off, no marker: no marker written" 0 || report "mode off wrote a marker" 1
 
 # =============================================================================
 # 9. Bad input fails closed.
@@ -307,15 +307,15 @@ check_rc "claim with an invalid cadence name is refused (rc2)" 2 "$rc"
 # =============================================================================
 # 10. CLAIM contention: exactly one of two sessions wins a due window.
 # =============================================================================
-outA=$(cd "$work" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T00:00:00Z 2>/dev/null); rcA=$?
+outA=$(cd "$work" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T00:00:00Z 2>/dev/null); rcA=$?
 check_rc "session A's claim wins the firing (rc0)" 0 "$rcA"
 check_contains "A's claim names the window" "window=" "$outA"
-outB=$(cd "$clone2" && DEVLOOP_SESSION_ID=sessB "$cadence" claim groom --now 2026-02-01T00:01:00Z 2>/dev/null); rcB=$?
+outB=$(cd "$clone2" && MAXINE_AGENTS_SESSION_ID=sessB "$cadence" claim groom --now 2026-02-01T00:01:00Z 2>/dev/null); rcB=$?
 check_rc "session B's concurrent claim is refused (rc10)" 10 "$rcB"
 check_contains "B's held verdict names A's session identity" "sessA" "$outB"
-git ls-remote "$origin" 'refs/heads/devloop/cadence-lock/groom-*' | grep -q . \
+git ls-remote "$origin" 'refs/maxine-agents/cadence-lock/groom-*' | grep -q . \
     && report "the window's lock ref exists on origin" 0 \
-    || report "expected a refs/heads/devloop/cadence-lock/groom-* lock on origin" 1
+    || report "expected a refs/maxine-agents/cadence-lock/groom-* lock on origin" 1
 win_old=$(printf '%s' "$outA" | sed -n 's/.*window=\([a-z0-9]*\).*/\1/p')
 [ -n "$win_old" ] && report "the window id is parseable from A's claim" 0 \
     || report "could not parse window= from A's claim output [$outA]" 1
@@ -324,7 +324,7 @@ win_old=$(printf '%s' "$outA" | sed -n 's/.*window=\([a-z0-9]*\).*/\1/p')
 # 11. record releases the window's lock and flips the fleet to not-due.
 # =============================================================================
 (cd "$work" && "$cadence" record groom --now 2026-02-01T01:00:00Z) >/dev/null 2>&1
-locks=$(git ls-remote "$origin" 'refs/heads/devloop/cadence-lock/groom-*' | grep -c . || true)
+locks=$(git ls-remote "$origin" 'refs/maxine-agents/cadence-lock/groom-*' | grep -c . || true)
 [ "$locks" = "0" ] && report "record deleted the closed window's lock" 0 \
     || report "record should delete the closed window's lock (found $locks)" 1
 out=$(cd "$clone2" && "$cadence" check groom --merge-cadence 999 --max-age-hours 0 --loc-cadence 0); rc=$?
@@ -333,7 +333,7 @@ check_rc "after A records, B sees not-due via the ref" 1 "$rc"
 # =============================================================================
 # 12. Stale steal past lockStaleMinutes; a fresh lock is respected; 0 = never.
 # =============================================================================
-win_cur=$(sed -n 's/.*"sha":"\([0-9a-f]\{8\}\)[0-9a-f]*".*/\1/p' "$work/.git/devloop/cadence/groom")
+win_cur=$(sed -n 's/.*"sha":"\([0-9a-f]\{8\}\)[0-9a-f]*".*/\1/p' "$work/.git/maxine-agents/cadence/groom")
 [ -n "$win_cur" ] || win_cur=genesis
 ref_lib="$plugin_root/lib/ref-store.sh"
 plant_lock() { # plant_lock <key> <message> -- force-publish a lock ref
@@ -341,14 +341,14 @@ plant_lock() { # plant_lock <key> <message> -- force-publish a lock ref
         /bin/bash -c '. "$REF_LIB" && refstore_delete cadence-lock "$K" >/dev/null 2>&1; refstore_publish cadence-lock "$K" "$M"')
 }
 plant_lock "groom-$win_cur" "otherhost/other/dead ts=2026-01-01T00:00:00Z"
-out=$(cd "$clone2" && DEVLOOP_SESSION_ID=sessB "$cadence" claim groom --now 2026-02-01T02:00:00Z 2>/dev/null); rc=$?
+out=$(cd "$clone2" && MAXINE_AGENTS_SESSION_ID=sessB "$cadence" claim groom --now 2026-02-01T02:00:00Z 2>/dev/null); rc=$?
 check_rc "a lock aged past the default 240m is stolen (rc0)" 0 "$rc"
 check_contains "the steal names the dead holder" "stole stale lock from otherhost/other/dead" "$out"
-out=$(cd "$work" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T02:30:00Z 2>/dev/null); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T02:30:00Z 2>/dev/null); rc=$?
 check_rc "the freshly stolen lock is respected (rc10, 30m < 240m)" 10 "$rc"
 check_contains "the fresh-held verdict names the new holder" "sessB" "$out"
 plant_lock "groom-$win_cur" "otherhost/other/dead ts=2026-01-01T00:00:00Z"
-out=$(cd "$clone2" && DEVLOOP_CADENCE_LOCKSTALEMINUTES=0 DEVLOOP_SESSION_ID=sessB \
+out=$(cd "$clone2" && MAXINE_AGENTS_CADENCE_LOCKSTALEMINUTES=0 MAXINE_AGENTS_SESSION_ID=sessB \
     "$cadence" claim groom --now 2026-02-01T03:00:00Z 2>/dev/null); rc=$?
 check_rc "lockStaleMinutes=0 disables stealing (rc10 even on an ancient lock)" 10 "$rc"
 
@@ -387,12 +387,12 @@ esac
 # =============================================================================
 bump 1
 (cd "$work" && "$cadence" record groom --now 2026-02-01T04:00:00Z) >/dev/null 2>&1
-win_new=$(sed -n 's/.*"sha":"\([0-9a-f]\{8\}\)[0-9a-f]*".*/\1/p' "$work/.git/devloop/cadence/groom")
+win_new=$(sed -n 's/.*"sha":"\([0-9a-f]\{8\}\)[0-9a-f]*".*/\1/p' "$work/.git/maxine-agents/cadence/groom")
 [ -n "$win_new" ] && [ "$win_new" != "$win_cur" ] \
     && report "a record after new merges moves the window id" 0 \
     || report "expected a new window id (old=$win_cur new=$win_new)" 1
 plant_lock "groom-$win_cur" "otherhost/other/leaked ts=2026-02-01T04:00:00Z"
-out=$(cd "$work" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T04:05:00Z 2>/dev/null); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T04:05:00Z 2>/dev/null); rc=$?
 check_rc "a FRESH leaked lock on the old window does not block the new window (rc0)" 0 "$rc"
 check_contains "the new claim carries the new window id" "window=$win_new" "$out"
 
@@ -400,7 +400,7 @@ check_contains "the new claim carries the new window id" "window=$win_new" "$out
 # 14. Offline claim: proceed uncoordinated, loudly.
 # =============================================================================
 git -C "$work" remote set-url origin "$tmp/gone.git"
-out=$(cd "$work" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T05:00:00Z 2>"$tmp/claim-err.txt"); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom --now 2026-02-01T05:00:00Z 2>"$tmp/claim-err.txt"); rc=$?
 check_rc "offline claim proceeds (rc0) rather than blocking local work" 0 "$rc"
 check_contains "offline claim says it is uncoordinated" "uncoordinated" "$out"
 grep -q "NOTICE" "$tmp/claim-err.txt" \
@@ -450,7 +450,7 @@ check_rc "two clones: A's first check takes a baseline (not due)" 1 "$rc"
 bump3 1
 out=$(chk3 cB); rc=$?
 check_rc "two clones: B's first check, at a later tip, takes a baseline (not due)" 1 "$rc"
-grep -q '"baseline":true' "$tmp/cA/.git/devloop/cadence/groom" 2>/dev/null \
+grep -q '"baseline":true' "$tmp/cA/.git/maxine-agents/cadence/groom" 2>/dev/null \
     && report "a first-check baseline marker is marked as a baseline" 0 \
     || report "expected \"baseline\":true in A's baseline marker" 1
 bump3 4
@@ -458,15 +458,15 @@ out=$(chk3 cA); rc=$?
 check_rc "two clones: A is due past its baseline" 0 "$rc"
 out=$(chk3 cB); rc=$?
 check_rc "two clones: B is due past its baseline" 0 "$rc"
-outA=$(cd "$tmp/cA" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom 2>/dev/null); rcA=$?
+outA=$(cd "$tmp/cA" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom 2>/dev/null); rcA=$?
 check_rc "two clones: A's claim wins the firing (rc0)" 0 "$rcA"
 check_contains "two clones: A's claim keys the shared window genesis" "window=genesis" "$outA"
-outB=$(cd "$tmp/cB" && DEVLOOP_SESSION_ID=sessB "$cadence" claim groom 2>/dev/null); rcB=$?
+outB=$(cd "$tmp/cB" && MAXINE_AGENTS_SESSION_ID=sessB "$cadence" claim groom 2>/dev/null); rcB=$?
 check_rc "two clones: B's claim is refused (rc10), not a second firing" 10 "$rcB"
 check_contains "two clones: B is held on the shared window genesis" "window=genesis" "$outB"
 (cd "$tmp/cA" && "$cadence" record groom) >/dev/null 2>&1
 sha8_A=$(git -C "$tmp/cA" rev-parse refs/remotes/origin/main | cut -c1-8)
-outA=$(cd "$tmp/cA" && DEVLOOP_SESSION_ID=sessA "$cadence" claim groom 2>/dev/null); rcA=$?
+outA=$(cd "$tmp/cA" && MAXINE_AGENTS_SESSION_ID=sessA "$cadence" claim groom 2>/dev/null); rcA=$?
 check_rc "after A's real record, A's next claim wins its new window (rc0)" 0 "$rcA"
 check_contains "after a real record the window is A's recorded sha" "window=$sha8_A" "$outA"
 
@@ -476,14 +476,14 @@ check_contains "after a real record the window is A's recorded sha" "window=$sha
 # =============================================================================
 uw="$tmp/unwritable"
 git clone -q "$origin3" "$uw"
-: > "$uw/.git/devloop"
+: > "$uw/.git/maxine-agents"
 refs_before=$(git ls-remote "$origin3")
 out=$(cd "$uw" && "$cadence" check uw-case --merge-cadence 3 --max-age-hours 0 --loc-cadence 0 2>"$tmp/uw-err.txt"); rc=$?
 check_rc "unwritable cache: the first check is not due" 1 "$rc"
 check_contains "unwritable cache: the verdict says the baseline was NOT recorded" \
     "not due: uw-case -- first check, baseline NOT recorded (" "$out"
 check_contains "unwritable cache: the verdict names the unwritable path" \
-    "/.git/devloop/cadence/uw-case unwritable)" "$out"
+    "/.git/maxine-agents/cadence/uw-case unwritable)" "$out"
 err_lines=$(grep -c . "$tmp/uw-err.txt")
 [ "$err_lines" = "1" ] && grep -q "WARNING" "$tmp/uw-err.txt" \
     && report "unwritable cache: stderr carries the one warning and nothing else" 0 \
@@ -528,15 +528,15 @@ bump4() { # bump4 <n> -- clone c4 pushes n commits to origin4's main
     git -C "$c4" fetch -q origin main
 }
 run_ar() {
-    (cd "$c4" && DEVLOOP_SESSION_ID=sessAR DEVLOOP_CADENCE_ARCHREVIEW_MERGES=2 \
-        DEVLOOP_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 DEVLOOP_CADENCE_ARCHREVIEW_LOC=0 \
+    (cd "$c4" && MAXINE_AGENTS_SESSION_ID=sessAR MAXINE_AGENTS_CADENCE_ARCHREVIEW_MERGES=2 \
+        MAXINE_AGENTS_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 MAXINE_AGENTS_CADENCE_ARCHREVIEW_LOC=0 \
         /bin/bash "$ar_block" 2>/dev/null)
 }
 bump4 3
 root4=$(git -C "$c4" rev-list --max-parents=0 HEAD | head -1)
 base4=$(git -C "$c4" rev-parse refs/remotes/origin/main)
-out=$(cd "$c4" && DEVLOOP_CADENCE_ARCHREVIEW_MERGES=2 DEVLOOP_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 \
-    DEVLOOP_CADENCE_ARCHREVIEW_LOC=0 "$cadence" check archReview); rc=$?
+out=$(cd "$c4" && MAXINE_AGENTS_CADENCE_ARCHREVIEW_MERGES=2 MAXINE_AGENTS_CADENCE_ARCHREVIEW_MAXAGEHOURS=0 \
+    MAXINE_AGENTS_CADENCE_ARCHREVIEW_LOC=0 "$cadence" check archReview); rc=$?
 check_rc "arch-review fixture: the first check takes a baseline" 1 "$rc"
 out=$(run_ar)
 check_contains "on demand after a baseline (not due): the window starts at the root commit" "WINDOW_FROM=$root4" "$out"
@@ -624,16 +624,18 @@ got8=$(git -C "$c8" rev-parse -q --verify refs/remotes/origin/main)
 mainplug="$tmp/mainplug"
 mkdir -p "$mainplug/scripts"
 ln -s "$plugin_root/lib" "$mainplug/lib"
-if git -C "$repo_root" show refs/remotes/origin/main:plugins/dev-loop/scripts/cadence-due.sh \
+if git -C "$repo_root" show refs/remotes/origin/main:plugins/maxine-agents/scripts/cadence-due.sh \
+    > "$mainplug/scripts/cadence-due.sh" 2>/dev/null \
+    || git -C "$repo_root" show "refs/remotes/origin/main:plugins/dev-loop/scripts/cadence-due.sh" \
     > "$mainplug/scripts/cadence-due.sh" 2>/dev/null; then
     chmod +x "$mainplug/scripts/cadence-due.sh"
     c5="$tmp/c5"
     git clone -q "$origin4" "$c5"
     (cd "$c5" && "$cadence" check oldv --merge-cadence 3 --max-age-hours 0 --loc-cadence 0) >/dev/null 2>&1
-    out=$(cd "$c5" && DEVLOOP_SESSION_ID=sessOld "$mainplug/scripts/cadence-due.sh" claim oldv 2>/dev/null)
+    out=$(cd "$c5" && MAXINE_AGENTS_SESSION_ID=sessOld "$mainplug/scripts/cadence-due.sh" claim oldv 2>/dev/null)
     check_contains "origin/main's cadence-due.sh claims a baselined cache as window=genesis" "window=genesis" "$out"
 else
-    echo "skip - no refs/remotes/origin/main in $repo_root; the mixed-version row needs it"
+    echo "skip - origin/main has neither plugin path in $repo_root; the mixed-version row needs it"
 fi
 
 # ---------------------------------------------------------------------------
@@ -656,9 +658,9 @@ case "$merr" in
     *"fetch origin/main failed"*) report "master repo: no false 'fetch origin/main failed' line [$merr]" 1 ;;
     *) report "master repo: no false 'fetch origin/main failed' line" 0 ;;
 esac
-grep -q '"merge_count":3,' "$mwork/.git/devloop/cadence/mcase" 2>/dev/null \
+grep -q '"merge_count":3,' "$mwork/.git/maxine-agents/cadence/mcase" 2>/dev/null \
     && report "master repo: the baseline counts refs/remotes/origin/master after fetching it" 0 \
-    || report "master repo: expected merge_count 3 from origin/master in: $(head -1 "$mwork/.git/devloop/cadence/mcase" 2>/dev/null)" 1
+    || report "master repo: expected merge_count 3 from origin/master in: $(head -1 "$mwork/.git/maxine-agents/cadence/mcase" 2>/dev/null)" 1
 
 # No origin, one unreachable remote with a master branch and no HEAD: the default branch comes from origin's
 # local refs only, so the check never asks that remote and finishes at once.
@@ -691,9 +693,9 @@ case "$derr" in
     *"fetch origin/master failed"*) report "dangling origin/HEAD: no 'fetch origin/master failed' line [$derr]" 1 ;;
     *) report "dangling origin/HEAD: no 'fetch origin/master failed' line" 0 ;;
 esac
-grep -q '"merge_count":3,' "$dwork/.git/devloop/cadence/dcase" 2>/dev/null \
+grep -q '"merge_count":3,' "$dwork/.git/maxine-agents/cadence/dcase" 2>/dev/null \
     && report "dangling origin/HEAD: the baseline counts refs/remotes/origin/main after fetching it" 0 \
-    || report "dangling origin/HEAD: expected merge_count 3 from origin/main in: $(head -1 "$dwork/.git/devloop/cadence/dcase" 2>/dev/null)" 1
+    || report "dangling origin/HEAD: expected merge_count 3 from origin/main in: $(head -1 "$dwork/.git/maxine-agents/cadence/dcase" 2>/dev/null)" 1
 
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

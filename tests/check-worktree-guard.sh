@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-worktree-guard.sh -- selftest for
-# plugins/dev-loop/hooks/require-worktree.sh + lib/jurisdiction.sh (LOOP6).
+# plugins/maxine-agents/hooks/require-worktree.sh + lib/jurisdiction.sh (LOOP6).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
 # no ${var^^}. `set -u` only (not `-e`).
@@ -8,7 +8,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/require-worktree.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -37,18 +37,18 @@ bash_payload() {  # bash_payload <command> <cwd>
 }
 
 # ===========================================================================
-# 1. On-switch: no .claude/dev-loop.json -> exits 0, zero output, even for a
+# 1. On-switch: no .claude/maxine-agents.json -> exits 0, zero output, even for a
 #    payload that would otherwise clearly be blocked.
 # ===========================================================================
 work="$tmp/work"
 make_fixture_repo "$work"
 out=$(edit_payload "$work/foo.swift" "$work" | (cd "$work" && "$hook") 2>&1)
 rc=$?
-report "on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
-report "on-switch: no dev-loop.json -> zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
 # ===========================================================================
-# 2. worktree.required=false (the default) -> no-op even WITH dev-loop.json.
+# 2. worktree.required=false (the default) -> no-op even WITH maxine-agents.json.
 # ===========================================================================
 work2="$tmp/work2"
 make_fixture_repo "$work2" '{"enabled": true}'

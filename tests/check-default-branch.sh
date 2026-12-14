@@ -11,7 +11,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 claim="$plugin_root/scripts/claim-card.sh"
 file_card="$plugin_root/scripts/file-card.sh"
 kanban_sh="$plugin_root/scripts/kanban.sh"
@@ -57,7 +57,7 @@ make_repo() {
     git -C "$work" config commit.gpgsign false
     git -C "$work" remote add origin "$origin"
     mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done" "$work/.claude"
-    printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"]}' > "$work/.claude/dev-loop.json"
+    printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"]}' > "$work/.claude/maxine-agents.json"
     printf '%s\n' '---' 'id: BL1' 'epic: test' 'depends_on: []' 'gate: ""' 'requires: []' '---' '# BL1' '' '## Exact files to touch' '- `src/a.sh`' > "$work/kanban/backlog/BL1-x.md"
     mkdir -p "$work/src"; printf 'a\n' > "$work/src/a.sh"; printf 'o\n' > "$work/src/other.sh"
     printf '%s\n' '---' 'id: DN1' 'epic: test' 'depends_on: []' 'gate: ""' 'requires: []' '---' '# DN1' > "$work/kanban/done/DN1-x.md"
@@ -81,18 +81,18 @@ git -C "$work" show-ref --verify -q refs/remotes/origin/main && fail=$((fail + 1
 PATH="$shim_dir:$PATH"; export PATH
 
 out=$(cd "$work" && "$claim" claim BL1 2>&1); rc=$?
-[ "$rc" -eq 0 ] && git -C "$work" ls-remote --heads origin claim/BL1 | grep -q 'refs/heads/claim/BL1'
+[ "$rc" -eq 0 ] && git -C "$work" ls-remote origin refs/maxine-agents/claim/BL1 | grep -q 'refs/maxine-agents/claim/BL1'
 report "1: claim BL1 on a master repo exits 0 and pushes claim/BL1 ($out)" $?
 
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 ready=$(cd "$work" && . "$kanban_lib" && list_ready 2>/dev/null)
 printf '%s\n' "$ready" | grep -q 'BL2'
 report "2: list_ready lists the origin-only backlog card on a master repo" $?
 
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 (cd "$work" && . "$kanban_lib" && dep_done DN1)
 report "3: dep_done DN1 returns 0 on a master repo" $?
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 (cd "$work" && . "$kanban_lib" && dep_done NOPE1) >/dev/null 2>&1
 [ $? -ne 0 ]
 report "3n: dep_done on an id that is not in done/ returns non-zero" $?
@@ -112,11 +112,11 @@ git -C "$work" checkout -q master
 
 # --- the sites that read the default branch beyond claim/list/file ----------------------------------------
 out=$(cd "$work" && "$kanban_sh" gate-clear BL1 2>&1); rc=$?
-[ "$rc" -eq 0 ] && git -C "$work" ls-remote --heads origin gate-clear/BL1 | grep -q 'refs/heads/gate-clear/BL1'
+[ "$rc" -eq 0 ] && git -C "$work" ls-remote origin refs/maxine-agents/gate-clear/BL1 | grep -q 'refs/maxine-agents/gate-clear/BL1'
 report "10: gate-clear pushes gate-clear/BL1 on a master repo ($out)" $?
-before=$(git -C "$work" ls-remote --heads origin claim/BL1 | cut -f1)
+before=$(git -C "$work" ls-remote origin refs/maxine-agents/claim/BL1 | cut -f1)
 out=$(cd "$work" && "$claim" heartbeat BL1 2>&1); rc=$?
-after=$(git -C "$work" ls-remote --heads origin claim/BL1 | cut -f1)
+after=$(git -C "$work" ls-remote origin refs/maxine-agents/claim/BL1 | cut -f1)
 [ "$rc" -eq 0 ] && [ -n "$after" ] && [ "$before" != "$after" ]
 report "11: heartbeat refreshes claim/BL1 on a master repo ($out)" $?
 git -C "$work" checkout -q -b lane-out
@@ -138,9 +138,9 @@ report "5b: every fetch, pull and push of the default branch ends git options fi
 # --- a default branch holding a slash ----------------------------------------------------------------------
 swork=$(make_repo s release/main)
 out=$(cd "$swork" && "$claim" claim BL1 2>&1); rc=$?
-[ "$rc" -eq 0 ] && git -C "$swork" ls-remote --heads origin claim/BL1 | grep -q 'refs/heads/claim/BL1'
+[ "$rc" -eq 0 ] && git -C "$swork" ls-remote origin refs/maxine-agents/claim/BL1 | grep -q 'refs/maxine-agents/claim/BL1'
 report "6: claim works when the default branch is release/main ($out)" $?
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 ready=$(cd "$swork" && . "$kanban_lib" && list_ready 2>/dev/null)
 printf '%s\n' "$ready" | grep -q 'BL2'
 report "7: list_ready works when the default branch is release/main" $?
@@ -157,7 +157,7 @@ evil_fixture() {
     git -C "$seed" config user.name "Devloop Test"
     git -C "$seed" config commit.gpgsign false
     mkdir -p "$seed/kanban/backlog" "$seed/kanban/done" "$seed/.claude"
-    printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"]}' > "$seed/.claude/dev-loop.json"
+    printf '{"enabled": true, "kanban": {"source": "files"}, "cardPrefixes": ["FIX"]}' > "$seed/.claude/maxine-agents.json"
     printf '%s\n' '---' 'id: BL1' 'epic: test' 'depends_on: []' 'gate: ""' 'requires: []' '---' '# BL1' '' '## Exact files to touch' '- `src/a.sh`' > "$seed/kanban/backlog/BL1-x.md"
     printf '%s\n' '---' 'id: DN1' 'epic: test' 'depends_on: []' 'gate: ""' 'requires: []' '---' '# DN1' > "$seed/kanban/done/DN1-x.md"
     git -C "$seed" add -A; git -C "$seed" commit -q -m one
@@ -181,20 +181,20 @@ ework=$(evil_fixture e "$evil_branch")
 git -C "$ework" show-ref --verify -q "refs/remotes/origin/$evil_branch"
 report "13a: the evil-name fixture is built (origin/HEAD names the dashed branch)" $?
 (cd "$ework" && "$claim" claim BL1 >/dev/null 2>&1)
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 (cd "$ework" && . "$kanban_lib" && dep_done DN1) >/dev/null 2>&1
 (cd "$ework" && "$kanban_sh" gate-clear BL1 >/dev/null 2>&1)
 (cd "$ework" && FILE_CARD_MAX_RETRIES=1 "$file_card" --prefix FIX --file "$gc" --kebab v >/dev/null 2>&1)
 (cd "$ework" && "$touchset" verify BL1 evil-local >/dev/null 2>&1)
 [ ! -e "$evil_marker" ]
 report "13: no dash-led default-branch name runs a command through claim, dep_done or gate-clear" $?
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$ework" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "13b: the helper answers main for a dash-led name (got '$got')" $?
 
 dwork=$(evil_fixture d "--depth=1")
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 (cd "$dwork" && . "$kanban_lib" && dep_done DN1) >/dev/null 2>&1
 [ "$(git -C "$dwork" rev-parse --is-shallow-repository)" = "false" ] \
     && [ "$(git -C "$dwork" rev-list --count evil-local)" -eq 3 ]
@@ -206,7 +206,7 @@ report "14: dep_done leaves a clone with a --depth=1 default branch unshallowed 
 semi_marker="$tmp/semi-marker"
 semi_branch="master;touch\${IFS}$semi_marker"
 swork=$(evil_fixture semi "$semi_branch")
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$swork" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "17a: the helper answers main for a name holding a semicolon (got '$got')" $?
@@ -214,7 +214,7 @@ out=$(cd "$swork" && FILE_CARD_MAX_RETRIES=1 "$file_card" --prefix FIX --file "$
 [ "$rc" -ne 0 ] && ! printf '%s' "$out" | grep -F 'master;' >/dev/null && [ ! -e "$semi_marker" ]
 report "17b: file-card's refusal text holds no semicolon-bearing branch name and no marker appears (rc $rc)" $?
 pwork=$(evil_fixture plus "+master")
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$pwork" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "17c: the helper answers main for a name with a leading plus (got '$got')" $?
@@ -222,24 +222,24 @@ report "17c: the helper answers main for a name with a leading plus (got '$got')
 # --- an inherited memo is not trusted -----------------------------------------------------------------------
 mwork=$(make_repo i master)
 out=$(cd "$mwork" && _KANBAN_DEFAULT_BRANCH=main "$claim" claim BL1 2>&1); rc=$?
-[ "$rc" -eq 0 ] && git -C "$mwork" ls-remote --heads origin claim/BL1 | grep -q 'refs/heads/claim/BL1'
+[ "$rc" -eq 0 ] && git -C "$mwork" ls-remote origin refs/maxine-agents/claim/BL1 | grep -q 'refs/maxine-agents/claim/BL1'
 report "15: claim on a master repo ignores an inherited _KANBAN_DEFAULT_BRANCH=main ($out)" $?
 
 # --- the plane speaks only to origin ------------------------------------------------------------------------
 git clone -q -o upstream "$tmp/m-origin.git" "$tmp/up-work" 2>/dev/null
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$tmp/up-work" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "16: the helper answers main when the only remote is not origin (got '$got')" $?
 
 # --- the fallback ------------------------------------------------------------------------------------------
 nr="$tmp/noremote"; git init -q -b trunk "$nr"
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$nr" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "8: the helper prints main when the resolver cannot answer (got '$got')" $?
 mkdir -p "$tmp/dead"; git init -q -b trunk "$tmp/dead"; git -C "$tmp/dead" remote add origin "$tmp/does-not-exist.git"
-# shellcheck source=../plugins/dev-loop/scripts/kanban-lib.sh
+# shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 got=$(cd "$tmp/dead" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "9: the helper prints main with an unreachable remote and no origin/HEAD (got '$got')" $?

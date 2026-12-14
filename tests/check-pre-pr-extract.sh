@@ -12,8 +12,8 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-hook="$repo_root/plugins/dev-loop/hooks/check-pre-pr.sh"
-lib="$repo_root/plugins/dev-loop/lib"
+hook="$repo_root/plugins/maxine-agents/hooks/check-pre-pr.sh"
+lib="$repo_root/plugins/maxine-agents/lib"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/check-pre-pr-extract.XXXXXX") || exit 1
 trap 'rm -rf "${tmp:?}"' EXIT
@@ -41,7 +41,7 @@ read_cmd() {
     (
         . "$lib/jurisdiction.sh"
         . "$tmp/fns.sh"
-        # shellcheck source=../plugins/dev-loop/lib/pre-pr-extract.sh
+        # shellcheck source=../plugins/maxine-agents/lib/pre-pr-extract.sh
         . "$lib/pre-pr-extract.sh"
         recs=$(_jur_lex "$1") || { echo "lexfail"; exit 0; }
         _cpp_api_reset

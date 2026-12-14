@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-memory-bridge.sh -- selftest for the memory durability bridge:
-# plugins/dev-loop/scripts/setup-shared-memory.sh (symlink self-heal) and
-# plugins/dev-loop/hooks/sync-shared-memory.sh (Stop-hook commit+push). LOOP6.
+# plugins/maxine-agents/scripts/setup-shared-memory.sh (symlink self-heal) and
+# plugins/maxine-agents/hooks/sync-shared-memory.sh (Stop-hook commit+push). LOOP6.
 #
 # NEVER touches the real $HOME/.claude/projects -- every invocation runs
 # with HOME overridden to a scratch dir, per the fixture pattern.
@@ -12,7 +12,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 setup="$plugin_root/scripts/setup-shared-memory.sh"
 sync="$plugin_root/hooks/sync-shared-memory.sh"
 . "$script_dir/lib/fixture-repo.sh"
@@ -39,19 +39,19 @@ fake_home="$tmp/fakehome"
 mkdir -p "$fake_home"
 
 # ===========================================================================
-# 1. On-switch: no dev-loop.json -> no symlink created, zero output.
+# 1. On-switch: no maxine-agents.json -> no symlink created, zero output.
 # ===========================================================================
 work="$tmp/work"
 make_fixture_repo "$work"
 out=$( (cd "$work" && HOME="$fake_home" "$setup") 2>&1 )
 rc=$?
-report "setup on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "setup on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "setup on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 key=$(echo "$work" | sed 's/[^a-zA-Z0-9]/-/g')
 report "setup on-switch: no symlink created" "$([ ! -e "$fake_home/.claude/projects/$key/memory" ] && echo 0 || echo 1)"
 
 # ===========================================================================
-# 2. memory.shared=false (the default): with dev-loop.json present, still
+# 2. memory.shared=false (the default): with maxine-agents.json present, still
 #    no symlink.
 # ===========================================================================
 work2="$tmp/work2"
@@ -78,7 +78,7 @@ out2=$( (cd "$work3" && HOME="$fake_home" "$setup") 2>&1 )
 report "setup: idempotent re-run reports ok" "$(printf '%s' "$out2" | grep -q "ok" && echo 0 || echo 1)"
 
 # ===========================================================================
-# 4. sync-shared-memory: on-switch -- no dev-loop.json -> exit 0, no commit.
+# 4. sync-shared-memory: on-switch -- no maxine-agents.json -> exit 0, no commit.
 # ===========================================================================
 work4="$tmp/work4"
 make_fixture_repo "$work4"
@@ -87,7 +87,7 @@ echo "lesson" > "$work4/.claude/memory/foo.md"
 before=$(git -C "$work4" rev-parse HEAD)
 out=$( (cd "$work4" && "$sync" </dev/null) 2>&1 ); rc4=$?
 after=$(git -C "$work4" rev-parse HEAD)
-report "sync on-switch: no dev-loop.json -> exit 0" "$([ "$rc4" -eq 0 ] && echo 0 || echo 1)"
+report "sync on-switch: no maxine-agents.json -> exit 0" "$([ "$rc4" -eq 0 ] && echo 0 || echo 1)"
 report "sync on-switch: no commit created" "$([ "$before" = "$after" ] && echo 0 || echo 1)"
 
 # ===========================================================================

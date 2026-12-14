@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-receipt.sh -- selftest for plugins/dev-loop/scripts/receipt.sh
+# tests/check-receipt.sh -- selftest for plugins/maxine-agents/scripts/receipt.sh
 # (the evidence receipt, FSD audit rubric rows 7, 8, 10).
 #
 #   build: a receipt JSON lands under RECEIPT_DIR (and .md beside it) and
@@ -26,25 +26,25 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 rcpt="$plugin_root/scripts/receipt.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 # shellcheck source=/dev/null
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-receipt-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -85,7 +85,7 @@ git -C "$work" config user.name "Receipt Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/src" "$work/kanban/backlog" "$work/.github/workflows"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 printf 'a\n' > "$work/src/a.txt"
 cat > "$work/kanban/backlog/FIX7-x.md" <<'EOF'
 ---
@@ -196,15 +196,15 @@ rm -rf "${work:?}/.claude/.receipts" "${work:?}/.gitignore"
 a=$(run sample FIX7 --head "$l_sha" --tier L); ra=$?
 b=$(run sample FIX7 --head "$l_sha" --tier L); rb=$?
 [ "$ra" = "$rb" ] && [ "$a" = "$b" ] && report "sample is deterministic for the same inputs" 0 || report "sample must be deterministic ($a / $b)" 1
-(cd "$work" && DEVLOOP_RISK_SAMPLERATE_L=100 "$rcpt" sample FIX7 --head "$l_sha" --tier L >/dev/null 2>&1); report "rate 100 always samples (rc 0)" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
-(cd "$work" && DEVLOOP_RISK_SAMPLERATE_L=0 "$rcpt" sample FIX7 --head "$l_sha" --tier L >/dev/null 2>&1); report "rate 0 never samples (rc 1)" "$([ "$?" -eq 1 ] && echo 0 || echo 1)"
-out=$(cd "$work" && DEVLOOP_RISK_SAMPLERATE_M=100 "$rcpt" sample FIX7 --head "$l_sha" --tier M 2>&1)
+(cd "$work" && MAXINE_AGENTS_RISK_SAMPLERATE_L=100 "$rcpt" sample FIX7 --head "$l_sha" --tier L >/dev/null 2>&1); report "rate 100 always samples (rc 0)" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
+(cd "$work" && MAXINE_AGENTS_RISK_SAMPLERATE_L=0 "$rcpt" sample FIX7 --head "$l_sha" --tier L >/dev/null 2>&1); report "rate 0 never samples (rc 1)" "$([ "$?" -eq 1 ] && echo 0 || echo 1)"
+out=$(cd "$work" && MAXINE_AGENTS_RISK_SAMPLERATE_M=100 "$rcpt" sample FIX7 --head "$l_sha" --tier M 2>&1)
 check_contains "sample reports tier, decision, rate and roll" "tier=M sampled=true (rate 100%" "$out"
 out=$(run sample FIX7 --head "$h_sha" --tier H 2>&1); rc=$?
 report "H is never sampled (already human-gated; default rate 0)" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
 
 # 6. file-sample: an owner-gated card, idempotent, owner fallback
-out=$(cd "$work" && KANBAN_SOURCE=files DEVLOOP_PULLMODE_OWNER=alice "$rcpt" file-sample FIX7 42 2>&1); rc=$?
+out=$(cd "$work" && KANBAN_SOURCE=files MAXINE_AGENTS_PULLMODE_OWNER=alice "$rcpt" file-sample FIX7 42 2>&1); rc=$?
 report "file-sample exits 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 check_contains "file-sample reports the owner gate (pullMode.owner fallback)" "gated manual:alice" "$out"
 card=$(ls "$work"/kanban/backlog/SAMPLE-FIX7*.md 2>/dev/null | head -1)
@@ -213,10 +213,10 @@ check_contains "the card is gated manual:<owner>" 'gate: "manual:alice"' "$(cat 
 check_contains "the card names the PR" "PR #42" "$(cat "$card" 2>/dev/null)"
 check_contains "the card asks for a decision, not a code read" "DECISION, not a code read" "$(cat "$card" 2>/dev/null)"
 n_before=$(ls "$work"/kanban/backlog/SAMPLE-FIX7*.md 2>/dev/null | wc -l | tr -d ' ')
-out=$(cd "$work" && KANBAN_SOURCE=files DEVLOOP_PULLMODE_OWNER=alice "$rcpt" file-sample FIX7 42 2>&1)
+out=$(cd "$work" && KANBAN_SOURCE=files MAXINE_AGENTS_PULLMODE_OWNER=alice "$rcpt" file-sample FIX7 42 2>&1)
 n_after=$(ls "$work"/kanban/backlog/SAMPLE-FIX7*.md 2>/dev/null | wc -l | tr -d ' ')
 [ "$n_before" = "$n_after" ] && report "re-filing the same sample is a no-op (slug-id mode)" 0 || report "file-sample must be idempotent" 1
-out=$(cd "$work" && KANBAN_SOURCE=files DEVLOOP_RISK_SAMPLEOWNER=bob "$rcpt" file-sample FIX8 44 2>&1)
+out=$(cd "$work" && KANBAN_SOURCE=files MAXINE_AGENTS_RISK_SAMPLEOWNER=bob "$rcpt" file-sample FIX8 44 2>&1)
 check_contains "risk.sampleOwner wins over pullMode.owner" "gated manual:bob" "$out"
 
 # 7. attach: silent skip without gh; a pr comment with the fake gh

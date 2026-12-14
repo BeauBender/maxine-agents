@@ -14,7 +14,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-lib="$repo_root/plugins/dev-loop/lib/origin-slug.sh"
+lib="$repo_root/plugins/maxine-agents/lib/origin-slug.sh"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -70,7 +70,7 @@ echo "You are not logged into any accounts on ${4:-}" >&2
 exit 1
 EOF
 chmod +x "$fakes/fake-ssh" "$fakes/fake-gh"
-export DEVLOOP_ORIGIN_SSH_CMD="$fakes/fake-ssh" DEVLOOP_ORIGIN_GH_CMD="$fakes/fake-gh"
+export MAXINE_AGENTS_ORIGIN_SSH_CMD="$fakes/fake-ssh" MAXINE_AGENTS_ORIGIN_GH_CMD="$fakes/fake-gh"
 
 # want<label> <url> <expected-slug-or-empty>
 want() {
@@ -112,12 +112,12 @@ want "unknown https host gh does not know" "https://mystery.example.org/o/r.git"
 want "unaliased unknown ssh host"        "git@git.unknown.test:o/r.git"            ""
 want "github.com never asks ssh or gh"   "git@github.com:o/r.git"                  "o/r"
 # ssh absent: the host is kept as is (and then the gh probe judges it)
-r=$(DEVLOOP_ORIGIN_SSH_CMD="$tmp/no-such-ssh" devloop_origin_slug_parse "git@ghe.example.com:o/r.git")
+r=$(MAXINE_AGENTS_ORIGIN_SSH_CMD="$tmp/no-such-ssh" devloop_origin_slug_parse "git@ghe.example.com:o/r.git")
 [ "$r" = "ghe.example.com/o/r" ] && report "ssh absent -> host kept as is" 0 || report "ssh absent gave '$r'" 1
-r=$(DEVLOOP_ORIGIN_SSH_CMD="$tmp/no-such-ssh" devloop_origin_slug_parse "git@github-work:o/r.git")
+r=$(MAXINE_AGENTS_ORIGIN_SSH_CMD="$tmp/no-such-ssh" devloop_origin_slug_parse "git@github-work:o/r.git")
 [ -z "$r" ] && report "ssh absent + alias -> not a host gh knows -> no slug" 0 || report "ssh absent alias gave '$r'" 1
 # gh absent: nothing to judge by, the mapped host stands
-r=$(DEVLOOP_ORIGIN_GH_CMD="$tmp/no-such-gh" devloop_origin_slug_parse "git@mystery-alias:o/r.git")
+r=$(MAXINE_AGENTS_ORIGIN_GH_CMD="$tmp/no-such-gh" devloop_origin_slug_parse "git@mystery-alias:o/r.git")
 [ "$r" = "mystery.example.org/o/r" ] && report "gh absent -> the resolved host stands" 0 || report "gh absent gave '$r'" 1
 # the checkout reader and the branch link builder see the same answer
 fa="$tmp/fa"
@@ -140,7 +140,7 @@ git init -q --bare "$bare"
 git -C "$fb" config "url.$bare.insteadOf" "git@mystery-alias:acme/widgets.git"
 git -C "$fb" push -q origin main 2>/dev/null
 git -C "$fb" remote set-head origin main >/dev/null 2>&1
-out=$(cd "$fb" && "$repo_root/plugins/dev-loop/scripts/branch-push.sh" final lane 2>&1 </dev/null)
+out=$(cd "$fb" && "$repo_root/plugins/maxine-agents/scripts/branch-push.sh" final lane 2>&1 </dev/null)
 case "$out" in
     *"ok: lane"*) case "$out" in *"url="*|*"compare="*) report "final prints no link for an empty slug (got: $out)" 1 ;; *) report "final prints no link for an empty slug" 0 ;; esac ;;
     *) report "final on the unknown-host fixture should answer ok: lane (got: $out)" 1 ;;

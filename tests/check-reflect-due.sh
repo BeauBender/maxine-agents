@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-reflect-due.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-reflect-due.sh -- selftest for plugins/maxine-agents/scripts/
 # reflect-due.sh (LOOP5, ported from the upstream repository's scripts/check-reflect-due.sh).
 #
 # Asserts:
@@ -31,7 +31,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-under_test="$repo_root/plugins/dev-loop/scripts/reflect-due.sh"
+under_test="$repo_root/plugins/maxine-agents/scripts/reflect-due.sh"
 
 fail=0
 report() {
@@ -63,7 +63,7 @@ case "$content" in
     *) report "expected a baseline marker at $marker, got: $content" 1 ;;
 esac
 # reflect.md's SINCE lines, extracted verbatim: a baseline is no prior pass, so the 48h fallback holds.
-since_src=$(grep -E '^ *SINCE=\$\(sed |^ *\[ -n "\$SINCE" \] \|\| SINCE=' "$repo_root/plugins/dev-loop/commands/reflect.md")
+since_src=$(grep -E '^ *SINCE=\$\(sed |^ *\[ -n "\$SINCE" \] \|\| SINCE=' "$repo_root/plugins/maxine-agents/commands/reflect.md")
 [ "$(printf '%s\n' "$since_src" | grep -c .)" = "2" ] \
     && report "reflect.md's two SINCE lines extracted" 0 \
     || report "could not extract reflect.md's SINCE lines: [$since_src]" 1
@@ -264,22 +264,22 @@ case "$dout" in *"11 merges"*) report "dangling origin/HEAD: the count reads ref
 cfix="$scratch/cfg"
 mkdir -p "$cfix/.claude"
 ( cd "$cfix" && git init -q -b main && git -c user.email=t@t.com -c user.name=t commit -q -m seed --allow-empty ) >/dev/null 2>&1
-printf '%s\n' '{"cadence":{"reflect":{"merges":3}}}' > "$cfix/.claude/dev-loop.json"
-rd() { ( cd "$cfix" && env -u _DEVLOOP_ROOT_CACHE -u _DEVLOOP_CFG_LOADED "$under_test" "$@" --repo "$cfix" --now "2026-07-01T01:00:00Z" ); }
+printf '%s\n' '{"cadence":{"reflect":{"merges":3}}}' > "$cfix/.claude/maxine-agents.json"
+rd() { ( cd "$cfix" && env -u _MAXINE_AGENTS_ROOT_CACHE -u _MAXINE_AGENTS_CFG_LOADED "$under_test" "$@" --repo "$cfix" --now "2026-07-01T01:00:00Z" ); }
 rd record >/dev/null 2>&1
 for i in 1 2 3; do ( cd "$cfix" && git -c user.email=t@t.com -c user.name=t commit -q -m "m$i" --allow-empty ) >/dev/null 2>&1; done
 out=$(rd check 2>&1); rc=$?
 [ "$rc" -eq 0 ] && report "cadence.reflect.merges=3 with 3 merges -> due" 0 || report "merges=3 knob ignored (rc $rc): $out" 1
 out=$(rd check --merge-cadence 10 2>&1); rc=$?
 [ "$rc" -eq 1 ] && report "--merge-cadence flag wins over the knob" 0 || report "flag did not win (rc $rc): $out" 1
-printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"nudge"}}}' > "$cfix/.claude/dev-loop.json"
+printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"nudge"}}}' > "$cfix/.claude/maxine-agents.json"
 out=$(rd check 2>&1); rc=$?
 [ "$rc" -eq 1 ] && report "mode nudge: due check exits 1" 0 || report "mode nudge rc $rc: $out" 1
 case "$out" in "nudge: reflect -- "*) report "mode nudge prints the nudge line" 0 ;; *) report "mode nudge line missing: $out" 1 ;; esac
-printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"off"}}}' > "$cfix/.claude/dev-loop.json"
+printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"off"}}}' > "$cfix/.claude/maxine-agents.json"
 out=$(rd check 2>&1); rc=$?
 [ "$rc" -eq 1 ] && [ -z "$out" ] && report "mode off: silent, exit 1" 0 || report "mode off rc $rc out: $out" 1
-printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"bogus"}}}' > "$cfix/.claude/dev-loop.json"
+printf '%s\n' '{"cadence":{"reflect":{"merges":3,"mode":"bogus"}}}' > "$cfix/.claude/maxine-agents.json"
 out=$(rd check 2>&1); rc=$?
 [ "$rc" -eq 0 ] && report "unknown mode reads as auto (due)" 0 || report "unknown mode rc $rc: $out" 1
 case "$out" in *"unknown cadence.reflect.mode"*) report "unknown mode warns" 0 ;; *) report "unknown mode no warning: $out" 1 ;; esac
@@ -298,11 +298,11 @@ out=$("$under_test" check --repo "$zfix" --merge-cadence 2 --max-age-hours 0 --n
 [ "$rc" -eq 0 ] && report "age 0: the merges leg still fires" 0 || report "age 0 rc $rc: $out" 1
 out=$("$under_test" check --repo "$zfix" --merge-cadence 0 --max-age-hours 24 --now "2026-07-01T01:00:00Z" 2>&1); rc=$?
 [ "$rc" -eq 1 ] && report "merges 0 and a young marker: not due" 0 || report "merges 0 young rc $rc: $out" 1
-printf '%s\n' '{"cadence":{"reflect":{"merges":0,"maxAgeHours":0}}}' > "$zfix/.claude/dev-loop.json"
-out=$(cd "$zfix" && env -u _DEVLOOP_ROOT_CACHE -u _DEVLOOP_CFG_LOADED "$under_test" check --repo "$zfix" --now "2026-08-01T00:00:00Z" 2>&1); rc=$?
+printf '%s\n' '{"cadence":{"reflect":{"merges":0,"maxAgeHours":0}}}' > "$zfix/.claude/maxine-agents.json"
+out=$(cd "$zfix" && env -u _MAXINE_AGENTS_ROOT_CACHE -u _MAXINE_AGENTS_CFG_LOADED "$under_test" check --repo "$zfix" --now "2026-08-01T00:00:00Z" 2>&1); rc=$?
 [ "$rc" -eq 1 ] && report "both knobs 0: never due" 0 || report "both knobs 0 rc $rc: $out" 1
-printf '%s\n' '{"cadence":{"reflect":{"mode":"bad\u001b[31mX"}}}' > "$zfix/.claude/dev-loop.json"
-out=$(cd "$zfix" && env -u _DEVLOOP_ROOT_CACHE -u _DEVLOOP_CFG_LOADED "$under_test" check --repo "$zfix" --now "2026-08-01T00:00:00Z" 2>&1 >/dev/null)
+printf '%s\n' '{"cadence":{"reflect":{"mode":"bad\u001b[31mX"}}}' > "$zfix/.claude/maxine-agents.json"
+out=$(cd "$zfix" && env -u _MAXINE_AGENTS_ROOT_CACHE -u _MAXINE_AGENTS_CFG_LOADED "$under_test" check --repo "$zfix" --now "2026-08-01T00:00:00Z" 2>&1 >/dev/null)
 case "$out" in
     *"$(printf '\033')"*) report "unknown mode warning carries an escape byte: $out" 1 ;;
     *"unknown cadence.reflect.mode 'bad31mX'"*) report "unknown mode warning prints the cleaned value" 0 ;;
@@ -311,8 +311,8 @@ esac
 nfix="$scratch/nomarker"
 mkdir -p "$nfix/.claude"
 ( cd "$nfix" && git init -q -b main && git -c user.email=t@t.com -c user.name=t commit -q -m seed --allow-empty ) >/dev/null 2>&1
-printf '%s\n' '{"cadence":{"reflect":{"mode":"off"}}}' > "$nfix/.claude/dev-loop.json"
-out=$(cd "$nfix" && env -u _DEVLOOP_ROOT_CACHE -u _DEVLOOP_CFG_LOADED "$under_test" check --repo "$nfix" --now "2026-08-01T00:00:00Z" 2>&1); rc=$?
+printf '%s\n' '{"cadence":{"reflect":{"mode":"off"}}}' > "$nfix/.claude/maxine-agents.json"
+out=$(cd "$nfix" && env -u _MAXINE_AGENTS_ROOT_CACHE -u _MAXINE_AGENTS_CFG_LOADED "$under_test" check --repo "$nfix" --now "2026-08-01T00:00:00Z" 2>&1); rc=$?
 if [ "$rc" -eq 1 ] && [ -z "$out" ] && [ ! -e "$nfix/.claude/.last-reflect" ]; then report "mode off, no marker: silent, rc 1, no marker written" 0; else report "mode off no-marker rc $rc out: $out" 1; fi
 
 echo

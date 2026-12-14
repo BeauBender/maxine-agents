@@ -94,7 +94,7 @@ hdoc_hits() { sed 's/^[[:space:]]*#.*$//' "$1" | grep -nE "$pattern_hdoc"; }
 # needs its own `=()` (or another value). Scoped to the dev-loop plugin's shipped shell; the awk program is below.
 arrdecl_in_scope() {
     case "$1" in
-        "$repo_root"/plugins/dev-loop/*.sh|"$repo_root"/plugins/dev-loop/lib/gh-shim/*) return 0 ;;
+        "$repo_root"/plugins/maxine-agents/*.sh|"$repo_root"/plugins/maxine-agents/lib/gh-shim/*) return 0 ;;
     esac
     return 1
 }

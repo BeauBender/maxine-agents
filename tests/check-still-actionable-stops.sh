@@ -7,7 +7,7 @@
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
-hooks="$script_dir/../plugins/dev-loop/hooks"
+hooks="$script_dir/../plugins/maxine-agents/hooks"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -59,13 +59,13 @@ now=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
 for i in 1 2 3 4 5; do
     printf '{"type":"assistant","isApiErrorMessage":true,"apiErrorStatus":429,"timestamp":"%s","message":{"content":[{"type":"text","text":"API Error: 429 rate_limit_error"}]}}\n' "$now"
 done > "$t"
-mkdir -p "$R/.git/devloop/agents"
-for f in .watchdog.pid .watchdog.s1.pid; do printf '%s\n' "$$" > "$R/.git/devloop/agents/$f"; done
+mkdir -p "$R/.git/maxine-agents/agents"
+for f in .watchdog.pid .watchdog.s1.pid; do printf '%s\n' "$$" > "$R/.git/maxine-agents/agents/$f"; done
 git -C "$R" worktree add -q "$tmp/wt/agent-x" -b worktree-agent-x >/dev/null 2>&1
 for a in "register x --session s1" "probe x"; do (cd "$R" && "$hooks/../scripts/agent-watchdog.sh" $a >/dev/null 2>&1); done
 stop "the at-cap stop is honoured" 0 "stop honoured: at the concurrency cap"
 : > "$t"
-git -C "$R" worktree remove --force "$tmp/wt/agent-x"; rm -rf "${R:?}/.git/devloop/agents"
+git -C "$R" worktree remove --force "$tmp/wt/agent-x"; rm -rf "${R:?}/.git/maxine-agents/agents"
 
 # --- 2. the owner's stop ------------------------------------------------------
 if command -v jq >/dev/null 2>&1; then
@@ -111,9 +111,9 @@ fi
 # a mode-000 baseline is unreadable, so every entry counts (root reads it anyway)
 if [ "$(id -u)" -ne 0 ]; then
     : > "$t"; start startup
-    chmod 000 "$R/.git/devloop/untracked-baseline/s1"
+    chmod 000 "$R/.git/maxine-agents/untracked-baseline/s1"
     stop "an unreadable baseline counts all work" 2 "$WORK"
-    chmod 600 "$R/.git/devloop/untracked-baseline/s1"
+    chmod 600 "$R/.git/maxine-agents/untracked-baseline/s1"
 else
     echo "skip - running as root: a mode-000 baseline is still readable"
 fi
@@ -127,7 +127,7 @@ if command -v jq >/dev/null 2>&1; then
     echo off > "$R/.claude/.pull-mode"
     stop "the same with pull mode off" 0 "stop honoured: the owner rejected"
     rm -f "${R:?}/.claude/.pull-mode"
-    git -C "$R" worktree remove --force "$tmp/wt/agent-y"; rm -rf "${R:?}/.git/devloop/agents"
+    git -C "$R" worktree remove --force "$tmp/wt/agent-y"; rm -rf "${R:?}/.git/maxine-agents/agents"
 
     # an 18 MB transcript ending owner, interrupt: the tail read still sees both
     pad=$(head -c 1000000 /dev/zero | tr '\0' a)
@@ -141,19 +141,19 @@ fi
 # an empty or missing list subtracts nothing (the filter itself; the hook also falls back without one)
 R0=$R; R="$tmp/repo6"
 make_fixture_repo "$R" '{"enabled": true, "pullMode": {"default": "on"}, "swarm": {"watchdogEnforce": "block"}}'
-git -C "$R" commit -q -m config; mkdir -p "$R/.git/devloop/untracked-baseline"; printf '.claude/.*\n' >> "$R/.git/info/exclude"
-: > "$R/.git/devloop/untracked-baseline/s1"; echo x > "$R/new"; : > "$t"
+git -C "$R" commit -q -m config; mkdir -p "$R/.git/maxine-agents/untracked-baseline"; printf '.claude/.*\n' >> "$R/.git/info/exclude"
+: > "$R/.git/maxine-agents/untracked-baseline/s1"; echo x > "$R/new"; : > "$t"
 stop "an empty baseline counts all work" 2 "?? new"
-rm -f "${R:?}/.git/devloop/untracked-baseline/s1" "${R:?}/new"
+rm -f "${R:?}/.git/maxine-agents/untracked-baseline/s1" "${R:?}/new"
 # git prints an untracked nested repository as one directory line, so the baseline must not list it
 make_fixture_repo "$R/nest" '{}'; git -C "$R/nest" commit -q -m config; start startup; echo x > "$R/nest/later"
 stop "a file created in a nested repository present at session start counts" 2 "?? nest/"
-rm -rf "${R:?}/nest" "${R:?}/.git/devloop/untracked-baseline/s1"
+rm -rf "${R:?}/nest" "${R:?}/.git/maxine-agents/untracked-baseline/s1"
 # 5000 untracked files: the filter costs CPU seconds in the low single digits, not quadratic time
 pre=$(head -c 150 /dev/zero | tr '\0' p); mkdir "$R/many"
 many() { awk -v d="$R/many/$pre" -v a="$1" -v b="$2" 'BEGIN { for (i = a; i < b; i++) { f = d i; printf "" > f; close(f) } }'; }
 many 0 5000; start startup
-[ "$(wc -l < "$R/.git/devloop/untracked-baseline/s1")" -eq 5000 ] || { fail=$((fail + 1)); echo "FAIL - 5000 untracked files are not all listed" >&2; }
+[ "$(wc -l < "$R/.git/maxine-agents/untracked-baseline/s1")" -eq 5000 ] || { fail=$((fail + 1)); echo "FAIL - 5000 untracked files are not all listed" >&2; }
 echo x > "$R/many/new"
 stop_cpu() { # the stop in a child whose CPU time is capped, so a quadratic filter is killed
     out=$(printf '{"session_id":"s1","transcript_path":"%s"}' "$t" | (cd "$R" && ulimit -t "$1" && "$hooks/check-still-actionable.sh") 2>&1); rc=$?
@@ -165,16 +165,16 @@ case "$rc/$out" in
 esac
 [ "$rc" -eq 2 ] && echo "ok - 5000 baselined files: only the new one counts, under 2 s of CPU per process" || { fail=$((fail + 1)); echo "FAIL - 5000 baselined files (under 2 s of CPU per process): $(printf '%s' "$out" | head -c 300)" >&2; }
 # one file over the bound writes no list; the bound itself does
-rm -f "${R:?}/.git/devloop/untracked-baseline/s1"; many 5000 19999; start startup
-[ "$(wc -l < "$R/.git/devloop/untracked-baseline/s1")" -eq 20000 ] && echo "ok - 20000 untracked files are listed" || { fail=$((fail + 1)); echo "FAIL - 20000 untracked files are listed" >&2; }
-rm -f "${R:?}/.git/devloop/untracked-baseline/s1"; echo x > "$R/one-more"; start startup
-[ ! -e "$R/.git/devloop/untracked-baseline/s1" ] && echo "ok - 20001 untracked files write no baseline" || { fail=$((fail + 1)); echo "FAIL - 20001 untracked files write no baseline" >&2; }
+rm -f "${R:?}/.git/maxine-agents/untracked-baseline/s1"; many 5000 19999; start startup
+[ "$(wc -l < "$R/.git/maxine-agents/untracked-baseline/s1")" -eq 20000 ] && echo "ok - 20000 untracked files are listed" || { fail=$((fail + 1)); echo "FAIL - 20000 untracked files are listed" >&2; }
+rm -f "${R:?}/.git/maxine-agents/untracked-baseline/s1"; echo x > "$R/one-more"; start startup
+[ ! -e "$R/.git/maxine-agents/untracked-baseline/s1" ] && echo "ok - 20001 untracked files write no baseline" || { fail=$((fail + 1)); echo "FAIL - 20001 untracked files write no baseline" >&2; }
 stop "without a baseline every entry counts as before" 2 "?? many/"
 R=$R0
 
 # the SessionStart hook outside a git repo writes nothing and never builds a path from an empty answer
 ng="$tmp/nogit"; mkdir -p "$ng/.claude" "$tmp/stub"
-printf '{"enabled": true}\n' > "$ng/.claude/dev-loop.json"
+printf '{"enabled": true}\n' > "$ng/.claude/maxine-agents.json"
 printf '#!/bin/bash\necho "$@" >> "%s/mkdir.log"\nexit 1\n' "$tmp/stub" > "$tmp/stub/mkdir"; chmod +x "$tmp/stub/mkdir"
 printf '{"session_id":"s9","source":"startup"}' | (cd "$ng" && GIT_CEILING_DIRECTORIES="$tmp" PATH="$tmp/stub:$PATH" "$hooks/untracked-baseline.sh" --hook) >/dev/null 2>&1
 rc=$?

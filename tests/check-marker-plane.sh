@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-marker-plane.sh -- selftest for the tests-green marker plane:
-# plugins/dev-loop/hooks/stamp-tests-green.sh (writer) and
-# plugins/dev-loop/hooks/check-pre-pr.sh (reader). LOOP6. Also covers
+# plugins/maxine-agents/hooks/stamp-tests-green.sh (writer) and
+# plugins/maxine-agents/hooks/check-pre-pr.sh (reader). LOOP6. Also covers
 # LOOP60 AR-15: both hooks delegate their branch->slug naming to the ONE
 # lib/branch-slug.sh, so they can never disagree on a marker's path.
 #
@@ -11,7 +11,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 stamp="$plugin_root/hooks/stamp-tests-green.sh"
 prepr="$plugin_root/hooks/check-pre-pr.sh"
 branch_slug_lib="$plugin_root/lib/branch-slug.sh"
@@ -20,7 +20,7 @@ branch_slug_lib="$plugin_root/lib/branch-slug.sh"
 # LOOP128: the shipped default gate.prRequires now includes review-clean.
 # The pre-existing tests-green cases below predate it; pin the old set here
 # and let the LOOP128 section at the bottom run with the pin removed.
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]'
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]'
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-marker-plane-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -43,17 +43,17 @@ stamp_payload() { printf '{"tool_input":{"command":"%s"},"tool_response":{"exit_
 prepr_payload() { printf '{"tool_input":{"command":"gh pr create --title x --body y"},"cwd":"%s"}' "$1"; }
 
 # ===========================================================================
-# 1. On-switch: no dev-loop.json -> both hooks exit 0, zero output.
+# 1. On-switch: no maxine-agents.json -> both hooks exit 0, zero output.
 # ===========================================================================
 work="$tmp/work"
 make_fixture_repo "$work"
 out=$(stamp_payload "tests/run-all.sh" 0 "$work" | (cd "$work" && "$stamp") 2>&1)
 rc=$?
-report "stamp on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "stamp on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "stamp on-switch: zero stdout+stderr" "$([ -z "$out" ] && echo 0 || echo 1)"
 
 out=$(prepr_payload "$work" | (cd "$work" && "$prepr") 2>&1)
-report "check-pre-pr on-switch: no dev-loop.json -> exit 0" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
+report "check-pre-pr on-switch: no maxine-agents.json -> exit 0" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
 
 # ===========================================================================
 # 2. gate.stampCommands=[] (the default): a green run never stamps.
@@ -103,7 +103,7 @@ report "check-pre-pr: marker sha == HEAD -> ALLOWED" "$([ "$?" -eq 0 ] && echo 0
 #    marker leg is skipped entirely (allowed even with zero marker).
 work8="$tmp/work8"
 make_fixture_repo "$work8" '{"enabled": true, "gate": {"prRequires": ["something-else"]}}'
-out=$(prepr_payload "$work8" | (cd "$work8" && env -u DEVLOOP_GATE_PRREQUIRES "$prepr") 2>&1)
+out=$(prepr_payload "$work8" | (cd "$work8" && env -u MAXINE_AGENTS_GATE_PRREQUIRES "$prepr") 2>&1)
 report "check-pre-pr: tests-green not in gate.prRequires -> ALLOWED with no marker" "$([ "$?" -eq 0 ] && echo 0 || echo 1)"
 
 # ===========================================================================
@@ -112,7 +112,7 @@ report "check-pre-pr: tests-green not in gate.prRequires -> ALLOWED with no mark
 # ===========================================================================
 work9="$tmp/work9"
 make_fixture_repo "$work9" '{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"]}}'
-# make_fixture_repo stages (but does not commit) dev-loop.json -- commit it
+# make_fixture_repo stages (but does not commit) maxine-agents.json -- commit it
 # now so it never rides along inside the "doc-only" commit below (the
 # config file doesn't match any doc glob, which would wrongly disqualify
 # the grace).
@@ -410,7 +410,7 @@ wantraw=$(printf 'w\tL\ta\nr\t"$(b c)"\nr\tx\nr\to\no\tnl\nh\tq\tq\no\tend')
 # 19. LOOP128: check-pre-pr's review-clean leg (gate.prRequires membership).
 # =============================================================================
 rs="$plugin_root/scripts/review-stamp.sh"
-prepr_nopin() { prepr_payload "$1" | (cd "$1" && env -u DEVLOOP_GATE_PRREQUIRES "$prepr") 2>&1; }
+prepr_nopin() { prepr_payload "$1" | (cd "$1" && env -u MAXINE_AGENTS_GATE_PRREQUIRES "$prepr") 2>&1; }
 work19="$tmp/work19"
 make_fixture_repo "$work19" '{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"], "prRequires": ["tests-green", "review-clean"]}}'
 git -C "$work19" commit -q -m "config"
@@ -450,7 +450,7 @@ git -C "$work20" branch other
 git -C "$work20" checkout -q other
 printf 'int x;\n' > "$work20/code.c"; git -C "$work20" add code.c; git -C "$work20" commit -q -m "unreviewed code"
 git -C "$work20" checkout -q main
-prepr_cmd() { printf '{"tool_input":{"command":"%s"},"cwd":"%s"}' "$2" "$1" | (cd "$1" && env -u DEVLOOP_GATE_PRREQUIRES "$prepr") 2>&1; }
+prepr_cmd() { printf '{"tool_input":{"command":"%s"},"cwd":"%s"}' "$2" "$1" | (cd "$1" && env -u MAXINE_AGENTS_GATE_PRREQUIRES "$prepr") 2>&1; }
 out=$(prepr_cmd "$work20" "gh pr create --fill"); rc=$?
 report "check-pre-pr I3: main stamped clean, plain gh pr create -> ALLOWED" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 for hv in "--head other" "-H other" "-Hother" "--head=other" "--head \\\"other\\\""; do
@@ -691,10 +691,10 @@ for k191 in branch tag; do
     report "LOOP191: grace 2: a local $k191 origin/main at a code commit is not the base -> BLOCKED (stale)" "$([ "$(grace2_191 "$k191")" = 2 ] && echo 0 || echo 1)"
 done
 # the override restores the old grace on both paths
-export DEVLOOP_GATE_DOCONLYEXCLUDE='[]'
+export MAXINE_AGENTS_GATE_DOCONLYEXCLUDE='[]'
 report "LOOP145: gate.docOnlyExclude=[] -> grace 1 allows a command prompt again" "$([ "$(grace1_24 plugins/x/commands/y.md)" = 0 ] && echo 0 || echo 1)"
 report "LOOP145: gate.docOnlyExclude=[] -> grace 2 allows a command prompt again" "$([ "$(grace2_24 plugins/x/commands/y.md)" = 0 ] && echo 0 || echo 1)"
-unset DEVLOOP_GATE_DOCONLYEXCLUDE
+unset MAXINE_AGENTS_GATE_DOCONLYEXCLUDE
 
 # no stamp at all: a doc-only branch has no code to gate, so the missing stamp is not a refusal;
 # anything else still is. Each argument is a path committed on the branch.
@@ -742,7 +742,7 @@ w437=$(mktemp -d "$tmp/work437a.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2
 make_fixture_repo "$w437" '{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"]}}'
 git -C "$w437" commit -q -m "config"; git -C "$w437" branch -M main; git -C "$w437" checkout -q -b feat
 mkdir -p "$w437/docs"; echo e > "$w437/docs/a.md"; git -C "$w437" add docs/a.md; git -C "$w437" commit -q -m "doc"
-o437=$(prepr_payload "$w437" | (cd "$w437" && DEVLOOP_GATE_PRREQUIRES='["tests-green","review-clean"]' "$prepr") 2>&1); rc437=$?
+o437=$(prepr_payload "$w437" | (cd "$w437" && MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green","review-clean"]' "$prepr") 2>&1); rc437=$?
 report "LOOP437: no stamp, docs-only, review-clean required -> still BLOCKED (rc 2)" "$([ "$rc437" = 2 ] && echo 0 || echo 1)"
 case "$o437" in (*"review panel not clean"*) report "LOOP437: the review leg still runs after the no-stamp allow" 0 ;; (*) report "LOOP437: the review leg still runs after the no-stamp allow" 1 ;; esac
 # a local branch named origin/main at the code commit cannot stand in for the default branch (the remote one does)

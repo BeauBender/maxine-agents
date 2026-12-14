@@ -8,12 +8,14 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 claim="$plugin_root/scripts/claim-card.sh"
 kanban_sh="$plugin_root/scripts/kanban.sh"
 rcpt="$plugin_root/scripts/receipt.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/hermetic-git.sh"
+# this check points HOME at its own scratch folders and reads the token there, so the helper's pin is lifted
+unset MAXINE_AGENTS_HOME_DIR
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-actor-token-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -31,8 +33,8 @@ printf '#!/bin/sh\necho leakyuser\n' > "${tmp:?}/stub/whoami"
 chmod +x "${tmp:?}/stub/hostname" "${tmp:?}/stub/whoami"
 PATH="${tmp:?}/stub:$PATH"
 HOME="${tmp:?}/home"
-DEVLOOP_SESSION_ID=s1
-export PATH HOME DEVLOOP_SESSION_ID
+MAXINE_AGENTS_SESSION_ID=s1
+export PATH HOME MAXINE_AGENTS_SESSION_ID
 
 origin="${tmp:?}/origin.git"
 work="${tmp:?}/work"
@@ -40,7 +42,7 @@ git init -q --bare "$origin"
 git init -q "$work"
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/kanban/backlog"
-printf '{"enabled":true,"vsm":{"durable":true},"kanban":{"source":"files"},"cardPrefixes":["X"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"vsm":{"durable":true},"kanban":{"source":"files"},"cardPrefixes":["X"]}' > "$work/.claude/maxine-agents.json"
 for c in X1 X2 X3 X4; do
     printf -- '---\nid: %s\n---\n# %s -- the card\n' "$c" "$c" > "$work/kanban/backlog/$c-x.md"
 done
@@ -73,7 +75,7 @@ case "$all" in *leakyhost*|*leakyuser*) report "origin refs, log and receipt car
 case "$chk" in *" by "*"/agent/s1"*) report "claim message holds <token>/agent/<id>" 0 ;;
     *) report "claim message holds <token>/agent/<id>" 1 ;; esac
 
-tf="$HOME/.claude/dev-loop/machine-token"
+tf="$HOME/.claude/maxine-agents/machine-token"
 [ -f "$tf" ]; report "machine-token file exists" "$?"
 mode=$(stat -c %a "$tf" 2>/dev/null || stat -f %Lp "$tf" 2>/dev/null)
 [ "$mode" = 600 ]; report "machine-token mode is 600 (got $mode)" "$?"
@@ -90,18 +92,18 @@ for i in 1 2 3 4; do
     HOME="$rh" /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" > "${tmp:?}/race.$i" 2>/dev/null &
 done
 wait
-[ "$(cat "${tmp:?}"/race.* | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(cat "${tmp:?}/race.1")" = "$(head -1 "$rh/.claude/dev-loop/machine-token")" ]
+[ "$(cat "${tmp:?}"/race.* | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(cat "${tmp:?}/race.1")" = "$(head -1 "$rh/.claude/maxine-agents/machine-token")" ]
 report "concurrent first callers print the one persisted token" "$?"
 # deterministic lost race: a stub for the temp-file tool writes the winner's token before the real tool
 # runs, so the caller's `ln` finds the file taken; it must print the winner's token and leave the file alone
 mkt=mktem; mkt="${mkt}p"
 dh="${tmp:?}/dethome"; st="${tmp:?}/racestub"; mkdir -p "$dh" "$st"; real_mk=$(command -v "$mkt")
-printf '%s\n' '#!/bin/sh' "d=\"$dh/.claude/dev-loop\"" 'mkdir -p "$d"' \
+printf '%s\n' '#!/bin/sh' "d=\"$dh/.claude/maxine-agents\"" 'mkdir -p "$d"' \
     '[ -e "$d/machine-token" ] || printf "%s\n" winnerwinner0001 > "$d/machine-token"' \
     "exec \"$real_mk\" \"\$@\"" > "$st/$mkt"
 chmod +x "$st/$mkt"
 out=$(PATH="$st:$PATH" HOME="$dh" /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" 2>/dev/null)
-[ "$out" = winnerwinner0001 ] && [ "$(head -1 "$dh/.claude/dev-loop/machine-token")" = winnerwinner0001 ]
+[ "$out" = winnerwinner0001 ] && [ "$(head -1 "$dh/.claude/maxine-agents/machine-token")" = winnerwinner0001 ]
 report "a caller that loses the first-mint race prints the winner's token and leaves the file alone" "$?"
 
 # --- a token that cannot be read back is never printed: nothing on stdout, a path on stderr, rc 1 ---
@@ -127,7 +129,7 @@ report "read-only HOME: devloop_session_identity prints nothing and fails" "$?"
 (cd "$work" && HOME="$rohome" "$claim" claim X2) >"${tmp:?}/ro.claim.out" 2>"${tmp:?}/ro.claim.err"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'machine' "${tmp:?}/ro.claim.err"
 report "read-only HOME: claim refuses with a message" "$?"
-[ -z "$(git -C "$origin" for-each-ref refs/heads/claim/X2)" ]
+[ -z "$(git -C "$origin" for-each-ref refs/maxine-agents/claim/X2)" ]
 report "read-only HOME: claim created no claim ref on origin" "$?"
 for c in heartbeat release adopt; do
     (cd "$work" && HOME="$rohome" "$claim" "$c" X1) >/dev/null 2>"${tmp:?}/ro.$c.err"; rc=$?
@@ -140,7 +142,7 @@ before=$(git -C "$origin" for-each-ref 2>&1)
 report "read-only HOME: reap --apply refuses with a message and leaves origin's refs alone" "$?"
 printf '{"ts":"2026-08-27T01:00:00Z","event":"phase","card":"X1","phase":"pull","actor":"x"}\n' > "${tmp:?}/sync.vsm.jsonl"
 out=$(cd "$work" && HOME="$rohome" VSM_LOG="${tmp:?}/sync.vsm.jsonl" "$plugin_root/scripts/vsm-sync.sh" publish 2>&1); rc=$?
-case "$out" in *"publish skipped"*) [ "$rc" -eq 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/heads/devloop/vsm/)" ]; report "read-only HOME: vsm-sync publish skips (rc 0) and publishes no ref" "$?" ;;
+case "$out" in *"publish skipped"*) [ "$rc" -eq 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/maxine-agents/vsm/)" ]; report "read-only HOME: vsm-sync publish skips (rc 0) and publishes no ref" "$?" ;;
     *) report "read-only HOME: vsm-sync publish skips (rc 0) and publishes no ref (got: $out)" 1 ;; esac
 rm -f "${tmp:?}/x1.vsm.jsonl"
 (cd "$work" && HOME="$rohome" VSM_LOG="${tmp:?}/x1.vsm.jsonl" "$plugin_root/scripts/vsm.sh" phase X1 pull) >/dev/null 2>&1; rc=$?
@@ -153,13 +155,13 @@ printf '#!/bin/sh\nexit 1\n' > "${tmp:?}/odstub/od"; chmod +x "${tmp:?}/odstub/o
 out=$(PATH="${tmp:?}/odstub:$PATH" HOME="${tmp:?}/odhome" /bin/bash -c '. "$1"; devloop_machine_token' _ "$sid_lib" 2>"${tmp:?}/od.err"); rc=$?
 [ -z "$out" ] && [ "$rc" -ne 0 ] && grep -q 'machine-token' "${tmp:?}/od.err"
 report "failing od: no token printed, rc non-zero, stderr names the path" "$?"
-[ ! -s "${tmp:?}/odhome/.claude/dev-loop/machine-token" ]
+[ ! -s "${tmp:?}/odhome/.claude/maxine-agents/machine-token" ]
 report "failing od: no empty or partial token file left behind" "$?"
 (cd "$work" && PATH="${tmp:?}/odstub:$PATH" HOME="${tmp:?}/odhome" "$claim" claim X3) >/dev/null 2>"${tmp:?}/od.claim.err"; rc=$?
-[ "$rc" -ne 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/heads/claim/X3)" ]
+[ "$rc" -ne 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/maxine-agents/claim/X3)" ]
 report "failing od: claim refuses and creates no claim ref" "$?"
 (cd "$work" && PATH="${tmp:?}/odstub:$PATH" HOME="${tmp:?}/odhome" "$kanban_sh" gate-clear X4) >/dev/null 2>&1; rc=$?
-[ "$rc" -ne 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/heads/gate-clear/X4)" ]
+[ "$rc" -ne 0 ] && [ -z "$(git -C "$origin" for-each-ref refs/maxine-agents/gate-clear/X4)" ]
 report "failing od: gate-clear refuses and publishes nothing" "$?"
 
 [ "$fail" -eq 0 ] && echo "check-actor-token: all passed" || echo "check-actor-token: $fail FAILED" >&2

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-sh.sh -- selftest for the kanban state-transition CLI
-# (plugins/dev-loop/scripts/kanban.sh, LOOP4): stage/stage-batch/move/
+# (plugins/maxine-agents/scripts/kanban.sh, LOOP4): stage/stage-batch/move/
 # gate-clear/gate-status/show, run as the REAL script (a subprocess), in
 # BOTH --source=files and --source=issues (issues mode via tests/lib/
 # fixture-repo.sh's fake-gh shim).
@@ -35,7 +35,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 kanban_sh="$plugin_root/scripts/kanban.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -108,7 +108,7 @@ git -C "$work" config user.name "Smoke Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/kanban/backlog" "$work/kanban/staged" "$work/kanban/in-progress" "$work/kanban/review" "$work/kanban/done" "$work/.claude" "$work/docs/plans"
-printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 : > "$work/README.md"
 git -C "$work" add -A
 git -C "$work" commit -q -m init
@@ -179,7 +179,7 @@ gc_decoy=$(git -C "$work" commit-tree "$(printf '' | git -C "$work" hash-object 
 git -C "$work" update-ref refs/heads/origin/main "$gc_decoy"
 (cd "$work" && "$kanban_sh" gate-clear GATE2 --source=files) >/dev/null 2>&1; rc=$?
 check_rc "files: gate-clear GATE2 succeeds with a decoy local origin/main branch" 0 "$rc"
-gc_tip=$(git -C "$origin" rev-parse refs/heads/gate-clear/GATE2 2>/dev/null)
+gc_tip=$(git -C "$origin" rev-parse refs/maxine-agents/gate-clear/GATE2 2>/dev/null)
 [ -n "$gc_tip" ] && [ "$(git -C "$origin" rev-parse "${gc_tip}^")" = "$gc_remote_tip" ] \
     && report "gate-clear's commit takes its parent from the remote-tracking ref, not a local origin/main branch" 0 \
     || report "gate-clear's parent is not refs/remotes/origin/main (tip=$gc_tip)" 1
@@ -248,7 +248,7 @@ check_case "issues: Issue closed after move -> done" 0 "closed" 0 "$(jq -r .stat
 (cd "$work" && KANBAN_ISSUES_REPO="fake-owner/fake-repo" FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" \
     "$kanban_sh" gate-clear ISS1 --source=issues) >/dev/null; igate_rc=$?
 check_rc "issues: gate-clear ISS1 succeeds (shared ref push + best-effort label sync)" 0 "$igate_rc"
-ref_line=$(git -C "$work" ls-remote --heads origin "gate-clear/ISS1")
+ref_line=$(git -C "$work" ls-remote origin "refs/maxine-agents/gate-clear/ISS1")
 [ -n "$ref_line" ] \
     && report "issues: gate-clear pushed the SHARED gate-clear/ISS1 ref to origin" 0 \
     || report "issues: gate-clear/ISS1 ref should exist on origin" 1

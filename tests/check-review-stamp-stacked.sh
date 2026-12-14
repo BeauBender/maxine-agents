@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-review-stamp-stacked.sh -- selftest for plugins/dev-loop/scripts/review-stamp.sh
+# tests/check-review-stamp-stacked.sh -- selftest for plugins/maxine-agents/scripts/review-stamp.sh
 # with a stacked card (LOOP204, part of LOOP149; design docs/plans/stacked-prs.md D4):
 # main <- parent <- child, the child stamped against its parent's branch.
 #   1. check --base <parent> passes; check against the default branch refuses (the LOOP155
@@ -21,7 +21,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-rs="$repo_root/plugins/dev-loop/scripts/review-stamp.sh"
+rs="$repo_root/plugins/maxine-agents/scripts/review-stamp.sh"
 # shellcheck source=/dev/null
 . "$script_dir/lib/fixture-repo.sh"
 # shellcheck source=/dev/null
@@ -32,7 +32,7 @@ tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 trap 'rm -rf "${tmp:?}"' EXIT
 
 # no fixture call may leave the machine: a gh shim answers every call for the whole test, and no repository override leaks in
-unset KANBAN_ISSUES_REPO DEVLOOP_PR_REPO GH_REPO
+unset KANBAN_ISSUES_REPO MAXINE_AGENTS_PR_REPO GH_REPO
 mkdir -p "$tmp/ghbin" "$tmp/ghstate"
 cat > "$tmp/ghbin/gh" <<'GHSHIM'
 #!/bin/bash

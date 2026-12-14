@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-api-throttle.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-api-throttle.sh -- selftest for plugins/maxine-agents/scripts/
 # check-api-throttle.sh (PERF30). Fixture transcripts under mktemp -d, never
 # touches a real transcript. Asserts: the acceptance fixture fires with the
 # exact throttle=2 unavailable=1 split; lockstep with analyze.mjs (plural
@@ -15,7 +15,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-under_test="${CHECK_API_THROTTLE_UNDER_TEST:-$repo_root/plugins/dev-loop/scripts/check-api-throttle.sh}"
+under_test="${CHECK_API_THROTTLE_UNDER_TEST:-$repo_root/plugins/maxine-agents/scripts/check-api-throttle.sh}"
 
 fail=0
 report() {
@@ -36,7 +36,7 @@ scratch=$(mktemp -d -t check-api-throttle-XXXXXX) || { echo "${0##*/}: mktemp fa
 NOW="2026-10-04T12:00:00Z"
 FRESH="2026-10-04T11:58:00Z"
 OLD="2026-10-04T10:00:00Z"
-export DEVLOOP_API_THROTTLE_NOW="$NOW"
+export MAXINE_AGENTS_API_THROTTLE_NOW="$NOW"
 # stamp <file>: give every row that has no timestamp the FRESH one (idempotent).
 stamp() { sed '/"timestamp"/!s/^{/{"timestamp":"'"$FRESH"'",/' "$1" > "$1.tmp" && mv "$1.tmp" "$1"; }
 # row <iso> <text>: one transcript-shaped row with its own timestamp.
@@ -135,9 +135,9 @@ else
 fi
 
 # --- 9. Env threshold override ----------------------------------------------
-out=$(DEVLOOP_API_THROTTLE_THRESHOLD=2 "$under_test" --transcript "$t7" 2>&1); rc=$?
+out=$(MAXINE_AGENTS_API_THROTTLE_THRESHOLD=2 "$under_test" --transcript "$t7" 2>&1); rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'throttle=1 unavailable=1'; then
-    report "DEVLOOP_API_THROTTLE_THRESHOLD=2 env override -- fires" 0
+    report "MAXINE_AGENTS_API_THROTTLE_THRESHOLD=2 env override -- fires" 0
 else
     report "env threshold override: expected fire, got rc=$rc out=<<<$out>>>" 1
 fi
@@ -303,9 +303,9 @@ if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'last 180 min): throttle=2 un
 else
     report "LOOP115 knob: expected throttle=2 unavailable=1 at 180 min, got rc=$rc out=<<<$out>>>" 1
 fi
-out=$(DEVLOOP_API_THROTTLE_MINUTES=180 "$under_test" --transcript "$t18" 2>&1)
+out=$(MAXINE_AGENTS_API_THROTTLE_MINUTES=180 "$under_test" --transcript "$t18" 2>&1)
 printf '%s' "$out" | grep -q 'last 180 min' \
-    && report "LOOP115 knob: DEVLOOP_API_THROTTLE_MINUTES env honoured" 0 \
+    && report "LOOP115 knob: MAXINE_AGENTS_API_THROTTLE_MINUTES env honoured" 0 \
     || report "LOOP115 knob env: got <<<$out>>>" 1
 out=$("$under_test" --transcript "$t18" --minutes banana 2>&1)
 [ -z "$out" ] && report "LOOP115 knob: malformed --minutes falls back to 15 (silent here)" 0 \

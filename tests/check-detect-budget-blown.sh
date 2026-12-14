@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-detect-budget-blown.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-detect-budget-blown.sh -- selftest for plugins/maxine-agents/scripts/
 # detect-budget-blown.sh (LOOP5, ported from the upstream repository's
 # scripts/check-detect-budget-blown.sh). Mirrors check-detect-dead-wait.sh's
 # shape: fixture transcripts under mktemp -d, never touches a real
@@ -11,8 +11,8 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-under_test="$repo_root/plugins/dev-loop/scripts/detect-budget-blown.sh"
-telemetry="$repo_root/plugins/dev-loop/scripts/model-telemetry.sh"
+under_test="$repo_root/plugins/maxine-agents/scripts/detect-budget-blown.sh"
+telemetry="$repo_root/plugins/maxine-agents/scripts/model-telemetry.sh"
 
 fail=0
 report() {
@@ -198,7 +198,7 @@ chmod 644 "$t14"
 # checkout. A bare `spend` call in this section once appended a fake FIX182 row to the real spend
 # telemetry on every suite run (merge gates included). Two layers now stop that: tests/lib/hermetic-git.sh
 # pins the sink suite-wide (section 16), and this section is the second layer behind it. For its duration
-# the main shell has MODEL_SPEND_LOG and _DEVLOOP_ROOT_CACHE unset and its CWD in a scratch git repo this
+# the main shell has MODEL_SPEND_LOG and _MAXINE_AGENTS_ROOT_CACHE unset and its CWD in a scratch git repo this
 # test controls, so a spend call that forgot the override resolves its root to that repo and writes
 # <scratch repo>/.claude/.model-spend.jsonl (the sentinel) -- never the real checkout -- and flips the
 # byte-identical assertion below. Without the lib pin that is the only thing standing between a stray
@@ -212,18 +212,18 @@ if [ "$have_jq" -eq 1 ]; then
     spend_saved_sink_set=0; spend_saved_sink=""
     if [ "${MODEL_SPEND_LOG+x}" = x ]; then spend_saved_sink_set=1; spend_saved_sink=$MODEL_SPEND_LOG; fi
     spend_saved_cache_set=0; spend_saved_cache=""
-    if [ "${_DEVLOOP_ROOT_CACHE+x}" = x ]; then spend_saved_cache_set=1; spend_saved_cache=$_DEVLOOP_ROOT_CACHE; fi
-    unset MODEL_SPEND_LOG _DEVLOOP_ROOT_CACHE
+    if [ "${_MAXINE_AGENTS_ROOT_CACHE+x}" = x ]; then spend_saved_cache_set=1; spend_saved_cache=$_MAXINE_AGENTS_ROOT_CACHE; fi
+    unset MODEL_SPEND_LOG _MAXINE_AGENTS_ROOT_CACHE
     cd "$spend_repo" || exit 1
     # Control: with no override the script DOES write the fallback in that repo, so the sentinel below is
     # the path the script falls back to and "untouched" cannot be vacuously true.
-    ( cd "$spend_repo" && unset MODEL_SPEND_LOG _DEVLOOP_ROOT_CACHE && "$telemetry" spend CTRL181 sonnet 1 1 1 "implement" )
+    ( cd "$spend_repo" && unset MODEL_SPEND_LOG _MAXINE_AGENTS_ROOT_CACHE && "$telemetry" spend CTRL181 sonnet 1 1 1 "implement" )
     [ -s "$spend_sentinel" ] && report "control: an un-overridden spend lands in <repo root>/.claude/.model-spend.jsonl (the sentinel path)" 0 \
         || report "control: expected the fallback row at $spend_sentinel" 1
     spend_sum_before=$(cksum < "$spend_sentinel" 2>/dev/null)
 
     # Every call below carries an explicit MODEL_SPEND_LOG; one that forgot it would land on the sentinel.
-    spend_run() { ( cd "$spend_repo" && unset _DEVLOOP_ROOT_CACHE && MODEL_SPEND_LOG="$spend_log" "$telemetry" "$@" ); }
+    spend_run() { ( cd "$spend_repo" && unset _MAXINE_AGENTS_ROOT_CACHE && MODEL_SPEND_LOG="$spend_log" "$telemetry" "$@" ); }
     spend_run spend FIX182 sonnet 1000 10 5000 "implement" 0 60000
     row=$(tail -1 "$spend_log")
     val=$(printf '%s' "$row" | jq -r '.briefed_budget // "MISSING"')
@@ -248,7 +248,7 @@ if [ "$have_jq" -eq 1 ]; then
 
     cd "$spend_saved_pwd" || exit 1
     if [ "$spend_saved_sink_set" -eq 1 ]; then MODEL_SPEND_LOG=$spend_saved_sink; export MODEL_SPEND_LOG; fi
-    if [ "$spend_saved_cache_set" -eq 1 ]; then _DEVLOOP_ROOT_CACHE=$spend_saved_cache; export _DEVLOOP_ROOT_CACHE; fi
+    if [ "$spend_saved_cache_set" -eq 1 ]; then _MAXINE_AGENTS_ROOT_CACHE=$spend_saved_cache; export _MAXINE_AGENTS_ROOT_CACHE; fi
 else
     report "jq absent -- model-telemetry.sh briefed_budget JSON-shape assertions skipped" 0
 fi
@@ -272,12 +272,12 @@ child_view=$(/bin/bash -c 'printf "%s|%s|%s" "${MODEL_SPEND_LOG:-}" "${ESCALATIO
     && report "the three sinks are exported (a child process sees the same paths)" 0 \
     || report "the three sinks are not exported to children: got '$child_view'" 1
 
-# A value the operator exported is replaced, not honoured -- same stance as the DEVLOOP_* scrub. TMPDIR
+# A value the operator exported is replaced, not honoured -- same stance as the MAXINE_AGENTS_* scrub. TMPDIR
 # points at the scratch dir so the child's files and sink dir are cleaned up with it. The child also
 # reports its pid, to pin that the sink dir is a fresh mktemp -d (0700, unguessable) and not a predictable
 # per-pid name that another local user could pre-create under a shared TMPDIR with a symlink planted in it.
 operator_log="$scratch/operator-real.jsonl"
-fresh_view=$(env -u DEVLOOP_HERMETIC_GIT TMPDIR="$scratch" MODEL_SPEND_LOG="$operator_log" ESCALATIONS_LOG="$operator_log" INTERVENTIONS_LOG="$operator_log" \
+fresh_view=$(env -u MAXINE_AGENTS_HERMETIC_GIT TMPDIR="$scratch" MODEL_SPEND_LOG="$operator_log" ESCALATIONS_LOG="$operator_log" INTERVENTIONS_LOG="$operator_log" \
     /bin/bash -c '. "$1"; printf "%s|%s|%s|%s" "$MODEL_SPEND_LOG" "$ESCALATIONS_LOG" "$INTERVENTIONS_LOG" "$$"' _ "$script_dir/lib/hermetic-git.sh" </dev/null)
 fresh_pid=${fresh_view##*|}
 fresh_sinks=${fresh_view%|*}
@@ -306,7 +306,7 @@ done
 leak_repo="$scratch/leak-repo"
 git init -q "$leak_repo"
 (
-    cd "$leak_repo" && unset _DEVLOOP_ROOT_CACHE
+    cd "$leak_repo" && unset _MAXINE_AGENTS_ROOT_CACHE
     "$telemetry" spend LEAK181 sonnet 1 1 1 "implement"
     "$telemetry" escalation LEAK181 sonnet leak-branch "pin"
     "$telemetry" intervention owner-correction "pin" true LEAK181

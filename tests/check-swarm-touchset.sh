@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-swarm-touchset.sh -- selftest for
-# plugins/dev-loop/scripts/swarm-touchset.sh (AI-team S1).
+# plugins/maxine-agents/scripts/swarm-touchset.sh (AI-team S1).
 #
 #   - extract: list items under "## Exact files to touch" (backticks and
 #     prose tails stripped), stopping at the next heading; a card without
@@ -19,7 +19,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 ts="$plugin_root/scripts/swarm-touchset.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -60,7 +60,7 @@ git -C "$work" config user.name "Touchset Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude" "$work/kanban/backlog" "$work/src" "$work/docs"
-printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' > "$work/.claude/maxine-agents.json"
 cat > "$work/kanban/backlog/FIX1-x.md" <<'EOF'
 ---
 id: FIX1
@@ -244,7 +244,7 @@ check_contains "a collision names the pair" "overlap: src/sub/ <-> src/sub/deep.
 
 p "CHANGELOG.md" "src/a.sh" > "$tmp/set-cl-a"
 p "CHANGELOG.md" "src/b.sh" > "$tmp/set-cl-b"
-(cd "$work" && DEVLOOP_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" overlap "$tmp/set-cl-a" "$tmp/set-cl-b") >/dev/null 2>&1
+(cd "$work" && MAXINE_AGENTS_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" overlap "$tmp/set-cl-a" "$tmp/set-cl-b") >/dev/null 2>&1
 check_rc "swarm.overlapExempt entries never collide" 0 "$?"
 (cd "$work" && "$ts" overlap "$tmp/set-cl-a" "$tmp/set-cl-b") >/dev/null 2>&1
 check_rc "without the exemption the shared file collides" 1 "$?"
@@ -252,9 +252,9 @@ check_rc "without the exemption the shared file collides" 1 "$?"
 # LOOP227: nonexempt -- exit 0 iff the set holds an entry no exempt glob matches.
 p "CHANGELOG.md" > "$tmp/set-cl-only"
 : > "$tmp/set-none"
-(cd "$work" && DEVLOOP_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" nonexempt "$tmp/set-cl-only") >/dev/null 2>&1
+(cd "$work" && MAXINE_AGENTS_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" nonexempt "$tmp/set-cl-only") >/dev/null 2>&1
 check_rc "nonexempt: exempt-only set -> 1" 1 "$?"
-(cd "$work" && DEVLOOP_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" nonexempt "$tmp/set-cl-a") >/dev/null 2>&1
+(cd "$work" && MAXINE_AGENTS_SWARM_OVERLAPEXEMPT='["CHANGELOG.md"]' "$ts" nonexempt "$tmp/set-cl-a") >/dev/null 2>&1
 check_rc "nonexempt: exempt + real entry -> 0" 0 "$?"
 (cd "$work" && "$ts" nonexempt "$tmp/set-cl-only") >/dev/null 2>&1
 check_rc "nonexempt: no exemption configured -> 0" 0 "$?"
@@ -330,7 +330,7 @@ git -C "$rwork" config user.name "Touchset Refs Test"
 git -C "$rwork" config commit.gpgsign false
 git -C "$rwork" remote add origin "$rorigin"
 mkdir -p "$rwork/.claude"
-printf '{"kanban":{"source":"refs"}}\n' > "$rwork/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"}}\n' > "$rwork/.claude/maxine-agents.json"
 : > "$rwork/.keep"
 git -C "$rwork" add -A
 git -C "$rwork" commit -q -m init

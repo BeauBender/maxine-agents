@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/check-merge-own-command.sh -- selftest for LOOP141: "merge must be its
-# own command". Covers plugins/dev-loop/lib/merge-cmd.sh (devloop_merge_scan's
+# own command". Covers plugins/maxine-agents/lib/merge-cmd.sh (devloop_merge_scan's
 # own-command shape scan: DL_MERGE_OWN_BAD / DL_MERGE_OWN_WHY) and the block in
-# plugins/dev-loop/hooks/guard-risk-tier.sh.
+# plugins/maxine-agents/hooks/guard-risk-tier.sh.
 #
 # The guard can reason about exactly ONE merge shape: a `gh pr merge` (or a REST
 # PUT .../pulls/<n>/merge) at a command position of the top-level shell. A merge
@@ -19,7 +19,7 @@
 # (env, sudo, timeout, xargs), gh flags before pr (-R, --repo), a path-prefixed gh, a REST PUT merge, a
 # GraphQL merge (mutation, query file, command substitution, padded past 4096), and the free classes (quoted
 # mention, filter pipeline, ordinary continuation). A shape over the guard's 32 KB scan cap is spawned too.
-# DEVLOOP_TABLE_CROSSCHECK=1 spawns the hook for every table row as well and fails on any disagreement.
+# MAXINE_AGENTS_TABLE_CROSSCHECK=1 spawns the hook for every table row as well and fails on any disagreement.
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution.
 # `set -u` only. No network; gh is absent (hermetic PATH).
@@ -27,27 +27,27 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/guard-risk-tier.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/no-gh-path.sh"
-PATH="$DEVLOOP_PATH_SANS_GH"
+PATH="$MAXINE_AGENTS_PATH_SANS_GH"
 # the tier/merge legs have their own selftests: pin them out of the way here
-export DEVLOOP_GATE_PRREQUIRES='["tests-green"]' DEVLOOP_MERGE_REQUIRES='[]' DEVLOOP_MERGE_CICHECKS=off
-export DEVLOOP_RISK_GATE=advisory
+export MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' MAXINE_AGENTS_MERGE_REQUIRES='[]' MAXINE_AGENTS_MERGE_CICHECKS=off
+export MAXINE_AGENTS_RISK_GATE=advisory
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-merge-own-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -76,14 +76,14 @@ run_hook() {
 }
 
 # tbl <shape> -> rc and out as the hook gives them (in-process table; a shape over the guard's 32 KB scan cap
-# only a real hook run can judge, so it is spawned). DEVLOOP_TABLE_CROSSCHECK=1 also spawns and compares.
+# only a real hook run can judge, so it is spawned). MAXINE_AGENTS_TABLE_CROSSCHECK=1 also spawns and compares.
 . "$script_dir/lib/merge-cmd-table.sh"
 mct_init "$plugin_root"
 tbl() {
     local t_rc t_out
     mct_emulate "$1"
     if [ "$rc" -eq 3 ]; then out=$(run_hook "$1"); rc=$?; return 0; fi
-    if [ "${DEVLOOP_TABLE_CROSSCHECK:-0}" = 1 ]; then
+    if [ "${MAXINE_AGENTS_TABLE_CROSSCHECK:-0}" = 1 ]; then
         t_rc=$rc; t_out=$out
         out=$(run_hook "$1"); rc=$?
         [ "$rc" -eq "$t_rc" ] || report "crosscheck: [$1] table rc=$t_rc hook rc=$rc" 1
@@ -205,9 +205,9 @@ for shape in 'echo "gh pr merge 6 --squash"' 'git commit -m "gh pr merge 6 --squ
     [ "$rc" -eq 0 ] && report "LOOP201: the mention [$shape] passes" 0 || report "LOOP201: the mention [$shape] passes (rc=$rc out=$out)" 1
 done
 # it also refuses in every gate mode but off (the review/merge legs are not tier logic)
-out=$(run_hook 'sh -c "gh pr merge 6"' DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook 'sh -c "gh pr merge 6"' MAXINE_AGENTS_RISK_GATE=block); rc=$?
 [ "$rc" -eq 2 ] && report "risk.gate=block: refused too" 0 || report "risk.gate=block: rc=$rc" 1
-out=$(run_hook 'sh -c "gh pr merge 6"' DEVLOOP_RISK_GATE=off); rc=$?
+out=$(run_hook 'sh -c "gh pr merge 6"' MAXINE_AGENTS_RISK_GATE=off); rc=$?
 [ "$rc" -eq 0 ] && [ -z "$out" ] && report "risk.gate=off: silent (the whole guard is off)" 0 || report "risk.gate=off: rc=$rc out=$out" 1
 
 # --- the scan itself: a merge in a pipeline is flagged; a head-of-pipeline one is not
@@ -260,7 +260,7 @@ case "$out" in *"reason=unresolved"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; } && report "single 'gh pr merge 6 --squash' (advisory) reaches the tier logic" 0 || report "single merge (advisory) rc=$rc out=$out" 1
 check_contains "...with the tier logic's own notice" "cannot resolve PR '6'" "$out"
 check_lacks "...and not the own-command reason" "merge-not-own-command" "$out"
-out=$(run_hook 'gh pr merge 6 --squash' DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook 'gh pr merge 6 --squash' MAXINE_AGENTS_RISK_GATE=block); rc=$?
 [ "$rc" -eq 2 ] && report "single merge (block) is blocked by the tier logic as before" 0 || report "single merge (block) rc=$rc out=$out" 1
 check_contains "...for the tier reason (unresolvable head)" "cannot be tiered" "$out"
 check_lacks "...and not the own-command reason" "merge-not-own-command" "$out"
@@ -279,7 +279,7 @@ out=$(run_hook '/opt/homebrew/bin/gh pr merge 6 --squash'); rc=$?
 case "$out" in *"reason=unresolved"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; } && report "path-prefixed gh merge (advisory) reaches the tier logic" 0 || report "path-prefixed merge (advisory) rc=$rc out=$out" 1
 check_contains "...with the tier logic's own notice" "cannot resolve PR '6'" "$out"
-out=$(run_hook '/opt/homebrew/bin/gh pr merge 6 --squash' DEVLOOP_RISK_GATE=block); rc=$?
+out=$(run_hook '/opt/homebrew/bin/gh pr merge 6 --squash' MAXINE_AGENTS_RISK_GATE=block); rc=$?
 [ "$rc" -eq 2 ] && report "path-prefixed gh merge (block) is blocked by the tier logic" 0 || report "path-prefixed merge (block) rc=$rc out=$out" 1
 check_contains "...for the tier reason (unresolvable head)" "cannot be tiered" "$out"
 . "$plugin_root/lib/merge-cmd.sh"

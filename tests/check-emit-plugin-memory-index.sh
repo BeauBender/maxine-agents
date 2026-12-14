@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-emit-plugin-memory-index.sh -- behavioral selftest for
-# plugins/dev-loop/hooks/emit-plugin-memory-index.sh, the SessionStart tier-b
+# plugins/maxine-agents/hooks/emit-plugin-memory-index.sh, the SessionStart tier-b
 # memory index (MR-30 -- this hook previously had only the generic off-switch
 # smoke). Covers: the ON path prints ../memory/MEMORY.md with every
 # ${CLAUDE_PLUGIN_ROOT} token expanded to the installed root (so a printed
@@ -11,7 +11,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-hook="$repo_root/plugins/dev-loop/hooks/emit-plugin-memory-index.sh"
+hook="$repo_root/plugins/maxine-agents/hooks/emit-plugin-memory-index.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -24,7 +24,7 @@ report() { if [ "$2" -eq 0 ]; then echo "ok - $1"; else fail=$((fail + 1)); echo
 
 [ -x "$hook" ] && report "hook is executable" 0 || report "hook is executable" 1
 
-fakeroot="/fake/installed/dev-loop"
+fakeroot="/fake/installed/maxine-agents"
 
 # ON: an enabled repo prints the index with tokens expanded.
 on="$tmp/on"; make_fixture_repo "$on" '{"enabled": true, "cardPrefix": "X"}'
@@ -40,11 +40,11 @@ else
     report "ON: no literal \${CLAUDE_PLUGIN_ROOT} left unexpanded" 0
 fi
 
-# OFF: no dev-loop.json -> zero output, exit 0 (the universal on-switch).
+# OFF: no maxine-agents.json -> zero output, exit 0 (the universal on-switch).
 off="$tmp/off"; make_fixture_repo "$off"
 out=$( (cd "$off" && CLAUDE_PLUGIN_ROOT="$fakeroot" "$hook" </dev/null) 2>&1 ); rc=$?
 [ "$rc" -eq 0 ] && report "OFF: exits 0" 0 || report "OFF: exits 0 (got $rc)" 1
-[ -z "$out" ] && report "OFF: zero output when no dev-loop.json" 0 || report "OFF: unexpected output: $out" 1
+[ -z "$out" ] && report "OFF: zero output when no maxine-agents.json" 0 || report "OFF: unexpected output: $out" 1
 
 if [ "$fail" -eq 0 ]; then echo "check-emit-plugin-memory-index: ok"; exit 0; fi
 echo "check-emit-plugin-memory-index: $fail check(s) FAILED" >&2; exit 1

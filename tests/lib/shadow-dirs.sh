@@ -4,12 +4,12 @@
 #
 # The libs never delete anything and never install an EXIT trap (bash keeps
 # ONE EXIT handler per process). Instead, when a caller sets
-# DEVLOOP_SHADOW_LIST to a file it owns, each shadow dir the libs create is
+# MAXINE_AGENTS_SHADOW_LIST to a file it owns, each shadow dir the libs create is
 # appended to that file, one path per line. A check calls
 # devloop_remove_shadows from its own EXIT trap (or explicitly, to assert):
 #
 #   list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX")   # NOT inside $tmp
-#   DEVLOOP_SHADOW_LIST="$list"; export DEVLOOP_SHADOW_LIST
+#   MAXINE_AGENTS_SHADOW_LIST="$list"; export MAXINE_AGENTS_SHADOW_LIST
 #   trap 'rm -rf "${tmp:?}"; devloop_remove_shadows "$list"; command -p rm -f "$list"' EXIT
 #
 # The list must live OUTSIDE every dir the trap removes before the helper

@@ -18,10 +18,10 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-no-gh-path-test.XXXXXX") || { echo "${0
 # Every shadow dir this run makes is recorded in shadow_list (the libs append
 # to it; subshells and bash -c children inherit the exported name). The trap
 # removes exactly those dirs, never a glob. Set after hermetic-git.sh, which
-# scrubs inherited DEVLOOP_* vars.
+# scrubs inherited MAXINE_AGENTS_* vars.
 shadow_list="$tmp/shadows.list"
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -rf "${tmp:?}"' EXIT
 # Run-private TMPDIR: every shadow dir a case makes lands here (or in a
 # per-case TMPDIR below), so the leftover assertion at the end looks at the
@@ -50,17 +50,17 @@ printf '#!/bin/sh\necho "gh version 99 (test stub)"\nexit 4\n' > "$sysdir/gh"
 printf '#!/bin/sh\necho "canary-tool ran"\n' > "$sysdir/devloop-canary-tool"
 chmod +x "$sysdir/gh" "$sysdir/devloop-canary-tool"
 
-probe_out=$(PATH="$sysdir:$PATH" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+probe_out=$(PATH="$sysdir:$PATH" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    PATH="$DEVLOOP_PATH_SANS_GH"
+    PATH="$MAXINE_AGENTS_PATH_SANS_GH"
     if command -v gh >/dev/null 2>&1; then echo "GH_PRESENT $(command -v gh)"; else echo "GH_ABSENT"; fi
     command -v git >/dev/null 2>&1 && echo "GIT_OK" || echo "GIT_LOST"
     devloop-canary-tool 2>/dev/null || echo "CANARY_LOST"
 ' _ "$script_dir")
 
 case "$probe_out" in
-    *GH_ABSENT*) report "gh is absent under DEVLOOP_PATH_SANS_GH despite a gh-bearing PATH entry" 0 ;;
-    *) report "gh should be absent under DEVLOOP_PATH_SANS_GH (got: $probe_out)" 1 ;;
+    *GH_ABSENT*) report "gh is absent under MAXINE_AGENTS_PATH_SANS_GH despite a gh-bearing PATH entry" 0 ;;
+    *) report "gh should be absent under MAXINE_AGENTS_PATH_SANS_GH (got: $probe_out)" 1 ;;
 esac
 case "$probe_out" in
     *GIT_OK*) report "git still resolves under the filtered PATH" 0 ;;
@@ -77,9 +77,9 @@ shim="$tmp/shim"
 mkdir -p "$shim"
 printf '#!/bin/sh\necho "fake-gh answered"\n' > "$shim/gh"
 chmod +x "$shim/gh"
-layer_out=$(PATH="$sysdir:$PATH" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+layer_out=$(PATH="$sysdir:$PATH" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    PATH="$2:$DEVLOOP_PATH_SANS_GH"
+    PATH="$2:$MAXINE_AGENTS_PATH_SANS_GH"
     gh 2>/dev/null
 ' _ "$script_dir" "$shim")
 case "$layer_out" in
@@ -90,9 +90,9 @@ esac
 # 3. Fast path: with no gh anywhere in a minimal PATH, the lib returns it
 # unchanged (no shadow dirs built).
 mkdir -p "$tmp/empty-bin"
-fast_out=$(PATH="$tmp/empty-bin" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+fast_out=$(PATH="$tmp/empty-bin" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    printf "%s" "$DEVLOOP_PATH_SANS_GH"
+    printf "%s" "$MAXINE_AGENTS_PATH_SANS_GH"
 ' _ "$script_dir")
 [ "$fast_out" = "$tmp/empty-bin" ] \
     && report "gh-less PATH passes through unchanged (fast path)" 0 \
@@ -106,11 +106,11 @@ fast_out=$(PATH="$tmp/empty-bin" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
 # resolve to the real tool in the gh-bearing entry.
 stale_tmp="$tmp/stale-tmp"
 mkdir -p "$stale_tmp"
-stale_out=$(TMPDIR="$stale_tmp" PATH="$sysdir:$PATH" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+stale_out=$(TMPDIR="$stale_tmp" PATH="$sysdir:$PATH" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     mkdir -p "$TMPDIR/devloop-no-gh.$$.1"
     ln -s "$TMPDIR/vanished/devloop-canary-tool" "$TMPDIR/devloop-no-gh.$$.1/devloop-canary-tool"
     . "$1/lib/no-gh-path.sh"
-    PATH="$DEVLOOP_PATH_SANS_GH"
+    PATH="$MAXINE_AGENTS_PATH_SANS_GH"
     devloop-canary-tool 2>/dev/null || echo "CANARY_LOST"
     rm -rf "$TMPDIR/devloop-no-gh.$$.1"
 ' _ "$script_dir")
@@ -123,9 +123,9 @@ esac
 # under a missing parent, so the lib creates TMPDIR first: gh stays absent
 # and the entry's other tools still resolve from the shadow dir.
 notyet_tmp="$tmp/notyet/sub"
-notyet_out=$(TMPDIR="$notyet_tmp" PATH="$sysdir:$PATH" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+notyet_out=$(TMPDIR="$notyet_tmp" PATH="$sysdir:$PATH" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    PATH="$DEVLOOP_PATH_SANS_GH"
+    PATH="$MAXINE_AGENTS_PATH_SANS_GH"
     if command -v gh >/dev/null 2>&1; then echo "GH_PRESENT $(command -v gh)"; else echo "GH_ABSENT"; fi
     devloop-canary-tool 2>/dev/null || echo "CANARY_LOST"
 ' _ "$script_dir" 2>&1)
@@ -143,9 +143,9 @@ esac
 # absent, and the lib warns on stderr (captured here via 2>&1).
 blocked_tmp="$tmp/not-a-dir"
 printf 'not a directory\n' > "$blocked_tmp"
-blocked_out=$(TMPDIR="$blocked_tmp" PATH="$sysdir:$PATH" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+blocked_out=$(TMPDIR="$blocked_tmp" PATH="$sysdir:$PATH" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    PATH="$DEVLOOP_PATH_SANS_GH"
+    PATH="$MAXINE_AGENTS_PATH_SANS_GH"
     if command -v gh >/dev/null 2>&1; then echo "GH_PRESENT $(command -v gh)"; else echo "GH_ABSENT"; fi
 ' _ "$script_dir" 2>&1)
 case "$blocked_out" in
@@ -169,9 +169,9 @@ cp "$sysdir/gh" "$alldrop_bin/gh"
 for t in mkdir mktemp ln rm printf; do
     tp=$(command -v "$t") && ln -s "$tp" "$alldrop_bin/$t"
 done
-all_dropped=$(TMPDIR="$blocked_tmp" PATH="$alldrop_bin" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+all_dropped=$(TMPDIR="$blocked_tmp" PATH="$alldrop_bin" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     . "$1/lib/no-gh-path.sh"
-    printf "%s" "$DEVLOOP_PATH_SANS_GH"
+    printf "%s" "$MAXINE_AGENTS_PATH_SANS_GH"
 ' _ "$script_dir" 2>/dev/null)
 [ "$all_dropped" = "/nonexistent-devloop-no-gh" ] \
     && report "all-dropped PATH becomes /nonexistent-devloop-no-gh, not empty" 0 \
@@ -183,10 +183,10 @@ all_dropped=$(TMPDIR="$blocked_tmp" PATH="$alldrop_bin" DEVLOOP_PATH_SANS_GH="" 
 # 8. set -e survival (LOOP217, N2): a caller under errexit with an unusable
 # TMPDIR must reach the drop path, not die on the bare mkdir -p. Same
 # condition as case 6, run with errexit on.
-errexit_out=$(TMPDIR="$blocked_tmp" PATH="$alldrop_bin" DEVLOOP_PATH_SANS_GH="" /bin/bash -c '
+errexit_out=$(TMPDIR="$blocked_tmp" PATH="$alldrop_bin" MAXINE_AGENTS_PATH_SANS_GH="" /bin/bash -c '
     set -e
     . "$1/lib/no-gh-path.sh"
-    echo "SURVIVED $DEVLOOP_PATH_SANS_GH"
+    echo "SURVIVED $MAXINE_AGENTS_PATH_SANS_GH"
 ' _ "$script_dir" 2>/dev/null)
 case "$errexit_out" in
     "SURVIVED /nonexistent-devloop-no-gh") report "set -e caller survives an unusable TMPDIR and gets the sentinel" 0 ;;

@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-commit-guards.sh -- selftest for
-# plugins/dev-loop/hooks/guard-commit-branch.sh and
-# plugins/dev-loop/hooks/deny-agent-background.sh (LOOP6).
+# plugins/maxine-agents/hooks/guard-commit-branch.sh and
+# plugins/maxine-agents/hooks/deny-agent-background.sh (LOOP6).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
 # no ${var^^}. `set -u` only.
@@ -9,7 +9,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 gcb="$plugin_root/hooks/guard-commit-branch.sh"
 dab="$plugin_root/hooks/deny-agent-background.sh"
 . "$script_dir/lib/fixture-repo.sh"
@@ -39,12 +39,12 @@ bg_payload() { printf '{"tool_name":"Bash","tool_input":{"command":"%s","run_in_
 # guard-commit-branch.sh
 # ===========================================================================
 
-# 1. On-switch: no dev-loop.json -> exit 0, zero output.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output.
 work="$tmp/work"
 make_fixture_repo "$work"
 out=$(bash_payload "git commit -m x" "$work" | (cd "$work" && "$gcb") 2>&1)
 rc=$?
-report "gcb on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "gcb on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "gcb on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
 # 2. On "main" (a protected branch by default) -> commit ALLOWED.
@@ -117,7 +117,7 @@ report "gcb: jurisdiction skips a foreign cd-target" "$([ "$?" -eq 0 ] && echo 0
 # deny-agent-background.sh
 # ===========================================================================
 
-# 7. On-switch: no dev-loop.json -> exit 0, zero output, even for a
+# 7. On-switch: no maxine-agents.json -> exit 0, zero output, even for a
 #    would-be-denied backgrounded call from an agent-worktree cwd.
 work5="$tmp/work5"
 make_fixture_repo "$work5"
@@ -125,10 +125,10 @@ agent_cwd="$work5/.claude/worktrees/agent-q1"
 mkdir -p "$agent_cwd"
 out=$(bg_payload "sleep 100" "$agent_cwd" | (cd "$work5" && "$dab") 2>&1)
 rc=$?
-report "dab on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "dab on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "dab on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
-# 8. guards.agentBackground=false (the default): even WITH dev-loop.json,
+# 8. guards.agentBackground=false (the default): even WITH maxine-agents.json,
 #    a backgrounded call from an agent-worktree cwd is ALLOWED (guard off).
 work6="$tmp/work6"
 make_fixture_repo "$work6" '{"enabled": true}'
@@ -173,7 +173,7 @@ mkdir -p "$work13/.claude"
 # Protect the fixture's ACTUAL branch (main or master depending on the
 # ambient init.defaultBranch) so the protected-branch leg passes and the
 # SENTINEL leg is what these cases exercise.
-printf '{"enabled": true, "guards": {"protectedBranches": ["%s"]}}' "$cur13" > "$work13/.claude/dev-loop.json"
+printf '{"enabled": true, "guards": {"protectedBranches": ["%s"]}}' "$cur13" > "$work13/.claude/maxine-agents.json"
 {
     echo "# swarm lanes in flight"
     echo "lane-one"

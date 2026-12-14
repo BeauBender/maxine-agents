@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/check-kanban-refs-lib.sh -- selftest for
-# plugins/dev-loop/scripts/kanban-refs-lib.sh + kanban.sh's refs arms
+# plugins/maxine-agents/scripts/kanban-refs-lib.sh + kanban.sh's refs arms
 # (refs-kanban R2): the git-native kanban backend (tracker proposal
-# option C -- cards as blobs on refs/heads/devloop/kanban/<id> on
+# option C -- cards as blobs on refs/maxine-agents/kanban/<id> on
 # tracker.remote, parented per-card history, no gh anywhere).
 #
 #   - kanban.sh stage/show/move/audit/init drive the full lifecycle over
@@ -38,7 +38,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 kanban="$plugin_root/scripts/kanban.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 # shellcheck source=/dev/null
@@ -106,7 +106,7 @@ git -C "$work" config user.name "Refs Kanban Test"
 git -C "$work" config commit.gpgsign false
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude"
-printf '{"kanban":{"source":"refs"},"cardPrefixes":["TOY"]}\n' > "$work/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"},"cardPrefixes":["TOY"]}\n' > "$work/.claude/maxine-agents.json"
 : > "$work/README.md"
 git -C "$work" add -A
 git -C "$work" commit -q -m init
@@ -141,12 +141,12 @@ out=$(cd "$work" && "$kanban" show TOY1)
 check_eq "three state moves left the payload byte-identical" \
     "$(cat "$tmp/TOY1-first.md")" "$out"
 
-git -C "$work" fetch -q origin '+refs/heads/devloop/kanban/*:refs/devloop/kanban-cache/*'
-trail=$(git -C "$work" log --format=%s refs/devloop/kanban-cache/TOY1 \
+git -C "$work" fetch -q origin '+refs/maxine-agents/kanban/*:refs/maxine-agents-cache/kanban/*'
+trail=$(git -C "$work" log --format=%s refs/maxine-agents-cache/kanban/TOY1 \
     | sed -n 's/.*"state":"\([^"]*\)".*/\1/p' | tr '\n' ' ')
 check_eq "the parented audit trail lists every state, newest first" \
     "done review in-progress backlog " "$trail"
-actor_line=$(git -C "$work" log -1 --format=%s refs/devloop/kanban-cache/TOY1)
+actor_line=$(git -C "$work" log -1 --format=%s refs/maxine-agents-cache/kanban/TOY1)
 check_contains "metadata carries the 3-part actor identity" '"actor":"' "$actor_line"
 
 # =============================================================================
@@ -200,7 +200,7 @@ out=$(rl refs_list_ready 2>/dev/null)
 check_contains "the dep flipping to done (on the refs plane) makes the card ready" "TOY3" "$out"
 
 claim_tip=$(git -C "$work" commit-tree "origin/main^{tree}" -m "claim TOY3 by test at now" 2>/dev/null)
-git -C "$work" push -q origin "${claim_tip}:refs/heads/claim/TOY3"
+git -C "$work" push -q origin "${claim_tip}:refs/maxine-agents/claim/TOY3"
 out=$(rl refs_list_ready 2>/dev/null)
 case "$out" in
     *TOY3*) report "a claim ref hides the card (shared claim plane)" 1 ;;
@@ -215,7 +215,7 @@ git clone -q "$origin" "$clone2" 2>/dev/null
 git -C "$clone2" config user.email test2@example.com
 git -C "$clone2" config user.name "Refs Kanban Test 2"
 mkdir -p "$clone2/.claude"
-printf '{"kanban":{"source":"refs"}}\n' > "$clone2/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"}}\n' > "$clone2/.claude/maxine-agents.json"
 out=$(cd "$clone2" && "$kanban" show TOY1); rc=$?
 check_rc "a second clone reads a card with no prior cache" 0 "$rc"
 out=$(cd "$clone2" && env CLAUDE_PLUGIN_ROOT="$plugin_root" PR="$plugin_root" \
@@ -252,18 +252,38 @@ git -C "$work2" config user.name "Refs Tracker Test"
 git -C "$work2" config commit.gpgsign false
 git -C "$work2" remote add origin "$origin"
 mkdir -p "$work2/.claude"
-printf '{"kanban":{"source":"refs"},"tracker":{"remote":"%s"}}\n' "$tracker" > "$work2/.claude/dev-loop.json"
+printf '{"kanban":{"source":"refs"},"tracker":{"remote":"%s"}}\n' "$tracker" > "$work2/.claude/maxine-agents.json"
 : > "$work2/.keep"
 git -C "$work2" add -A && git -C "$work2" commit -q -m init
 make_card "$tmp/TRK1-tracked.md" TRK1 "TRK1 lives on the tracker repo"
 out=$(cd "$work2" && "$kanban" stage "$tmp/TRK1-tracked.md" backlog); rc=$?
 check_rc "stage against a dedicated tracker.remote exits 0" 0 "$rc"
-git ls-remote "$tracker" 'refs/heads/devloop/kanban/*' | grep -q TRK1 \
+git ls-remote "$tracker" 'refs/maxine-agents/kanban/*' | grep -q TRK1 \
     && report "the card ref landed on the tracker repo" 0 \
-    || report "expected devloop/kanban/TRK1 on the tracker repo" 1
-git ls-remote "$origin" 'refs/heads/devloop/kanban/*' | grep -q TRK1 \
+    || report "expected maxine-agents/kanban/TRK1 on the tracker repo" 1
+git ls-remote "$origin" 'refs/maxine-agents/kanban/*' | grep -q TRK1 \
     && report "origin did NOT receive the tracker-repo card" 1 \
     || report "origin did NOT receive the tracker-repo card" 0
+
+# 7a. tracker.remote reaches git as an argument: an option-shaped value or a name that is no
+# remote, directory or URL is refused before any git call, and the option never runs.
+make_card "$tmp/TRK2-tracked.md" TRK2 "TRK2 must not be written"
+rl_work2() {
+    (cd "$work2" && env CLAUDE_PLUGIN_ROOT="$plugin_root" PR="$plugin_root" \
+        /bin/bash -c '. "$PR/scripts/kanban-lib.sh" && . "$PR/lib/ref-store.sh" && . "$PR/lib/session-id.sh" && . "$PR/scripts/kanban-refs-lib.sh" && "$@"' _ "$@")
+}
+for bad_remote in "--upload-pack=touch $tmp/pwned-upload;:" "no-such-remote"; do
+    printf '{"kanban":{"source":"refs"},"tracker":{"remote":"%s"}}\n' "$bad_remote" > "$work2/.claude/maxine-agents.json"
+    out=$(cd "$work2" && "$kanban" stage "$tmp/TRK2-tracked.md" backlog 2>&1); rc=$?
+    [ "$rc" -ne 0 ]; check_rc "tracker.remote '${bad_remote%% *}': stage is refused" 0 $?
+    check_contains "tracker.remote '${bad_remote%% *}': ...saying why" "refusing tracker.remote" "$out"
+done
+[ ! -e "$tmp/pwned-upload" ]; check_rc "tracker.remote: the --upload-pack value never ran" 0 $?
+printf '{"kanban":{"source":"refs"},"tracker":{"remote":"%s"}}\n' "$tracker" > "$work2/.claude/maxine-agents.json"
+rl_work2 _refs_remote >/dev/null 2>&1; check_rc "tracker.remote: an existing directory is accepted" 0 $?
+printf '{"kanban":{"source":"refs"},"tracker":{"remote":"origin"}}\n' > "$work2/.claude/maxine-agents.json"
+rl_work2 _refs_remote >/dev/null 2>&1; check_rc "tracker.remote: a configured remote name is accepted" 0 $?
+printf '{"kanban":{"source":"refs"},"tracker":{"remote":"%s"}}\n' "$tracker" > "$work2/.claude/maxine-agents.json"
 
 # =============================================================================
 # 7b. Read-side id validation: git REVISION syntax must never be honored.
@@ -299,7 +319,7 @@ make_card "$tmp/TOY6-dep.md" TOY6 "TOY6 the unmet dependency"
 out=$(cd "$work" && "$claim_sh" claim TOY7 2>&1); rc=$?
 check_rc "claiming a dep-blocked card in refs mode is REFUSED (rc1)" 1 "$rc"
 check_contains "the refusal names the unmet dependency" "waiting on TOY6" "$out"
-git ls-remote "$origin" 'refs/heads/claim/TOY7' | grep -q . \
+git ls-remote "$origin" 'refs/maxine-agents/claim/TOY7' | grep -q . \
     && report "the refused claim left NO claim ref behind" 1 \
     || report "the refused claim left NO claim ref behind" 0
 out=$(cd "$work" && "$claim_sh" claim TOY6 2>&1); rc=$?
@@ -321,8 +341,8 @@ check_contains "and REFS_LAST_ERROR names the race" "concurrent-update race" "$c
 state_after=$(rl _refs_state TOY2 2>/dev/null)
 check_eq "the racing write did NOT land (state is the winner's)" "review" "$state_after"
 # Linear chain: every commit's parent is exactly the previous commit.
-git -C "$work" fetch -q origin '+refs/heads/devloop/kanban/*:refs/devloop/kanban-cache/*'
-nonlinear=$(git -C "$work" rev-list --parents refs/devloop/kanban-cache/TOY2 \
+git -C "$work" fetch -q origin '+refs/maxine-agents/kanban/*:refs/maxine-agents-cache/kanban/*'
+nonlinear=$(git -C "$work" rev-list --parents refs/maxine-agents-cache/kanban/TOY2 \
     | awk 'NF>2 {print "merge"} NF==1 {roots++} END {if (roots>1) print "multiroot"}')
 [ -z "$nonlinear" ] && report "TOY2's audit trail is strictly linear (no merges, one root)" 0 \
     || report "TOY2's audit trail must be linear (got: $nonlinear)" 1
@@ -350,7 +370,7 @@ check_eq "append_body_note left the state unchanged (backlog since the section-2
 # instead of always calling card_file (files-only) -- GATE1 lives ONLY on
 # the refs plane (no local kanban/ file), so a files-bound gate-status would
 # die "no card found" even though its gate is answerable off the
-# materialized payload. The gate-open SIGNAL (refs/heads/gate-clear/<id>) is
+# materialized payload. The gate-open SIGNAL (refs/maxine-agents/gate-clear/<id>) is
 # already backend-shared, pushed to the fixture origin same as always.
 # =============================================================================
 make_card "$tmp/GATE1-refscard.md" GATE1 "GATE1 a gated refs card" 'gate: "manual:owner"'
@@ -361,7 +381,7 @@ check_contains "gate-status GATE1 reports BLOCKING before gate-clear" "BLOCKING"
 
 (cd "$work" && "$kanban" gate-clear GATE1) >/dev/null; gclear_rc=$?
 check_rc "gate-clear GATE1 exits 0" 0 "$gclear_rc"
-git ls-remote --heads "$origin" "gate-clear/GATE1" | grep -q . \
+git ls-remote "$origin" "refs/maxine-agents/gate-clear/GATE1" | grep -q . \
     && report "gate-clear GATE1 pushed the shared gate-clear/GATE1 ref to the fixture origin" 0 \
     || report "gate-clear GATE1 should have pushed gate-clear/GATE1 to origin" 1
 

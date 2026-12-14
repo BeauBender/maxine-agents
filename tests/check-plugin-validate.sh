@@ -439,7 +439,7 @@ for pdir in "$repo_root"/plugins/*/; do
     dir_checked=$((dir_checked + 1))
     pname=$(basename "$pdir")
     climb=0
-    [ "$pname" = "dev-loop" ] && climb=1
+    [ "$pname" = "maxine-agents" ] && climb=1
     _dir_rules "$pdir" "plugins/$pname" "$climb"
 done
 echo "dirrules: checked $dir_checked plugin folder(s)"
@@ -517,9 +517,9 @@ _fx_half agent-hook-good-command 0 agents/a.md $'---\nname: a\nhooks:\n  PreTool
 # The manifest name equals the marketplace entry name, no tracked file (history and this file excepted) names the
 # old namespace, install key or spec, and the fenced CLAUDE.md closing markers (a
 # persisted name) are still printed by the two apply scripts.
-dl_dir="$repo_root/plugins/dev-loop"
+dl_dir="$repo_root/plugins/maxine-agents"
 man_name=$(sed -n 's/^  "name": "\([^"]*\)".*/\1/p' "$dl_dir/.claude-plugin/plugin.json" | head -n 1)
-ent_name=$(awk '/^      "name": "/ { n = $0; sub(/^      "name": "/, "", n); sub(/".*/, "", n) } /"source": "\.\/plugins\/dev-loop"/ { print n; exit }' "$repo_root/.claude-plugin/marketplace.json")
+ent_name=$(awk '/^      "name": "/ { n = $0; sub(/^      "name": "/, "", n); sub(/".*/, "", n) } /"source": "\.\/plugins\/maxine-agents"/ { print n; exit }' "$repo_root/.claude-plugin/marketplace.json")
 if [ -n "$man_name" ] && [ "$man_name" = "$ent_name" ]; then
     echo "ok - plugin.json name equals the marketplace entry name ($man_name)"
 else
@@ -527,7 +527,7 @@ else
 fi
 _old_name_hits() { # _old_name_hits <root>: relative paths on stdin; prints each line that names the old plugin
     (cd "${1:?}" && tr '\n' '\0' | xargs -0 grep -In -e '/dev-loop:' -e 'dev-loop:review-' -e 'dev-loop:plan-critic' -e 'dev-loop@' -e 'dev-loop>=' -- 2>/dev/null) \
-        | sed -e 's|<!-- /dev-loop:|<!-- MARK:|g' -e 's|<!-- dev-loop:|<!-- MARK:|g' \
+        | sed -e 's|<!-- /maxine-agents:|<!-- MARK:|g' -e 's|<!-- maxine-agents:|<!-- MARK:|g' \
         | grep -e '/dev-loop:' -e 'dev-loop:review-' -e 'dev-loop:plan-critic' -e 'dev-loop@' -e 'dev-loop>=' || true
 }
 _tracked_names() { # _tracked_names <root>: tracked paths one per line, NUL-listed so quoted names survive; rc 1 when git fails or lists nothing
@@ -542,7 +542,7 @@ _name_rule_scan() { # _name_rule_scan <root>: prints the old-name hits of every 
     local names
     names=$(_tracked_names "${1:?}") || return 1
     printf '%s\n' "$names" \
-        | grep -v -e '^CHANGELOG\.md$' -e '^docs/plans/' -e '^docs/reviews/' -e '^tests/check-plugin-validate\.sh$' \
+        | grep -v -e '^CHANGELOG\.md$' -e '^docs/plans/' -e '^docs/reviews/' -e '^tests/check-plugin-validate\.sh$' -e '^tests/check-migrate-maxine-names\.sh$' -e '^scripts/migrate-maxine-names\.sh$' \
         | _old_name_hits "${1:?}"
 }
 if old_refs=$(_name_rule_scan "$repo_root"); then
@@ -558,7 +558,7 @@ fi
 name_tmp=$(mktemp -d "${TMPDIR:-/tmp}/name-rule.XXXXXX") || { echo "FAIL - mktemp for the name-rule fixture" >&2; exit 1; }
 mkdir -p "${name_tmp:?}/repo" "${name_tmp:?}/nogit"
 git init -q "${name_tmp:?}/repo"
-printf 'Run /dev-loop:plan to start.\nminPlugin: dev-loop>=1.0.0\n<!-- dev-loop:adopt -->\n' > "${name_tmp:?}/repo/planted.md"
+printf 'Run /dev-loop:plan to start.\nminPlugin: dev-loop>=1.0.0\n<!-- maxine-agents:adopt -->\n' > "${name_tmp:?}/repo/planted.md"
 printf 'Run /dev-loop:plan to start.\n' > "${name_tmp:?}/repo/café.md"
 printf 'Run /dev-loop:plan to start.\n' > "${name_tmp:?}/nogit/planted.md"
 git -C "${name_tmp:?}/repo" add planted.md café.md
@@ -578,8 +578,8 @@ else
     fail=$((fail + 1)); echo "FAIL - the name rule passed in a directory that is not a git checkout" >&2
 fi
 for pair in adopt-apply.sh:adopt readiness-apply.sh:readiness; do
-    if grep -qF "<!-- /dev-loop:${pair#*:} -->" "$dl_dir/scripts/${pair%%:*}"; then
-        echo "ok - ${pair%%:*} still prints the closing <!-- /dev-loop:${pair#*:} --> marker"
+    if grep -qF "<!-- /maxine-agents:${pair#*:} -->" "$dl_dir/scripts/${pair%%:*}"; then
+        echo "ok - ${pair%%:*} still prints the closing <!-- /maxine-agents:${pair#*:} --> marker"
     else
         fail=$((fail + 1)); echo "FAIL - ${pair%%:*} lost its closing dev-loop:${pair#*:} marker" >&2
     fi
@@ -642,20 +642,20 @@ done
 rm -rf "${stub_dir:?}"
 
 # The plugin folder carries the licence an install copies.
-if cmp -s "$repo_root/LICENSE" "$repo_root/plugins/dev-loop/LICENSE"; then
-    echo "ok - plugins/dev-loop/LICENSE is identical to the repository LICENSE"
+if cmp -s "$repo_root/LICENSE" "$repo_root/plugins/maxine-agents/LICENSE"; then
+    echo "ok - plugins/maxine-agents/LICENSE is identical to the repository LICENSE"
 else
-    fail=$((fail + 1)); echo "FAIL - plugins/dev-loop/LICENSE is missing or differs from the repository LICENSE" >&2
+    fail=$((fail + 1)); echo "FAIL - plugins/maxine-agents/LICENSE is missing or differs from the repository LICENSE" >&2
 fi
 
-if [ "${DEVLOOP_SKIP_CLI_VALIDATE:-}" = "1" ]; then
-    echo "validate: SKIPPED (DEVLOOP_SKIP_CLI_VALIDATE=1)"
+if [ "${MAXINE_AGENTS_SKIP_CLI_VALIDATE:-}" = "1" ]; then
+    echo "validate: SKIPPED (MAXINE_AGENTS_SKIP_CLI_VALIDATE=1)"
 elif command -v claude >/dev/null 2>&1; then
     for plugin in "$repo_root"/plugins/*/; do
         [ -f "$plugin/.claude-plugin/plugin.json" ] || continue
         name=$(basename "$plugin")
         profile=0
-        [ "$name" = dev-loop ] && profile=1
+        [ "$name" = maxine-agents ] && profile=1
         validate_with claude "$plugin" "$name" "$profile"
     done
 else

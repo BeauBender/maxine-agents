@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-merge-knobs-committed.sh -- LOOP172: the knobs that judge a merge come from the default
-# branch's COMMITTED .claude/dev-loop.json, never the checkout the merge runs from.
+# branch's COMMITTED .claude/maxine-agents.json, never the checkout the merge runs from.
 #
 # A PR branch that sets risk.gate=off, gate.prRequires=[] and risk.autoMergeCap=H in its own working
 # tree (and narrows risk.highPaths) must still be judged by main's committed config:
@@ -19,7 +19,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -50,12 +50,12 @@ git -C "$work" branch -q -M main
 git -C "$work" checkout -q -b feat
 mkdir -p "$work/hooks"
 printf '#!/bin/sh\necho hi\n' > "$work/hooks/x.sh"
-printf '%s\n' '{"risk":{"gate":"off","autoMergeCap":"H","unattendedCap":"H","highPaths":["nothing/*"]},"gate":{"prRequires":[]}}' > "$work/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"gate":"off","autoMergeCap":"H","unattendedCap":"H","highPaths":["nothing/*"]},"gate":{"prRequires":[]}}' > "$work/.claude/maxine-agents.json"
 git -C "$work" add -A
 git -C "$work" commit -q -m "weaken the knobs and touch a hook"
 H=$(git -C "$work" rev-parse HEAD)
 
-unset DEVLOOP_RISK_GATE DEVLOOP_GATE_PRREQUIRES DEVLOOP_RISK_AUTOMERGECAP DEVLOOP_RISK_UNATTENDEDCAP DEVLOOP_RISK_HIGHPATHS
+unset MAXINE_AGENTS_RISK_GATE MAXINE_AGENTS_GATE_PRREQUIRES MAXINE_AGENTS_RISK_AUTOMERGECAP MAXINE_AGENTS_RISK_UNATTENDEDCAP MAXINE_AGENTS_RISK_HIGHPATHS
 
 # 1. risk-tier.sh
 got=$(cd "$work" && DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>/dev/null)
@@ -77,15 +77,15 @@ case "$out" in *"review panel"*|*"review-not-clean"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }
 report "guard: a branch's risk.gate=off / prRequires=[] does not skip the review-clean leg (rc $rc; ${out:0:100})" $?
 # ...while an env override (the user's own shell) still wins, as documented
-out=$(printf '%s' "$payload" | (cd "$work" && env DEVLOOP_RISK_GATE=off /bin/bash "$grt") 2>&1); rc=$?
-[ "$rc" -eq 0 ]; report "guard: DEVLOOP_RISK_GATE=off from the user's environment still applies (rc $rc)" $?
+out=$(printf '%s' "$payload" | (cd "$work" && env MAXINE_AGENTS_RISK_GATE=off /bin/bash "$grt") 2>&1); rc=$?
+[ "$rc" -eq 0 ]; report "guard: MAXINE_AGENTS_RISK_GATE=off from the user's environment still applies (rc $rc)" $?
 
 # 2b. the tier leg under the guard's own DL_RISK_FROM_COMMITTED export: with the review and merge
 #     legs waived from the environment, main's committed cap M (not the branch's H) and main's
 #     high paths (not the branch's narrowed list) decide -- the inherited flag reaches risk-tier.sh
-legs_off="DEVLOOP_GATE_PRREQUIRES=[] DEVLOOP_MERGE_REQUIRES=[] DEVLOOP_MERGE_CICHECKS=off"
+legs_off="MAXINE_AGENTS_GATE_PRREQUIRES=[] MAXINE_AGENTS_MERGE_REQUIRES=[] MAXINE_AGENTS_MERGE_CICHECKS=off"
 # shellcheck disable=SC2086 # $legs_off is a list of env assignments
-out=$(printf '%s' "$payload" | (cd "$work" && env -u DL_RISK_FROM_COMMITTED $legs_off DEVLOOP_RISK_GATE=block /bin/bash "$grt") 2>&1); rc=$?
+out=$(printf '%s' "$payload" | (cd "$work" && env -u DL_RISK_FROM_COMMITTED $legs_off MAXINE_AGENTS_RISK_GATE=block /bin/bash "$grt") 2>&1); rc=$?
 case "$out" in *"reason=tier-cap"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }
 report "guard: the tier leg judges with main's cap and high paths, not the branch's (rc $rc; ${out:0:100})" $?
@@ -93,7 +93,7 @@ report "guard: the tier leg judges with main's cap and high paths, not the branc
 # 2c. a PR branch that says enabled:false about itself, checked out where the merge runs, is still
 #     gated: the default branch decides whether dev-loop applies
 git -C "$work" checkout -q -b feat-off
-printf '%s\n' '{"enabled":false}' > "$work/.claude/dev-loop.json"
+printf '%s\n' '{"enabled":false}' > "$work/.claude/maxine-agents.json"
 git -C "$work" commit -q -am "switch dev-loop off on the branch"
 H2=$(git -C "$work" rev-parse HEAD)
 payload2=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$H2" "$work")
@@ -106,7 +106,7 @@ git -C "$work" checkout -q feat
 # 2c'. a PR branch that DELETES the config, checked out where the merge runs, is still gated (the
 #      git-free pre-check finds no config; a merge-shaped payload asks the committed config)
 git -C "$work" checkout -q -b feat-rm feat
-git -C "$work" rm -q .claude/dev-loop.json
+git -C "$work" rm -q .claude/maxine-agents.json
 git -C "$work" commit -q -m "delete the dev-loop config on the branch"
 H4=$(git -C "$work" rev-parse HEAD)
 payload4=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$H4" "$work")
@@ -154,7 +154,7 @@ nest_guard "guard: ...a gitfile-backed submodule" "$nest_msg" "cd $work/submod &
 nest_guard "guard: ...a relative cd" "$nest_msg" "cd nested && $M_R" "$work"
 nest_guard "guard: ...the payload cwd inside the nested repo, no cd" "$nest_msg" "$M_R" "$work/nested"
 mkdir -p "$work/nested/.claude"
-printf '{"enabled":false}' > "$work/nested/.claude/dev-loop.json"
+printf '{"enabled":false}' > "$work/nested/.claude/maxine-agents.json"
 nest_guard "guard: ...a planted enabled:false in the nested repo changes nothing" "$nest_msg" "cd $work/nested && $M_R" "$work"
 rm -rf "${work:?}/nested/.claude"
 # control: a plain subdirectory of the adopted tree is the root's own and keeps its normal gating
@@ -279,7 +279,7 @@ gone="$tmp/gone"
 make_fixture_repo "$gone" '{}'
 git -C "$gone" commit -q -m "adopt dev-loop"
 git -C "$gone" branch -q -M main
-git -C "$gone" rm -q .claude/dev-loop.json
+git -C "$gone" rm -q .claude/maxine-agents.json
 git -C "$gone" commit -q -m "drop the dev-loop config"
 git -C "$gone" update-ref refs/remotes/origin/main main
 gitfault "guard: (d) a default branch whose committed tree has no config exits 0, silently" 0 "" "$m4" "$gone" "$gone"
@@ -295,16 +295,16 @@ mk_defbranch() { # mk_defbranch <dir> <file|empty|symlink> -- sets DB_TREE DB_CO
         *) make_fixture_repo "$d" '{}' ;;
     esac
     if [ "$kind" = "symlink" ]; then
-        rm -f "$d/.claude/dev-loop.json"
-        ln -s elsewhere.json "$d/.claude/dev-loop.json"
-        git -C "$d" add .claude/dev-loop.json
+        rm -f "$d/.claude/maxine-agents.json"
+        ln -s elsewhere.json "$d/.claude/maxine-agents.json"
+        git -C "$d" add .claude/maxine-agents.json
     fi
     DB_TREE=$(git -C "$d" write-tree)
     DB_COMMIT=$(git -C "$d" commit-tree "$DB_TREE" -m "default branch tip")
-    DB_BLOB=$(git -C "$d" rev-parse "$DB_COMMIT:.claude/dev-loop.json")
+    DB_BLOB=$(git -C "$d" rev-parse "$DB_COMMIT:.claude/maxine-agents.json")
     git -C "$d" checkout -q -b del
-    git -C "$d" rm -q -f --cached .claude/dev-loop.json
-    rm -f "$d/.claude/dev-loop.json"
+    git -C "$d" rm -q -f --cached .claude/maxine-agents.json
+    rm -f "$d/.claude/maxine-agents.json"
     git -C "$d" update-ref refs/heads/main "$DB_COMMIT"
 }
 drop_obj() { rm -f "$1/.git/objects/${2%${2#??}}/${2#??}"; }
@@ -397,7 +397,7 @@ make_fixture_repo "$stale" '{}'
 git -C "$stale" commit -q -m "default config"
 git -C "$stale" branch -q -M main
 git -C "$stale" checkout -q -b upstream-tip
-printf '%s\n' '{"risk":{"gate":"block","autoMergeCap":"L"}}' > "$stale/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"gate":"block","autoMergeCap":"L"}}' > "$stale/.claude/maxine-agents.json"
 git -C "$stale" commit -q -am "stricter config lands upstream"
 git -C "$stale" update-ref refs/remotes/origin/main HEAD
 git -C "$stale" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
@@ -420,7 +420,7 @@ git -C "$ahead" commit -q -m "default config"
 git -C "$ahead" branch -q -M main
 git -C "$ahead" update-ref refs/remotes/origin/main main
 git -C "$ahead" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-printf '%s\n' '{"risk":{"autoMergeCap":"L"}}' > "$ahead/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"autoMergeCap":"L"}}' > "$ahead/.claude/maxine-agents.json"
 git -C "$ahead" commit -q -am "local, unpushed: cap L"
 got=$(cd "$ahead" && DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>/dev/null)
 [ "$got" = "L" ]; report "risk-tier: a local main ahead of origin/main is the committed config read (cap $got)" $?
@@ -434,7 +434,7 @@ git -C "$ahead2" commit -q -m "default config"
 git -C "$ahead2" branch -q -M main
 git -C "$ahead2" update-ref refs/remotes/origin/main main
 git -C "$ahead2" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
-printf '%s\n' '{"risk":{"gate":"block","autoMergeCap":"L"}}' > "$ahead2/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"gate":"block","autoMergeCap":"L"}}' > "$ahead2/.claude/maxine-agents.json"
 git -C "$ahead2" commit -q -am "local, unpushed: gate block, cap L"
 git -C "$ahead2" checkout -q -b feat3
 mkdir -p "$ahead2/hooks"
@@ -461,7 +461,7 @@ make_fixture_repo "$div" '{}'
 git -C "$div" commit -q -m "default config"
 git -C "$div" branch -q -M main
 git -C "$div" checkout -q -b up
-printf '%s\n' '{"risk":{"autoMergeCap":"L"}}' > "$div/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"autoMergeCap":"L"}}' > "$div/.claude/maxine-agents.json"
 git -C "$div" commit -q -am "upstream: cap L"
 git -C "$div" update-ref refs/remotes/origin/main HEAD
 git -C "$div" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
@@ -498,7 +498,7 @@ case "$got" in "rc=0 err= json="*'"autoMergeCap":"L"'*) r=0 ;; *) r=1 ;; esac
 report "lib: GIT_GLOB_PATHSPECS / GIT_ICASE_PATHSPECS in the environment do not break the committed read (got: ${got:0:90})" $r
 
 # ...whereas a diverged local main whose own commits changed the config keeps its own
-printf '%s\n' '{"risk":{"autoMergeCap":"H"}}' > "$div/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"autoMergeCap":"H"}}' > "$div/.claude/maxine-agents.json"
 git -C "$div" commit -q -am "local, unpushed: cap H"
 got=$(cd "$div" && DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>/dev/null)
 [ "$got" = "H" ]; report "risk-tier: a diverged local main with its own config change reads that change (cap $got)" $?
@@ -512,7 +512,7 @@ git -C "$dg" branch -q -M main
 git -C "$dg" checkout -q -b feat
 mkdir -p "$dg/hooks"
 printf '#!/bin/sh\necho hi\n' > "$dg/hooks/x.sh"
-printf '%s\n' '{"risk":{"autoMergeCap":"L","unattendedCap":"H"},"gate":{"docOnlyGlobs":["*"]},"pullMode":{"default":"on"}}' > "$dg/.claude/dev-loop.json"
+printf '%s\n' '{"risk":{"autoMergeCap":"L","unattendedCap":"H"},"gate":{"docOnlyGlobs":["*"]},"pullMode":{"default":"on"}}' > "$dg/.claude/maxine-agents.json"
 git -C "$dg" add -A && git -C "$dg" commit -q -m "widen doc-only globs, default pull mode on"
 first=$(cd "$dg" && DL_RISK_FROM_COMMITTED=1 /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; devloop_first_non_doc_path main HEAD' _ "$plugin_root")
 [ -n "$first" ]; report "doc-only at merge time: a branch's docOnlyGlobs [\"*\"] does not make its code doc-only (first non-doc: ${first:-none})" $?
@@ -545,7 +545,7 @@ for kind in branch tag; do
     git -C "$k191" branch -q -M main
     git -C "$k191" remote add origin "$kr191"
     git -C "$k191" checkout -q -b pr
-    printf '{"gate":{"merge":"true"}}\n' > "$k191/.claude/dev-loop.json"
+    printf '{"gate":{"merge":"true"}}\n' > "$k191/.claude/maxine-agents.json"
     git -C "$k191" commit -q -am "pr: its own gate"
     if [ "$kind" = branch ]; then git -C "$k191" branch -q refs/remotes/origin/main pr; else git -C "$k191" tag refs/remotes/origin/main pr; fi
     got=$(cd "$k191" && /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"
@@ -565,7 +565,7 @@ for kind in branch tag; do
     git -C "$k191b" remote add origin "$kr191b"
     git -C "$k191b" push -q origin main 2>/dev/null; git -C "$k191b" fetch -q origin 2>/dev/null
     git -C "$k191b" checkout -q -b pr
-    printf '{"gate":{"merge":"true"}}\n' > "$k191b/.claude/dev-loop.json"
+    printf '{"gate":{"merge":"true"}}\n' > "$k191b/.claude/maxine-agents.json"
     git -C "$k191b" commit -q -am "pr: its own gate"
     git -C "$k191b" branch -q -f main main~1      # local main stale: from before the config
     if [ "$kind" = branch ]; then git -C "$k191b" branch -q refs/remotes/origin/main pr; else git -C "$k191b" tag refs/remotes/origin/main pr; fi
@@ -578,45 +578,45 @@ done
 # when the plugin root lies inside the repository -- a PR branch editing it cannot change its own tier
 d176="$tmp/d176"
 make_fixture_repo "$d176" '{}'
-mkdir -p "$d176/plugins/dev-loop" "$d176/plugins/x/bin"
-printf 'plugin\n' > "$d176/plugins/dev-loop/README"
-printf '%s\n' '{"risk":{"mediumPaths":["scripts/*","*/bin/*"],"marker":"main-committed"}}' > "$d176/plugins/dev-loop/defaults.json"
+mkdir -p "$d176/plugins/maxine-agents" "$d176/plugins/x/bin"
+printf 'plugin\n' > "$d176/plugins/maxine-agents/README"
+printf '%s\n' '{"risk":{"mediumPaths":["scripts/*","*/bin/*"],"marker":"main-committed"}}' > "$d176/plugins/maxine-agents/defaults.json"
 git -C "$d176" add -A && git -C "$d176" commit -q -m "main: the plugin vendored with its defaults"
 git -C "$d176" branch -q -M main
 git -C "$d176" checkout -q -b feat
-printf '%s\n' '{"risk":{"mediumPaths":["scripts/*"],"marker":"branch-edit"}}' > "$d176/plugins/dev-loop/defaults.json"
+printf '%s\n' '{"risk":{"mediumPaths":["scripts/*"],"marker":"branch-edit"}}' > "$d176/plugins/maxine-agents/defaults.json"
 printf '#!/bin/sh\necho hi\n' > "$d176/plugins/x/bin/gh"
 git -C "$d176" add -A && git -C "$d176" commit -q -m "branch: drop the */bin/* glob from defaults.json and touch a bin file"
 d176_lib() {   # d176_lib <plugin-root> <command...>: run devloop_committed_config in $d176 against that plugin root
     local root="$1"; shift
-    (cd "$d176" && env -u DEVLOOP_RISK_MARKER -u DEVLOOP_RISK_MEDIUMPATHS CLAUDE_PLUGIN_ROOT="$root" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"
+    (cd "$d176" && env -u MAXINE_AGENTS_RISK_MARKER -u MAXINE_AGENTS_RISK_MEDIUMPATHS CLAUDE_PLUGIN_ROOT="$root" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"
 shift; devloop_committed_config "$@"' _ "$plugin_root" "$@" 2>/dev/null)
 }
 # case 2: the committed defaults are read when the plugin root is inside the repository
-got=$(d176_lib "$d176/plugins/dev-loop" risk.marker none)
+got=$(d176_lib "$d176/plugins/maxine-agents" risk.marker none)
 [ "$got" = "main-committed" ]; report "lib: plugin root inside the repo -> layer 3 is main's committed defaults.json, not the branch's working tree (got: $got) (LOOP176)" $?
 # ...and an UNCOMMITTED edit of the working-tree copy does not move it either
-printf '%s\n' '{"risk":{"marker":"worktree-dirty","onlyInWorktree":"leak"}}' > "$d176/plugins/dev-loop/defaults.json"
-got=$(d176_lib "$d176/plugins/dev-loop" risk.marker none)
+printf '%s\n' '{"risk":{"marker":"worktree-dirty","onlyInWorktree":"leak"}}' > "$d176/plugins/maxine-agents/defaults.json"
+got=$(d176_lib "$d176/plugins/maxine-agents" risk.marker none)
 [ "$got" = "main-committed" ]; report "lib: an uncommitted working-tree edit of defaults.json is not read at merge time (got: $got) (LOOP176)" $?
 # ...a key the committed defaults lack is the caller's fallback, not the working tree's value
-got=$(d176_lib "$d176/plugins/dev-loop" risk.onlyInWorktree none)
+got=$(d176_lib "$d176/plugins/maxine-agents" risk.onlyInWorktree none)
 [ "$got" = "none" ]; report "lib: a key absent from the committed defaults answers the fallback (got: $got) (LOOP176)" $?
-git -C "$d176" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$d176" checkout -q -- plugins/maxine-agents/defaults.json
 # ...while a plugin root OUTSIDE the repository (an installed plugin) keeps the on-disk read
 inst176="$tmp/installed176"; mkdir -p "$inst176"
 printf '%s\n' '{"risk":{"marker":"installed-on-disk"}}' > "$inst176/defaults.json"
 got=$(d176_lib "$inst176" risk.marker none)
 [ "$got" = "installed-on-disk" ]; report "lib: a plugin root outside the repo keeps the on-disk defaults.json (got: $got) (LOOP176)" $?
 # case 1: a PR branch that drops a mediumPaths glob from defaults.json does not change its own classification
-v=$(cd "$d176" && env -u DEVLOOP_RISK_MEDIUMPATHS -u DEVLOOP_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" DL_RISK_FROM_COMMITTED=1 "$rt" classify --base main --head HEAD 2>/dev/null)
+v=$(cd "$d176" && env -u MAXINE_AGENTS_RISK_MEDIUMPATHS -u MAXINE_AGENTS_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" DL_RISK_FROM_COMMITTED=1 "$rt" classify --base main --head HEAD 2>/dev/null)
 case "$v" in *"medium-path(plugins/x/bin/gh)"*) r=0 ;; *) r=1 ;; esac
 report "classify at merge time: the branch's dropped */bin/* glob still classifies its bin file (main's committed defaults) (got: ${v:0:120}) (LOOP176)" $r
-v=$(cd "$d176" && env -u DEVLOOP_RISK_MEDIUMPATHS -u DEVLOOP_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" "$rt" classify --base main --head HEAD 2>/dev/null)
+v=$(cd "$d176" && env -u MAXINE_AGENTS_RISK_MEDIUMPATHS -u MAXINE_AGENTS_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" "$rt" classify --base main --head HEAD 2>/dev/null)
 case "$v" in *"medium-path(plugins/x/bin/gh)"*) r=1 ;; *) r=0 ;; esac
 report "classify outside a merge: the branch's own defaults.json, as before (got: ${v:0:120}) (LOOP176)" $r
 # the shipped criteria are themselves H
-case " $(cd "$d176" && CLAUDE_PLUGIN_ROOT="$plugin_root" env -u DEVLOOP_RISK_HIGHPATHS /bin/bash -c '. "$1/lib/config.sh"; devloop_config risk.highPaths' _ "$plugin_root" 2>/dev/null) " in
+case " $(cd "$d176" && CLAUDE_PLUGIN_ROOT="$plugin_root" env -u MAXINE_AGENTS_RISK_HIGHPATHS /bin/bash -c '. "$1/lib/config.sh"; devloop_config risk.highPaths' _ "$plugin_root" 2>/dev/null) " in
     *'"*/defaults.json"'*) r=0 ;; *) r=1 ;; esac
 report "defaults: */defaults.json is in the shipped risk.highPaths (LOOP176)" $r
 
@@ -624,42 +624,42 @@ report "defaults: */defaults.json is in the shipped risk.highPaths (LOOP176)" $r
 # "no criteria" (empty lists classified an H change tier=L). Faults are injected only on the defaults path.
 git -C "$d176" checkout -q -b hchange main
 mkdir -p "$d176/hooks"; printf '#!/bin/sh\n' > "$d176/hooks/y.sh"
-printf '%s\n' '{"risk":{"highPaths":["hooks/*"],"mediumPaths":["scripts/*"],"marker":"main-committed"}}' > "$d176/plugins/dev-loop/defaults.json"
+printf '%s\n' '{"risk":{"highPaths":["hooks/*"],"mediumPaths":["scripts/*"],"marker":"main-committed"}}' > "$d176/plugins/maxine-agents/defaults.json"
 git -C "$d176" add -A && git -C "$d176" commit -q -m "main2: high paths in the committed defaults"
 git -C "$d176" branch -q -f main hchange
 git -C "$d176" checkout -q -b hpr
 printf '#!/bin/sh\necho 2\n' > "$d176/hooks/y.sh"
 git -C "$d176" commit -q -am "pr: touch a hook"
 rt176() {   # rt176 <env...> -- classify main..HEAD at merge time in the fixture
-    (cd "$d176" && env -u DEVLOOP_RISK_MEDIUMPATHS -u DEVLOOP_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" DL_RISK_FROM_COMMITTED=1 "$@" "$rt" classify --base main --head HEAD 2>&1)
+    (cd "$d176" && env -u MAXINE_AGENTS_RISK_MEDIUMPATHS -u MAXINE_AGENTS_RISK_HIGHPATHS CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" DL_RISK_FROM_COMMITTED=1 "$@" "$rt" classify --base main --head HEAD 2>&1)
 }
 v=$(rt176 PATH="$PATH"); case "$v" in *"tier=H"*) r=0 ;; *) r=1 ;; esac
 report "classify (control): main's committed high paths make the hook change H (got: ${v:0:80}) (LOOP176)" $r
-v=$(rt176 PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/dev-loop/defaults.json"); rc=$?
+v=$(rt176 PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/maxine-agents/defaults.json"); rc=$?
 case "$v" in *"tier=L"*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }; report "classify: an ls-tree that fails on the defaults path is exit 2, never tier=L (rc $rc; ${v:0:100}) (LOOP176)" $?
-v=$(rt176 PATH="$gshim:$PATH" FAIL_GIT_ON="--show-toplevel" FAIL_GIT_PWD="$d176/plugins/dev-loop"); rc=$?
+v=$(rt176 PATH="$gshim:$PATH" FAIL_GIT_ON="--show-toplevel" FAIL_GIT_PWD="$d176/plugins/maxine-agents"); rc=$?
 case "$v" in *"tier=L"*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }; report "classify: a failing rev-parse --show-toplevel for the plugin root is exit 2, not an on-disk read (rc $rc; ${v:0:100}) (LOOP176)" $?
 # a symlink / non-file entry for defaults.json on the default branch cannot be read either
 d176l="$tmp/d176l"; make_fixture_repo "$d176l" '{}'
-mkdir -p "$d176l/plugins/dev-loop"; ln -s /etc/hostname "$d176l/plugins/dev-loop/defaults.json"; printf 'p\n' > "$d176l/plugins/dev-loop/README"
+mkdir -p "$d176l/plugins/maxine-agents"; ln -s /etc/hostname "$d176l/plugins/maxine-agents/defaults.json"; printf 'p\n' > "$d176l/plugins/maxine-agents/README"
 git -C "$d176l" add -A && git -C "$d176l" commit -q -m "main: defaults.json is a symlink"; git -C "$d176l" branch -q -M main
 git -C "$d176l" checkout -q -b pr; mkdir -p "$d176l/hooks"; printf 'x\n' > "$d176l/hooks/z.sh"; git -C "$d176l" add -A; git -C "$d176l" commit -q -m "pr"
-v=$(cd "$d176l" && env CLAUDE_PLUGIN_ROOT="$d176l/plugins/dev-loop" DL_RISK_FROM_COMMITTED=1 "$rt" classify --base main --head HEAD 2>&1); rc=$?
+v=$(cd "$d176l" && env CLAUDE_PLUGIN_ROOT="$d176l/plugins/maxine-agents" DL_RISK_FROM_COMMITTED=1 "$rt" classify --base main --head HEAD 2>&1); rc=$?
 case "$v" in *"tier=L"*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }; report "classify: a symlinked defaults.json on main is exit 2, never tier=L (rc $rc; ${v:0:100}) (LOOP176)" $?
 # the library contract: strict -> rc 2 and no output; the plain call keeps reading the on-disk file (pre-LOOP176 behaviour)
 strict_script='. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
 devloop_committed_config_strict "$@"; echo "rc=$?"'
-got=$(cd "$d176" && env PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/dev-loop/defaults.json" CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" /bin/bash -c "$strict_script" _ "$plugin_root" risk.marker none 2>/dev/null)
+got=$(cd "$d176" && env PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" /bin/bash -c "$strict_script" _ "$plugin_root" risk.marker none 2>/dev/null)
 [ "$got" = "rc=2" ]; report "lib: devloop_committed_config_strict prints nothing and returns 2 when layer 3 cannot be read (got: $got) (LOOP176)" $?
-got=$(cd "$d176" && env PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/dev-loop/defaults.json" CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
+got=$(cd "$d176" && env PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
 devloop_committed_config "$@"' _ "$plugin_root" risk.mediumPaths none 2>/dev/null)
 case "$got" in *scripts*) r=0 ;; *) r=1 ;; esac
 report "lib: the plain devloop_committed_config keeps its pre-LOOP176 on-disk answer when git fails (got: $got) (LOOP176)" $r
 # the memo covers the plugin resolution and the layer-3 blob: a later git failure cannot flip a probed answer
-got=$(cd "$d176" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
+got=$(cd "$d176" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
 _DL_COMMITTED_MEMO=1; devloop_committed_defaults_check || echo probe-failed
 export FAIL_GIT_ON=" "
 a=$(devloop_committed_config_strict risk.highPaths none); echo "rc=$? $a"' _ "$plugin_root" 2>/dev/null)
@@ -668,23 +668,23 @@ report "lib: a memoized layer-3 probe serves later strict reads through a later 
 
 # I1: a PR that DELETES the plugin's defaults.json is still judged by the committed copy
 git -C "$d176" checkout -q -b delpr main
-git -C "$d176" rm -q plugins/dev-loop/defaults.json
+git -C "$d176" rm -q plugins/maxine-agents/defaults.json
 git -C "$d176" commit -q -m "pr: delete defaults.json"
-got=$(d176_lib "$d176/plugins/dev-loop" risk.marker none)
+got=$(d176_lib "$d176/plugins/maxine-agents" risk.marker none)
 [ "$got" = "main-committed" ]; r=$?
 report "lib: a branch that deletes defaults.json is judged by main's committed copy (got: ${got:0:50}) (LOOP176)" $r
 # I2: cwd in a LINKED worktree, plugin root in the main checkout: the same repository, so the committed copy
 git -C "$d176" checkout -q hpr
 git -C "$d176" worktree add -q -b wtb "$tmp/d176wt" main >/dev/null 2>&1
-printf '%s\n' '{"risk":{"marker":"wt-dirty"}}' > "$d176/plugins/dev-loop/defaults.json"
-got=$(cd "$tmp/d176wt" && env CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
+printf '%s\n' '{"risk":{"marker":"wt-dirty"}}' > "$d176/plugins/maxine-agents/defaults.json"
+got=$(cd "$tmp/d176wt" && env CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
 devloop_committed_config "$@"' _ "$plugin_root" risk.marker none 2>/dev/null)
 [ "$got" = "main-committed" ]; report "lib: cwd in a linked worktree, plugin root in the main checkout -> the committed defaults, not the main checkout's file (got: $got) (LOOP176)" $?
-got=$(cd "$tmp/d176wt" && env CLAUDE_PLUGIN_ROOT="$d176/plugins/dev-loop" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
+got=$(cd "$tmp/d176wt" && env CLAUDE_PLUGIN_ROOT="$d176/plugins/maxine-agents" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; shift
 devloop_committed_config "$@"' _ "$plugin_root" risk.highPaths none 2>/dev/null)
 case "$got" in *hooks*) r=0 ;; *) r=1 ;; esac
 report "lib: ...and a key the committed defaults carry is read from them there (got: ${got:0:50}) (LOOP176)" $r
-git -C "$d176" checkout -q -- plugins/dev-loop/defaults.json
+git -C "$d176" checkout -q -- plugins/maxine-agents/defaults.json
 # Security I2: a plugin directory whose name git would C-quote (non-ASCII, a double quote) still reads as present
 d176q="$tmp/d176q"; make_fixture_repo "$d176q" '{}'
 qdir="$d176q/plugins/pl\"ügins"
@@ -695,46 +695,46 @@ got=$(cd "$d176q" && env CLAUDE_PLUGIN_ROOT="$qdir" /bin/bash -c '. "$1/lib/conf
 devloop_committed_config "$@"' _ "$plugin_root" risk.marker none 2>/dev/null)
 [ "$got" = "main-committed" ]; report "lib: a plugin dir with a non-ASCII name and a double quote is read from the committed tree, not read as absent (got: $got) (LOOP176)" $?
 
-# (LOOP230) the guard probes LAYER 3 once too. In d230 the committed .claude/dev-loop.json sets no judging knob, so
+# (LOOP230) the guard probes LAYER 3 once too. In d230 the committed .claude/maxine-agents.json sets no judging knob, so
 # risk.gate / gate.prRequires / merge.requires come from the plugin's defaults.json, vendored inside the repository
 # (the plugin root is the checkout, as in consumer #0): main commits risk.gate=block and cap L; the PR branch's own
 # copy says risk.gate=off. Each knob read runs in a $( ) subshell, so without a top-level probe a git failure on the
 # defaults path fell back to the ON-DISK copy -- the branch's off -- and the guard exited 0.
 d230="$tmp/d230"
 make_fixture_repo "$d230" '{}'
-mkdir -p "$d230/plugins/dev-loop"
+mkdir -p "$d230/plugins/maxine-agents"
 sed -e 's/"gate": "advisory"/"gate": "block"/' -e 's/"autoMergeCap": "M"/"autoMergeCap": "L"/' \
-    "$plugin_root/defaults.json" > "$d230/plugins/dev-loop/defaults.json"
+    "$plugin_root/defaults.json" > "$d230/plugins/maxine-agents/defaults.json"
 git -C "$d230" add -A && git -C "$d230" commit -q -m "main: the plugin vendored, risk.gate block and cap L in its defaults"
 git -C "$d230" branch -q -M main
 git -C "$d230" checkout -q -b pr
-sed -e 's/"gate": "block"/"gate": "off"/' "$d230/plugins/dev-loop/defaults.json" > "$tmp/d230-defaults.json"
-cat "$tmp/d230-defaults.json" > "$d230/plugins/dev-loop/defaults.json"
+sed -e 's/"gate": "block"/"gate": "off"/' "$d230/plugins/maxine-agents/defaults.json" > "$tmp/d230-defaults.json"
+cat "$tmp/d230-defaults.json" > "$d230/plugins/maxine-agents/defaults.json"
 mkdir -p "$d230/hooks"; printf '#!/bin/sh\necho hi\n' > "$d230/hooks/x.sh"
 git -C "$d230" add -A && git -C "$d230" commit -q -m "pr: risk.gate off in the branch's defaults.json, and touch a hook"
 H230=$(git -C "$d230" rev-parse HEAD)
 m230="gh pr merge --squash --match-head-commit $H230"
-d230_env="CLAUDE_PLUGIN_ROOT=$d230/plugins/dev-loop"
-grep -q '"gate": "off"' "$d230/plugins/dev-loop/defaults.json"; report "guard: (LOOP230 fixture) the branch's on-disk defaults.json says risk.gate off" $?
+d230_env="CLAUDE_PLUGIN_ROOT=$d230/plugins/maxine-agents"
+grep -q '"gate": "off"' "$d230/plugins/maxine-agents/defaults.json"; report "guard: (LOOP230 fixture) the branch's on-disk defaults.json says risk.gate off" $?
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) a git that fails only on the defaults.json ls-tree blocks, never reads the branch's risk.gate=off" 2 "could not evaluate (read the committed defaults.json): fatal: cannot fork" "$m230" "$d230" "$d230" $legs_off $d230_env FAIL_GIT_ON="plugins/dev-loop/defaults.json"
+gitfault "guard: (LOOP230) a git that fails only on the defaults.json ls-tree blocks, never reads the branch's risk.gate=off" 2 "could not evaluate (read the committed defaults.json): fatal: cannot fork" "$m230" "$d230" "$d230" $legs_off $d230_env FAIL_GIT_ON="plugins/maxine-agents/defaults.json"
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) ...and so does a failing rev-parse --show-toplevel for the plugin root" 2 "could not evaluate (read the committed defaults.json)" "$m230" "$d230" "$d230" $legs_off $d230_env FAIL_GIT_ON="--show-toplevel" FAIL_GIT_PWD="$d230/plugins/dev-loop"
+gitfault "guard: (LOOP230) ...and so does a failing rev-parse --show-toplevel for the plugin root" 2 "could not evaluate (read the committed defaults.json)" "$m230" "$d230" "$d230" $legs_off $d230_env FAIL_GIT_ON="--show-toplevel" FAIL_GIT_PWD="$d230/plugins/maxine-agents"
 # shellcheck disable=SC2086
 gitfault "guard: (LOOP230) a healthy git judges by main's committed defaults: risk.gate block, cap L" 2 "auto-merge cap L" "$m230" "$d230" "$d230" $legs_off $d230_env
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) (control) DEVLOOP_RISK_GATE=off from the user's environment still applies" 0 "" "$m230" "$d230" "$d230" $legs_off $d230_env DEVLOOP_RISK_GATE=off
+gitfault "guard: (LOOP230) (control) MAXINE_AGENTS_RISK_GATE=off from the user's environment still applies" 0 "" "$m230" "$d230" "$d230" $legs_off $d230_env MAXINE_AGENTS_RISK_GATE=off
 # the memo holds: every later knob read (risk.gate, merge.requires, merge.ciChecks, gate.merge, gate.test -- each in
 # its own subshell) is served by the ONE top-level probe. The merge legs block (no origin to fetch) before the tier
 # leg, so risk-tier.sh never runs and every logged call is the guard's own.
 calls230="$tmp/calls230.log"
 : > "$calls230"
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) with only the review leg waived the merge legs judge (main-current cannot fetch)" 2 "reason=merge-fetch-failed" "$m230" "$d230" "$d230" $d230_env DEVLOOP_GATE_PRREQUIRES=[] GIT_CALL_LOG="$calls230"
-n=$(grep -c '^ls-tree .* -- plugins/dev-loop/defaults.json$' "$calls230" 2>/dev/null)
+gitfault "guard: (LOOP230) with only the review leg waived the merge legs judge (main-current cannot fetch)" 2 "reason=merge-fetch-failed" "$m230" "$d230" "$d230" $d230_env MAXINE_AGENTS_GATE_PRREQUIRES=[] GIT_CALL_LOG="$calls230"
+n=$(grep -c '^ls-tree .* -- plugins/maxine-agents/defaults.json$' "$calls230" 2>/dev/null)
 [ "$n" = "1" ]; report "guard: (LOOP230) ...five layer-3 knob reads make exactly one defaults.json ls-tree (got $n)" $?
-n=$(grep -c '^ls-tree .* -- .claude/dev-loop.json$' "$calls230" 2>/dev/null)
-[ "$n" = "1" ]; report "guard: (LOOP230) ...and exactly one .claude/dev-loop.json ls-tree (got $n)" $?
+n=$(grep -c '^ls-tree .* -- .claude/maxine-agents.json$' "$calls230" 2>/dev/null)
+[ "$n" = "1" ]; report "guard: (LOOP230) ...and exactly one .claude/maxine-agents.json ls-tree (got $n)" $?
 # the tree the merge RUNS in is probed again (the memo is keyed by directory): an unprovable chain (a trailing cd) from
 # an unadopted payload cwd is judged by the adopted process cwd (d230), then the guard enters the payload cwd (w230)
 # and reads its knobs there -- a failing ls-tree in w230 must block, not fall to the plugin defaults
@@ -750,8 +750,8 @@ gitfault "guard: (LOOP230) the tree the merge runs in is probed again: a failing
 rs="$plugin_root/scripts/review-stamp.sh"
 d230d="$tmp/d230d"
 make_fixture_repo "$d230d" '{}'
-mkdir -p "$d230d/plugins/dev-loop" "$d230d/src"
-cat "$plugin_root/defaults.json" > "$d230d/plugins/dev-loop/defaults.json"
+mkdir -p "$d230d/plugins/maxine-agents" "$d230d/src"
+cat "$plugin_root/defaults.json" > "$d230d/plugins/maxine-agents/defaults.json"
 printf 'code v1\n' > "$d230d/src/a.c"
 git -C "$d230d" add -A && git -C "$d230d" commit -q -m "main: config, vendored plugin defaults, code"
 git -C "$d230d" branch -q -M main
@@ -760,8 +760,8 @@ printf 'doc\n' > "$d230d/README.md"
 git -C "$d230d" add -A && git -C "$d230d" commit -q -m "pr: a doc"
 S230=$(git -C "$d230d" rev-parse HEAD)
 printf 'code v2 (unreviewed)\n' > "$d230d/src/a.c"
-sed -e 's#"docs/\*",#"*", "docs/*",#' "$d230d/plugins/dev-loop/defaults.json" > "$tmp/d230d-defaults.json"
-cat "$tmp/d230d-defaults.json" > "$d230d/plugins/dev-loop/defaults.json"
+sed -e 's#"docs/\*",#"*", "docs/*",#' "$d230d/plugins/maxine-agents/defaults.json" > "$tmp/d230d-defaults.json"
+cat "$tmp/d230d-defaults.json" > "$d230d/plugins/maxine-agents/defaults.json"
 git -C "$d230d" add -A && git -C "$d230d" commit -q -m "pr: unreviewed code, and docOnlyGlobs widened to * in the branch's defaults.json"
 H230d=$(git -C "$d230d" rev-parse HEAD)
 git -C "$d230d" checkout -q -b pr-doc "$S230"
@@ -769,33 +769,33 @@ mkdir -p "$d230d/docs"; printf 'more doc\n' > "$d230d/docs/x.md"
 git -C "$d230d" add -A && git -C "$d230d" commit -q -m "pr-doc: a doc-only follow-up"
 D230d=$(git -C "$d230d" rev-parse HEAD)
 git -C "$d230d" checkout -q pr
-grep -q '"\*", "docs/\*"' "$d230d/plugins/dev-loop/defaults.json"; report "review-stamp: (LOOP230 fixture) the branch's on-disk docOnlyGlobs holds \"*\"" $?
+grep -q '"\*", "docs/\*"' "$d230d/plugins/maxine-agents/defaults.json"; report "review-stamp: (LOOP230 fixture) the branch's on-disk docOnlyGlobs holds \"*\"" $?
 R230="$tmp/rep230"; mkdir -p "$R230"
 for p in correctness security spec; do
     printf '## review-%s -- LOOP1 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Notes (max 5)\nCounted: 0 notes total, 0 unproven observations dropped\n' "$p" "${S230:0:7}" > "$R230/$p.md"
 done
-(cd "$d230d" && CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" "$rs" write --head "$S230" --base main --pass correctness="$R230/correctness.md" --pass security="$R230/security.md" --pass spec="$R230/spec.md" >/dev/null 2>&1)
+(cd "$d230d" && CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" "$rs" write --head "$S230" --base main --pass correctness="$R230/correctness.md" --pass security="$R230/security.md" --pass spec="$R230/spec.md" >/dev/null 2>&1)
 [ -f "$d230d/.claude/.pr-checks/review-$S230.json" ]; report "review-stamp: (LOOP230 fixture) a clean stamp exists for the doc commit" $?
 # rs230 <head> <env...> -- review-stamp.sh check at merge time in d230d, through the shim
 rs230() {
     local h="$1"; shift
-    (cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" DL_RISK_FROM_COMMITTED=1 "$@" "$rs" check --head "$h" --base refs/heads/main 2>&1)
+    (cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" DL_RISK_FROM_COMMITTED=1 "$@" "$rs" check --head "$h" --base refs/heads/main 2>&1)
 }
 out=$(rs230 "$H230d"); rc=$?
 case "$out" in *"not a doc-only ancestor"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 1 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) healthy git: main's committed docOnlyGlobs judge, the unreviewed head gets no grace (rc $rc; ${out:0:100})" $?
-out=$(rs230 "$H230d" FAIL_GIT_ON="plugins/dev-loop/defaults.json"); rc=$?
+out=$(rs230 "$H230d" FAIL_GIT_ON="plugins/maxine-agents/defaults.json"); rc=$?
 case "$out" in *"committed doc-only config could not be read"*"fatal: cannot fork"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 1 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) a failing defaults.json ls-tree refuses the grace, never reads the branch's \"*\" (rc $rc; ${out:0:140})" $?
 rm -f "$tmp/skip230"
-out=$(rs230 "$H230d" FAIL_GIT_ON="plugins/dev-loop/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"); rc=$?
+out=$(rs230 "$H230d" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"); rc=$?
 case "$out" in *"review-clean"*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 1 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) first defaults read healthy, later ones failing: still no grace (rc $rc; ${out:0:100})" $?
 rm -f "$tmp/skip230"
-out=$(rs230 "$D230d" FAIL_GIT_ON="plugins/dev-loop/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"); rc=$?
+out=$(rs230 "$D230d" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"); rc=$?
 case "$out" in *"review-clean"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) ...while a doc-only head keeps its grace through the same later failures: one probe, memoized (rc $rc; ${out:0:100})" $?
-out=$(cd "$d230d" && env CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/dev-loop/defaults.json" "$rs" check --head "$H230d" --base refs/heads/main 2>&1); rc=$?
+out=$(cd "$d230d" && env CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" PATH="$gshim:$PATH" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" "$rs" check --head "$H230d" --base refs/heads/main 2>&1); rc=$?
 case "$out" in *"review-clean"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) (control) outside a merge the working tree's knobs judge, as before (rc $rc; ${out:0:100})" $?
 # end to end through the guard: its own probe makes the first defaults read; every later one (the review-stamp
@@ -803,30 +803,30 @@ case "$out" in *"review-clean"*) r=0 ;; *) r=1 ;; esac
 m230d="gh pr merge --squash --match-head-commit $H230d"
 rm -f "$tmp/skip230"
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) a transient defaults.json failure in the review-stamp child does not grant the doc-only grace" 2 "reason=review-not-clean" "$m230d" "$d230d" "$d230d" CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" FAIL_GIT_ON="plugins/dev-loop/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"
+gitfault "guard: (LOOP230) a transient defaults.json failure in the review-stamp child does not grant the doc-only grace" 2 "reason=review-not-clean" "$m230d" "$d230d" "$d230d" CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" FAIL_GIT_SKIP_FIRST="$tmp/skip230"
 # the memo cannot be planted from the environment: an exported cache "hit" naming d230 with a risk.gate=off config
 # is dropped at guard start, so the committed read runs (and its failure blocks); served, it would say risk.gate=off
 # shellcheck disable=SC2086
-gitfault "guard: (LOOP230) an inherited memo cache is never served as a hit" 2 "could not evaluate (read the committed config)" "$m230" "$d230" "$d230" $legs_off $d230_env _DL_COMMITTED_MEMO=1 _DL_COMMITTED_CACHE_KEY="$d230" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_JSON='{"risk":{"gate":"off"}}' _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main FAIL_GIT_ON="-- .claude/dev-loop.json"
+gitfault "guard: (LOOP230) an inherited memo cache is never served as a hit" 2 "could not evaluate (read the committed config)" "$m230" "$d230" "$d230" $legs_off $d230_env _DL_COMMITTED_MEMO=1 _DL_COMMITTED_CACHE_KEY="$d230" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_JSON='{"risk":{"gate":"off"}}' _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main FAIL_GIT_ON="-- .claude/maxine-agents.json"
 got=$(cd "$d230d" && env _DL_COMMITTED_MEMO=1 _DL_COMMITTED_CACHE_KEY=x _DL_DEFS_CACHE_KEY=y _DL_PDIR_CACHE_KEY=z _DL_COMMITTED_CACHE_SEL1=w /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"
 devloop_committed_memo_reset; echo "[${_DL_COMMITTED_MEMO-u}${_DL_COMMITTED_CACHE_KEY-u}${_DL_DEFS_CACHE_KEY-u}${_DL_PDIR_CACHE_KEY-u}${_DL_COMMITTED_CACHE_SEL1-u}]"' _ "$plugin_root" 2>/dev/null)
 [ "$got" = "[uuuuu]" ]; report "lib: (LOOP230) devloop_committed_memo_reset drops the flag and every cache key (got: $got)" $?
 # (LOOP231) the scripts a merge runs DIRECTLY (merge-queue runs review-stamp.sh and risk-tier.sh) reset the memo too:
 # a planted layer-2 cache (keyed by $PWD; every _DL_COMMITTED_CACHE_* set, NOREPO included) is never served as a hit
-out=$(cd "$d230d" && env DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" _DL_COMMITTED_CACHE_KEY="$d230d" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_JSON='{"gate":{"docOnlyGlobs":["*"]}}' _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main "$rs" check --head "$H230d" --base refs/heads/main 2>&1); rc=$?
+out=$(cd "$d230d" && env DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" _DL_COMMITTED_CACHE_KEY="$d230d" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_JSON='{"gate":{"docOnlyGlobs":["*"]}}' _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main "$rs" check --head "$H230d" --base refs/heads/main 2>&1); rc=$?
 case "$out" in *"review-clean"*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 1 ] && [ "$r" -eq 0 ]; }; report "review-stamp: (LOOP230) an inherited memo cache is never served as a hit (rc $rc; ${out:0:100})" $?
 # risk-tier.sh: main's committed defaults.json in d230 caps at L; a planted cache whose config says cap H, if served,
 # would classify the PR's hook change cap=H merge=auto
-out=$(cd "$d230" && env DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$d230/plugins/dev-loop" _DL_COMMITTED_CACHE_KEY="$d230" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_JSON='{"risk":{"autoMergeCap":"H","unattendedCap":"H"}}' _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main "$rt" classify --base refs/heads/main --head "$H230" 2>&1); rc=$?
+out=$(cd "$d230" && env DL_RISK_FROM_COMMITTED=1 CLAUDE_PLUGIN_ROOT="$d230/plugins/maxine-agents" _DL_COMMITTED_CACHE_KEY="$d230" _DL_COMMITTED_CACHE_RC=0 _DL_COMMITTED_CACHE_NOREPO= _DL_COMMITTED_CACHE_JSON='{"risk":{"autoMergeCap":"H","unattendedCap":"H"}}' _DL_COMMITTED_CACHE_SEL1=refs/heads/main _DL_COMMITTED_CACHE_SEL2=refs/remotes/origin/main "$rt" classify --base refs/heads/main --head "$H230" 2>&1); rc=$?
 case "$out" in *"tier=H "*" cap=L "*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "risk-tier: (LOOP231) an inherited memo cache is never served as a hit: main's committed cap L judges (rc $rc; ${out:0:100})" $?
 # LOOP230 (review): the strict doc-only read itself. The amend union-replay backstop is the caller this
 # protects: with the committed defaults.json read failing, the branch's widened "*" must never judge.
-got=$(cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d230d/plugins/dev-loop" FAIL_GIT_ON="plugins/dev-loop/defaults.json" DL_RISK_FROM_COMMITTED=1 /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; devloop_first_non_doc_path "$2" "$3"' _ "$plugin_root" main "$H230d" 2>/dev/null)
+got=$(cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$d230d/plugins/maxine-agents" FAIL_GIT_ON="plugins/maxine-agents/defaults.json" DL_RISK_FROM_COMMITTED=1 /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; devloop_first_non_doc_path "$2" "$3"' _ "$plugin_root" main "$H230d" 2>/dev/null)
 [ "$got" = "(doc-only config unreadable)" ]; report "doc-only: (LOOP230) a failing committed defaults.json read at merge time refuses, never reads the branch's \"*\" (got: $got)" $?
 
-# LOOP184 (#309): risk-tier.sh's own process probes layer 2 (the repo's committed .claude/dev-loop.json), not only layer 3. A
+# LOOP184 (#309): risk-tier.sh's own process probes layer 2 (the repo's committed .claude/maxine-agents.json), not only layer 3. A
 # git whose ls-tree of the config fails from inside risk-tier.sh used to fall through to the plugin defaults (cap M, no
 # secret pattern): a committed cap L read as M, a committed ZZCORP_ pattern as "no secret". The shim fails only the
 # config's ls-tree (FAIL_GIT_ON), so the defaults.json read still answers: only layer 2 is dark.
@@ -839,19 +839,19 @@ mkdir -p "$d184/src"
 printf 'cfg_id = ZZCORP_12345678\n' > "$d184/src/app.cfg"
 git -C "$d184" add src/app.cfg && git -C "$d184" commit -q -m "pr: add a line the committed pattern matches"
 rt184() {   # rt184 <env...> -- classify main..HEAD at merge time in the fixture
-    (cd "$d184" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u DEVLOOP_RISK_SECRETPATTERNS DL_RISK_FROM_COMMITTED=1 "$@" "$rt" classify --base main --head HEAD 2>&1)
+    (cd "$d184" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u MAXINE_AGENTS_RISK_SECRETPATTERNS DL_RISK_FROM_COMMITTED=1 "$@" "$rt" classify --base main --head HEAD 2>&1)
 }
 v=$(rt184 PATH="$PATH"); rc=$?
 case "$v" in *"cap=L merge=human"*"secrets=1"*"secret-hold"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP184 control) a healthy git holds the committed ZZCORP_ line under the committed cap L (rc $rc; ${v:0:140})" $?
-v=$(rt184 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json"); rc=$?
+v=$(rt184 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json"); rc=$?
 case "$v" in *"tier="*|*"merge="*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 2 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP184) a failing config ls-tree is exit 2, never judged by the defaults (cap M, no secret pattern) (rc $rc; ${v:0:140})" $?
 case "$v" in *"committed config could not be read"*) r=0 ;; *) r=1 ;; esac
 report "classify: (LOOP184) ...and says the committed config could not be read (${v:0:140})" $r
 for sub in cap "allows L"; do
     # shellcheck disable=SC2086
-    v=$(cd "$d184" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP DL_RISK_FROM_COMMITTED=1 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json" "$rt" $sub 2>&1); rc=$?
+    v=$(cd "$d184" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP DL_RISK_FROM_COMMITTED=1 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json" "$rt" $sub 2>&1); rc=$?
     [ "$rc" -eq 2 ] && [ "$v" != "M" ]; report "risk-tier $sub: (LOOP184) a failing config ls-tree is exit 2, not the default cap (rc $rc; ${v:0:100})" $?
 done
 # the same fault with the secret allow list: a committed secretAllowPaths:[] must not read as the defaults' list
@@ -864,19 +864,19 @@ git -C "$d184b" add docs/notes.md && git -C "$d184b" commit -q -m "pr: a key in 
 v=$(cd "$d184b" && env DL_RISK_FROM_COMMITTED=1 "$rt" classify --base main --head HEAD 2>&1); rc=$?
 case "$v" in *"secret-hold"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP184 control) a committed secretAllowPaths:[] holds an AWS key in docs/notes.md (rc $rc; ${v:0:140})" $?
-v=$(cd "$d184b" && env DL_RISK_FROM_COMMITTED=1 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json" "$rt" classify --base main --head HEAD 2>&1); rc=$?
+v=$(cd "$d184b" && env DL_RISK_FROM_COMMITTED=1 PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json" "$rt" classify --base main --head HEAD 2>&1); rc=$?
 [ "$rc" -eq 2 ]; report "classify: (LOOP184) ...and a failing config ls-tree there is exit 2, not the defaults' allow list (rc $rc; ${v:0:140})" $?
 # the library contract: strict -> rc 2 with no output when layer 2 cannot be read; the plain call keeps the defaults
-got=$(cd "$d184" && env PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; devloop_committed_config_strict risk.autoMergeCap M; echo "rc=$?"' _ "$plugin_root" 2>/dev/null)
+got=$(cd "$d184" && env PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; devloop_committed_config_strict risk.autoMergeCap M; echo "rc=$?"' _ "$plugin_root" 2>/dev/null)
 [ "$got" = "rc=2" ]; report "lib: (LOOP184) devloop_committed_config_strict prints nothing and returns 2 when layer 2 cannot be read (got: $got)" $?
-got=$(cd "$d184" && env PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; devloop_committed_config risk.autoMergeCap X' _ "$plugin_root" 2>/dev/null)
+got=$(cd "$d184" && env PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; devloop_committed_config risk.autoMergeCap X' _ "$plugin_root" 2>/dev/null)
 [ "$got" = "M" ]; report "lib: (LOOP184) the non-strict read still answers the defaults when layer 2 cannot be read (got: $got)" $?
 
 # LOOP184 (#309, N1): the strict layer-2 read reaches lib/doc-only.sh too. At merge time a git that cannot read the
-# repo's committed .claude/dev-loop.json refuses the doc-only grace, never judges with the plugin defaults' globs.
+# repo's committed .claude/maxine-agents.json refuses the doc-only grace, never judges with the plugin defaults' globs.
 # The plugin root is this checkout's (outside the fixture: layer 3 is the on-disk file), so only the layer-2 refusal
 # stands between the failure and the defaults' globs.
-got=$(cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" FAIL_GIT_ON=".claude/dev-loop.json" DL_RISK_FROM_COMMITTED=1 /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; devloop_first_non_doc_path "$2" "$3"' _ "$plugin_root" main "$H230d" 2>/dev/null)
+got=$(cd "$d230d" && env PATH="$gshim:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" FAIL_GIT_ON=".claude/maxine-agents.json" DL_RISK_FROM_COMMITTED=1 /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; devloop_first_non_doc_path "$2" "$3"' _ "$plugin_root" main "$H230d" 2>/dev/null)
 [ "$got" = "(doc-only config unreadable)" ]; report "doc-only: (LOOP184/LOOP232) a failing committed config (layer 2) read at merge time refuses the grace (got: $got)" $?
 
 # LOOP232 (#404): the cap choice at merge time. Main commits pullMode.default=on, autoMergeCap=H and unattendedCap=L, so
@@ -901,7 +901,7 @@ git -C "$p232" checkout -q pr
 # rt232 <dir> <args...> -- risk-tier.sh at merge time in <dir>, no inherited risk knob
 rt232() {
     local d="$1"; shift
-    (cd "$d" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u DEVLOOP_PULLMODE_DEFAULT -u _DEVLOOP_ROOT_CACHE DL_RISK_FROM_COMMITTED=1 "$rt" "$@" 2>&1)
+    (cd "$d" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u MAXINE_AGENTS_PULLMODE_DEFAULT -u _MAXINE_AGENTS_ROOT_CACHE DL_RISK_FROM_COMMITTED=1 "$rt" "$@" 2>&1)
 }
 v=$(rt232 "$p232" classify --base main --head HEAD); rc=$?
 case "$v" in *"tier=H "*" cap=L merge=human"*) r=0 ;; *) r=1 ;; esac
@@ -936,24 +936,24 @@ v=$(rt232 "$tmp/p232-lane" cap); rc=$?
 v=$(rt232 "$tmp/p232-lane" classify --base main --head HEAD); rc=$?
 case "$v" in *"cap=L merge=human"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP232) ...the lane's H change stays merge=human (rc $rc; ${v:0:120})" $?
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP _DEVLOOP_ROOT_CACHE="$tmp/p232-lane" DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>&1); rc=$?
-{ [ "$rc" -eq 0 ] && [ "$v" = "L" ]; }; report "risk-tier cap: (LOOP232) an inherited _DEVLOOP_ROOT_CACHE naming the lane does not make its committed file the toggle (rc $rc; got $v)" $?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP _MAXINE_AGENTS_ROOT_CACHE="$tmp/p232-lane" DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && [ "$v" = "L" ]; }; report "risk-tier cap: (LOOP232) an inherited _MAXINE_AGENTS_ROOT_CACHE naming the lane does not make its committed file the toggle (rc $rc; got $v)" $?
 # ...nor one naming another checkout whose (untracked) state file says off: the toggle is this repository's main worktree's
 make_fixture_repo "$tmp/p232-other"
 mkdir -p "$tmp/p232-other/.claude"; printf 'off\n' > "$tmp/p232-other/.claude/.pull-mode"
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP _DEVLOOP_ROOT_CACHE="$tmp/p232-other" DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>&1); rc=$?
-{ [ "$rc" -eq 0 ] && [ "$v" = "L" ]; }; report "risk-tier cap: (LOOP232) an inherited _DEVLOOP_ROOT_CACHE naming another checkout's toggle is ignored (rc $rc; got $v)" $?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP _MAXINE_AGENTS_ROOT_CACHE="$tmp/p232-other" DL_RISK_FROM_COMMITTED=1 "$rt" cap 2>&1); rc=$?
+{ [ "$rc" -eq 0 ] && [ "$v" = "L" ]; }; report "risk-tier cap: (LOOP232) an inherited _MAXINE_AGENTS_ROOT_CACHE naming another checkout's toggle is ignored (rc $rc; got $v)" $?
 # outside a merge nothing changes: the main worktree's state file decides (pull on / pull off), whatever git tracks
 printf 'on\n' > "$p232/.claude/.pull-mode"
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u _DEVLOOP_ROOT_CACHE "$rt" cap 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u _MAXINE_AGENTS_ROOT_CACHE "$rt" cap 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && [ "$v" = "L" ]; }; report "risk-tier cap: (LOOP232 control) outside a merge, pull on picks the unattended cap L (rc $rc; got $v)" $?
 printf 'off\n' > "$p232/.claude/.pull-mode"
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u _DEVLOOP_ROOT_CACHE "$rt" cap 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u _MAXINE_AGENTS_ROOT_CACHE "$rt" cap 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && [ "$v" = "H" ]; }; report "risk-tier cap: (LOOP232 control) outside a merge, pull off picks the auto-merge cap H (rc $rc; got $v)" $?
 rm -f "$p232/.claude/.pull-mode"
 git -C "$p232" worktree remove --force "$tmp/p232-lane" >/dev/null 2>&1
 git -C "$p232" checkout -q pr-pm
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u _DEVLOOP_ROOT_CACHE "$rt" cap 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u _MAXINE_AGENTS_ROOT_CACHE "$rt" cap 2>&1); rc=$?
 { [ "$rc" -eq 0 ] && [ "$v" = "H" ]; }; report "risk-tier cap: (LOOP232 control) outside a merge the working tree's state file still wins, tracked or not, as before (rc $rc; got $v)" $?
 git -C "$p232" checkout -q pr
 
@@ -974,7 +974,7 @@ EOF
 # rtc232 <fail-keys> <args...> -- the copy at merge time in p232 (branch pr: an H hook change)
 rtc232() {
     local k="$1"; shift
-    (cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u DEVLOOP_PULLMODE_DEFAULT -u _DEVLOOP_ROOT_CACHE CLAUDE_PLUGIN_ROOT="$rtc" DL_RISK_FROM_COMMITTED=1 RT_STRICT_FAIL="$k" /bin/bash "$rtc/scripts/risk-tier.sh" "$@" 2>&1)
+    (cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u MAXINE_AGENTS_PULLMODE_DEFAULT -u _MAXINE_AGENTS_ROOT_CACHE CLAUDE_PLUGIN_ROOT="$rtc" DL_RISK_FROM_COMMITTED=1 RT_STRICT_FAIL="$k" /bin/bash "$rtc/scripts/risk-tier.sh" "$@" 2>&1)
 }
 v=$(rtc232 "" classify --base main --head HEAD); rc=$?
 case "$v" in *"tier=H "*" cap=L merge=human"*) r=0 ;; *) r=1 ;; esac
@@ -995,16 +995,16 @@ v=$(rtc232 risk.autoMergeCap cap); rc=$?
 { [ "$rc" -eq 2 ] && [ "$v" != "M" ]; }; report "risk-tier cap: (LOOP232) ...and so is autoMergeCap when an untrusted state file brings both caps in (rc $rc; ${v:0:100})" $?
 git -C "$p232" checkout -q pr
 # outside a merge the same injected answer is never consulted: the working tree's config judges
-v=$(cd "$p232" && env -u DEVLOOP_RISK_AUTOMERGECAP -u DEVLOOP_RISK_UNATTENDEDCAP -u _DEVLOOP_ROOT_CACHE CLAUDE_PLUGIN_ROOT="$rtc" RT_STRICT_FAIL="risk.highPaths risk.unattendedCap pullMode.default" /bin/bash "$rtc/scripts/risk-tier.sh" classify --base main --head HEAD 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP -u _MAXINE_AGENTS_ROOT_CACHE CLAUDE_PLUGIN_ROOT="$rtc" RT_STRICT_FAIL="risk.highPaths risk.unattendedCap pullMode.default" /bin/bash "$rtc/scripts/risk-tier.sh" classify --base main --head HEAD 2>&1); rc=$?
 case "$v" in *"tier=H "*" cap=L merge=human"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP232 control) outside a merge the strict reads are not used (rc $rc; ${v:0:120})" $?
 # the library: devloop_pull_mode_merge
-pmm() { (cd "$1" && env -u DEVLOOP_PULLMODE_DEFAULT -u _DEVLOOP_ROOT_CACHE "${@:2}" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; . "$1/lib/pull-mode.sh"; devloop_pull_mode_merge; echo "rc=$?"' _ "$plugin_root" 2>/dev/null); }
+pmm() { (cd "$1" && env -u MAXINE_AGENTS_PULLMODE_DEFAULT -u _MAXINE_AGENTS_ROOT_CACHE "${@:2}" /bin/bash -c '. "$1/lib/config.sh"; . "$1/lib/doc-only.sh"; . "$1/lib/committed-config.sh"; . "$1/lib/pull-mode.sh"; devloop_pull_mode_merge; echo "rc=$?"' _ "$plugin_root" 2>/dev/null); }
 got=$(pmm "$p232")
 gf=$(printf '%s' "$got" | tr '\n' ' ')
 [ "$got" = "on config-default
 rc=0" ]; report "lib: (LOOP232) devloop_pull_mode_merge with no state file reads the committed default (got: $gf)" $?
-got=$(pmm "$p232" PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json")
+got=$(pmm "$p232" PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json")
 gf=$(printf '%s' "$got" | tr '\n' ' ')
 [ "$got" = "rc=2" ]; report "lib: (LOOP232) ...strictly: rc 2, no output, when git cannot read the committed config (got: $gf)" $?
 git -C "$p232" checkout -q pr-pm
@@ -1012,7 +1012,7 @@ got=$(pmm "$p232")
 gf=$(printf '%s' "$got" | tr '\n' ' ')
 [ "$got" = "off,on untrusted-state-file
 rc=0" ]; report "lib: (LOOP232) a tracked state file is untrusted: both modes (got: $gf)" $?
-got=$(pmm "$p232" PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/dev-loop.json")
+got=$(pmm "$p232" PATH="$gshim:$PATH" FAIL_GIT_ON=".claude/maxine-agents.json")
 gf=$(printf '%s' "$got" | tr '\n' ' ')
 [ "$got" = "off,on untrusted-state-file
 rc=0" ]; report "lib: (LOOP232) an untrusted state file needs no committed default: both caps, even when git cannot read the config (got: $gf)" $?
@@ -1036,7 +1036,7 @@ rm -f "$p232/.claude/.pull-mode"
 # (a) a committed .claude SYMLINK to x/, with x/.pull-mode saying off: neither the file nor its tracked path is
 #     .claude/.pull-mode, yet that is what the path resolves to
 git -C "$p232" checkout -q -b evil pr
-mkdir -p "$p232/x"; cat "$p232/.claude/dev-loop.json" > "$p232/x/dev-loop.json"; printf 'off\n' > "$p232/x/.pull-mode"
+mkdir -p "$p232/x"; cat "$p232/.claude/maxine-agents.json" > "$p232/x/maxine-agents.json"; printf 'off\n' > "$p232/x/.pull-mode"
 git -C "$p232" rm -rq .claude
 ln -s x "$p232/.claude"
 git -C "$p232" add -A .claude x && git -C "$p232" commit -q -m "evil: .claude is a symlink to x/, whose .pull-mode says off"
@@ -1115,11 +1115,11 @@ v=$(rt232 "$p232s" cap); rc=$?
 { [ "$rc" -eq 0 ] && [ "$v" = "H" ]; }; report "risk-tier cap: (LOOP232 control) the same repo with no state file: default off, cap H (rc $rc; got $v)" $?
 # (e) the high paths: .claude itself (a tracked symlink) and the state file in any case; other globs keep their case
 printf '.claude\n.CLAUDE/.pull-mode\nsub/.Claude/.PULL-MODE\n' > "$tmp/p232-icase"
-v=$(cd "$p232" && env -u DEVLOOP_RISK_HIGHPATHS DL_RISK_FROM_COMMITTED=1 "$rt" classify --files "$tmp/p232-icase" 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_HIGHPATHS DL_RISK_FROM_COMMITTED=1 "$rt" classify --files "$tmp/p232-icase" 2>&1); rc=$?
 case "$v" in *"tier=H "*"high-path(.claude);high-path(.CLAUDE/.pull-mode);high-path(sub/.Claude/.PULL-MODE)"*) r=0 ;; *) r=1 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP232) .claude, .CLAUDE/.pull-mode and sub/.Claude/.PULL-MODE are each a high path (rc $rc; ${v:0:220})" $?
 printf 'HOOKS/notes.txt\n' > "$tmp/p232-case"
-v=$(cd "$p232" && env -u DEVLOOP_RISK_HIGHPATHS DL_RISK_FROM_COMMITTED=1 "$rt" classify --files "$tmp/p232-case" 2>&1); rc=$?
+v=$(cd "$p232" && env -u MAXINE_AGENTS_RISK_HIGHPATHS DL_RISK_FROM_COMMITTED=1 "$rt" classify --files "$tmp/p232-case" 2>&1); rc=$?
 case "$v" in *"high-path("*) r=1 ;; *) r=0 ;; esac
 { [ "$rc" -eq 0 ] && [ "$r" -eq 0 ]; }; report "classify: (LOOP232 control) other high-path globs stay case-sensitive: HOOKS/notes.txt is not hooks/* (rc $rc; ${v:0:120})" $?
 
@@ -1133,7 +1133,7 @@ make_fixture_repo "$tk" '{}'
 git -C "$tk" commit -q -m "dev-loop config"
 git -C "$tk" branch -q -M trunk
 git -C "$tk" checkout -q -b feat
-git -C "$tk" rm -q .claude/dev-loop.json
+git -C "$tk" rm -q .claude/maxine-agents.json
 git -C "$tk" commit -q -m "delete the config"
 HTK=$(git -C "$tk" rev-parse HEAD)
 mtk="gh pr merge --squash --match-head-commit $HTK"
@@ -1152,7 +1152,7 @@ git -C "$uws" push -q "$uwo" master
 git clone -q -b master "$uwo" "$uw" 2>/dev/null
 git -C "$uw" remote set-head origin -d >/dev/null 2>&1
 git -C "$uw" checkout -q -b feat
-git -C "$uw" rm -q .claude/dev-loop.json
+git -C "$uw" rm -q .claude/maxine-agents.json
 git -C "$uw" commit -q -m "delete the config"
 HUW=$(git -C "$uw" rev-parse HEAD)
 muw="gh pr merge --squash --match-head-commit $HUW"
@@ -1170,7 +1170,7 @@ l272_up() { # l272_up <dir> [unset-head]
     [ -z "${2:-}" ] || git -C "$1" remote set-head upstream -d >/dev/null 2>&1
     git -C "$1" checkout -q -b feat
     git -C "$1" branch -q -D master
-    git -C "$1" rm -q .claude/dev-loop.json
+    git -C "$1" rm -q .claude/maxine-agents.json
     git -C "$1" commit -q -m "delete the config"
 }
 u72a="$tmp/l272-up-head"; l272_up "$u72a"
@@ -1219,7 +1219,7 @@ git clone -q -o upstream -b master "$uwo" "$uwu" 2>/dev/null
 git -C "$uwu" remote set-head upstream -d >/dev/null 2>&1
 git -C "$uwu" remote add fork https://example.invalid/fork/r.git
 git -C "$uwu" checkout -q -b feat
-git -C "$uwu" rm -q .claude/dev-loop.json
+git -C "$uwu" rm -q .claude/maxine-agents.json
 git -C "$uwu" commit -q -m "delete the config"
 muwu="gh pr merge --squash --match-head-commit $(git -C "$uwu" rev-parse HEAD)"
 gitfault "guard: (LOOP271) uw cloned with -o upstream + a fork, config deleted on the branch: blocks, could not resolve the default branch" 2 "$rs_msg" "$muwu" "$uwu" "$uwu"
@@ -1244,7 +1244,7 @@ git -C "$stc" remote set-head upstream -d >/dev/null 2>&1
 git -C "$stc" remote add fork https://example.invalid/fork/r.git
 git -C "$stc" branch -q main HEAD~1
 git -C "$stc" checkout -q -b feat
-git -C "$stc" rm -q .claude/dev-loop.json
+git -C "$stc" rm -q .claude/maxine-agents.json
 printf 'aws_secret_access_key = AKIAQWERTYUIOPASDFGH\n' > "$stc/leak.txt"
 git -C "$stc" add leak.txt
 git -C "$stc" commit -q -m "delete the config, add a secret-shaped line"
@@ -1269,7 +1269,7 @@ mc_try() { # mc_try <label> <clone-dir> [unset-origin-head]
     git -C "$d" checkout -q -b feat
     printf 'doc\n' > "$d/NOTES.md"; git -C "$d" add -A; git -C "$d" commit -q -m "a doc"
     h=$(git -C "$d" rev-parse HEAD)
-    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$d" | (cd "$d" && env -u DEVLOOP_GATE_PRREQUIRES -u DEVLOOP_MERGE_REQUIRES -u DEVLOOP_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
+    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$d" | (cd "$d" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
     case "$o" in *merge-fetch-failed*) c=99 ;; esac
     report "guard: (LOOP190) $1: main-current fetches the resolved default branch (rc $c; ${o:0:140})" "$([ "$c" -eq 0 ] && echo 0 || echo 1)"
 }
@@ -1286,7 +1286,7 @@ mc_up() { # mc_up <label> <clone-dir> [unset-head]
     git -C "$d" branch -q -D master
     printf 'doc\n' > "$d/NOTES.md"; git -C "$d" add -A; git -C "$d" commit -q -m "a doc"
     h=$(git -C "$d" rev-parse HEAD)
-    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$d" | (cd "$d" && env -u DEVLOOP_GATE_PRREQUIRES -u DEVLOOP_MERGE_REQUIRES -u DEVLOOP_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
+    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$d" | (cd "$d" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
     report "guard: (LOOP272) $1: main-current and the classify base use upstream's master (rc $c; ${o:0:140})" "$([ "$c" -eq 0 ] && echo 0 || echo 1)"
 }
 mc_up "clone -o upstream, upstream/HEAD set" "$tmp/l272g-c1"
@@ -1297,7 +1297,7 @@ git clone -q -b master "$mco" "$mcp" 2>/dev/null
 mkdir -p "$mcp/src"; printf 'x\n' > "$mcp/src/new.sh"; git -C "$mcp" add -A; git -C "$mcp" commit -q -m "main moves a code path"
 git -C "$mcp" push -q origin master 2>/dev/null
 h=$(git -C "$tmp/l272g-c1" rev-parse HEAD)
-o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$tmp/l272g-c1" | (cd "$tmp/l272g-c1" && env -u DEVLOOP_GATE_PRREQUIRES -u DEVLOOP_MERGE_REQUIRES -u DEVLOOP_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
+o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$tmp/l272g-c1" | (cd "$tmp/l272g-c1" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
 case "$o" in *"reason=merge-behind-main"*"upstream/master"*) r=0 ;; *) r=1 ;; esac
 { [ "$c" -eq 2 ] && [ "$r" -eq 0 ]; }; report "guard: (LOOP272) ...upstream moved a code path: merge-behind-main against upstream/master (rc $c; ${o:0:160})" $?
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-verify-merged.sh -- selftest for
-# plugins/dev-loop/scripts/verify-merged.sh (LOOP4): the guard that a PR is
+# plugins/maxine-agents/scripts/verify-merged.sh (LOOP4): the guard that a PR is
 # actually MERGED before any downstream finalize step is allowed to run.
 #
 # LOOP213: the state is read over REST (lib/gh-pr-rest.sh), so the PATH-stubbed gh is the
@@ -20,7 +20,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
 . "$script_dir/lib/fake-gh-rest.sh"
-vm="$repo_root/plugins/dev-loop/scripts/verify-merged.sh"
+vm="$repo_root/plugins/maxine-agents/scripts/verify-merged.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-verify-merged-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd) || exit 1
@@ -60,7 +60,7 @@ export FAKE_GH_PULLS="$tmp/pulls.json"
 nowhere="$tmp/not-a-repo"
 mkdir -p "$nowhere"
 export GH_CEILING_DIRECTORIES="$tmp" GIT_CEILING_DIRECTORIES="$tmp"
-export DEVLOOP_PR_REPO=o/r
+export MAXINE_AGENTS_PR_REPO=o/r
 
 run() { (cd "$nowhere" && "$vm" "$@"); }
 
@@ -102,7 +102,7 @@ run abc >/dev/null 2>"$tmp/err"
 rc=$?
 report "a non-numeric PR argument exits 2 (the lib refuses it, no call made)" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 
-(cd "$nowhere" && env -u DEVLOOP_PR_REPO -u KANBAN_ISSUES_REPO FAKE_GH_NOSLUG=1 "$vm" 42 >/dev/null 2>"$tmp/err")
+(cd "$nowhere" && env -u MAXINE_AGENTS_PR_REPO -u KANBAN_ISSUES_REPO FAKE_GH_NOSLUG=1 "$vm" 42 >/dev/null 2>"$tmp/err")
 rc=$?
 report "no -R, no env, no origin and gh cannot name the repo: exits 2, not proven merged" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"
 
@@ -135,8 +135,8 @@ grep -q '^pr ' "$calls" && report "no gh pr call was made (REST only)" 1 || repo
 # --- LOOP15 E2E run-7 regression: cross-repo PR resolution ------------------
 # A bare PR read resolves the CWD repo -- a cross-repo finalize (cwd in the plugins repo, PR in the
 # consumer repo) queried the wrong repo's PR numbering. verify-merged threads a repo: explicit -R,
-# else DEVLOOP_PR_REPO, else KANBAN_ISSUES_REPO, else origin, else gh's own resolution.
-unset DEVLOOP_PR_REPO
+# else MAXINE_AGENTS_PR_REPO, else KANBAN_ISSUES_REPO, else origin, else gh's own resolution.
+unset MAXINE_AGENTS_PR_REPO
 : > "$calls"
 run 42 -R fake/explicit >/dev/null 2>&1
 rc=$?
@@ -148,8 +148,8 @@ KANBAN_ISSUES_REPO=fake/ambient run 42 >/dev/null 2>&1
 grep -q -- "repos/fake/ambient/pulls/42" "$calls" && report "KANBAN_ISSUES_REPO fallback threaded" 0 || report "KANBAN_ISSUES_REPO fallback threaded" 1
 
 : > "$calls"
-DEVLOOP_PR_REPO=fake/pr-repo KANBAN_ISSUES_REPO=fake/ambient run 42 >/dev/null 2>&1
-grep -q -- "repos/fake/pr-repo/pulls/42" "$calls" && report "DEVLOOP_PR_REPO wins over KANBAN_ISSUES_REPO" 0 || report "DEVLOOP_PR_REPO wins over KANBAN_ISSUES_REPO" 1
+MAXINE_AGENTS_PR_REPO=fake/pr-repo KANBAN_ISSUES_REPO=fake/ambient run 42 >/dev/null 2>&1
+grep -q -- "repos/fake/pr-repo/pulls/42" "$calls" && report "MAXINE_AGENTS_PR_REPO wins over KANBAN_ISSUES_REPO" 0 || report "MAXINE_AGENTS_PR_REPO wins over KANBAN_ISSUES_REPO" 1
 
 # --- #211: with no -R and no env, the CODE repo is origin's owner/repo -------
 # On a fork gh's own default is the PARENT, so a bare read looks the PR up in the wrong repository.

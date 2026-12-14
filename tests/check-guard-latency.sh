@@ -33,7 +33,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -135,7 +135,7 @@ fail=$((fail + $?))
 work="$tmp/work"
 make_fixture_repo "$work" '{}'
 git -C "$work" commit -q -m "dev-loop config"
-legs="DEVLOOP_GATE_PRREQUIRES=[] DEVLOOP_MERGE_CICHECKS=off"
+legs="MAXINE_AGENTS_GATE_PRREQUIRES=[] MAXINE_AGENTS_MERGE_CICHECKS=off"
 guard() { # guard <command-file> [env...] -- the command is read from a file (it is large)
     local f="$1"; shift
     python3 -c 'import json,sys; sys.stdout.write(json.dumps({"tool_input": {"command": open(sys.argv[1]).read()}, "cwd": sys.argv[2]}))' "$f" "$work" \
@@ -199,7 +199,7 @@ workc="$tmp/workc"
 make_fixture_repo "$workc" '{"enabled": true}' >/dev/null 2>&1
 git -C "$workc" commit -q -m "dev-loop config"
 git -C "$workc" checkout -q -b drop-config
-git -C "$workc" rm -q .claude/dev-loop.json
+git -C "$workc" rm -q .claude/maxine-agents.json
 git -C "$workc" commit -q -m "drop the config"
 python3 -c 'import sys; open(sys.argv[1], "w").write("gh pr merge 5 -R o/adopted --squash --body \x27" + "x" * 40000 + "\x27")' "$tmp/big-named.cmd"
 GRT_PROC_CWD="$workc" timed_guard "$tmp/big-named.cmd" "$plain"
@@ -220,7 +220,7 @@ GRT_PROC_CWD="$workc" timed_guard "$tmp/sub-k65.cmd" "$plain"
 { [ "$rc" -eq 0 ] && under_cpu 5; }
 r=$?; report "guard: a subscript past the 64-item bound fails fast and names nothing, in an adopted session (rc $rc; cpu: $cpu; ${out:0:80})" $r
 # shellcheck disable=SC2086
-timed_guard "$tmp/big-merge.cmd" "$work" $legs DEVLOOP_RISK_GATE=off
+timed_guard "$tmp/big-merge.cmd" "$work" $legs MAXINE_AGENTS_RISK_GATE=off
 { [ "$rc" -eq 0 ] && [ -z "$out" ]; }
 r=$?; report "guard: risk.gate=off lets it through (rc $rc; ${out:0:80})" $r
 # the run-dir parse is per segment: an over-cap command dense in segments is not parsed either -- in an
@@ -286,7 +286,7 @@ done
 mkdir -p "$work/sub"
 printf '%s\ncd sub && gh pr merge 5\n' "$pad" > "$tmp/cd-sub.cmd"
 # shellcheck disable=SC2086
-timed_guard "$tmp/cd-sub.cmd" "$work" $legs DEVLOOP_RISK_GATE=off
+timed_guard "$tmp/cd-sub.cmd" "$work" $legs MAXINE_AGENTS_RISK_GATE=off
 { [ "$rc" -eq 0 ] && [ -z "$out" ]; }
 r=$?; report "guard: risk.gate=off lets an over-cap merge that cds within the adopted repo through (rc $rc; ${out:0:90})" $r
 printf '%s\nsource ./env.sh; gh pr merge 5\n' "$pad" > "$tmp/source-merge.cmd"
@@ -398,7 +398,7 @@ r=$?; report "fetch: an operator's core.sshCommand is used as set, no BatchMode 
 : > "$tmp/ssh.log"
 SECONDS=0
 # shellcheck disable=SC2086
-out=$(guard "$tmp/merge.cmd" $legs 'DEVLOOP_MERGE_REQUIRES=["head-pinned"]' PATH="$stub:$PATH"); rc=$?
+out=$(guard "$tmp/merge.cmd" $legs 'MAXINE_AGENTS_MERGE_REQUIRES=["head-pinned"]' PATH="$stub:$PATH"); rc=$?
 took=$SECONDS
 { [ "$rc" -eq 2 ] && [ "$took" -lt 20 ] && grep -qx batch "$tmp/ssh.log" && ! grep -q prompted "$tmp/ssh.log"; }
 r=$?; report "base lookup: ls-remote runs with BatchMode=yes and fails at once (rc $rc, ${took}s, ssh: $(tr '\n' ' ' < "$tmp/ssh.log"); $(printf '%s' "$out" | head -1 | cut -c1-100))" $r

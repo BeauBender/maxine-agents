@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-resolve-link.sh -- selftest for
-# plugins/dev-loop/lib/resolve-link.sh (LOOP32), the one place that answers
+# plugins/maxine-agents/lib/resolve-link.sh (LOOP32), the one place that answers
 # "where does this symlink chain physically end?" for adopt-apply.sh (is
 # CLAUDE.md a link out of the repo?) and init-generate.sh (would an
 # AGENTS.md -> CLAUDE.md bridge loop?).
@@ -17,7 +17,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-lib="$repo_root/plugins/dev-loop/lib/resolve-link.sh"
+lib="$repo_root/plugins/maxine-agents/lib/resolve-link.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
 fails=0

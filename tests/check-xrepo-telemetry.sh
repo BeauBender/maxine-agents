@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-xrepo-telemetry.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-xrepo-telemetry.sh -- selftest for plugins/maxine-agents/scripts/
 # xrepo-telemetry.sh (LOOP14): fixture repos.list + 2 fixture repos' JSONL
 # telemetry -> per-repo intervention counts, the XREPO cross-repo
 # recurrence flag on a shared class, the absent-registry notice, and the
@@ -10,8 +10,8 @@
 # pass still has git/awk/sed/coreutils, only jq is truly absent).
 #
 # Hermetic: every JSONL fixture lives under a throwaway scratch dir; the
-# real ~/.claude/dev-loop/repos.list and any real repo's .claude/*.jsonl
-# are never read (DEVLOOP_REPOS_LIST override throughout).
+# real ~/.claude/maxine-agents/repos.list and any real repo's .claude/*.jsonl
+# are never read (MAXINE_AGENTS_REPOS_LIST override throughout).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process
 # substitution, no ${var^^}. Deliberately no `set -e` -- `set -u` still
@@ -20,7 +20,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 xrepo="$plugin_root/scripts/xrepo-telemetry.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -103,7 +103,7 @@ printf '%s\n%s\n' "$repo_a" "$repo_b" > "$repos_list"
 # T1 (jq fast path) -- per-repo counts, carded-rate, XREPO flag, escalation
 # rate, always exit 0.
 # =============================================================================
-out=$(DEVLOOP_REPOS_LIST="$repos_list" "$xrepo" 2>&1); rc=$?
+out=$(MAXINE_AGENTS_REPOS_LIST="$repos_list" "$xrepo" 2>&1); rc=$?
 report "T1: exits 0" "$rc"
 
 case "$out" in
@@ -144,7 +144,7 @@ esac
 # =============================================================================
 # T2 -- --since filters out everything (future cutoff)
 # =============================================================================
-out2=$(DEVLOOP_REPOS_LIST="$repos_list" "$xrepo" --since 2099-01-01T00:00:00Z 2>&1); rc2=$?
+out2=$(MAXINE_AGENTS_REPOS_LIST="$repos_list" "$xrepo" --since 2099-01-01T00:00:00Z 2>&1); rc2=$?
 report "T2: --since (future cutoff) still exits 0" "$rc2"
 case "$out2" in
     *"total=0"*) report "T2: --since future cutoff filters interventions to zero" 0 ;;
@@ -154,7 +154,7 @@ esac
 # =============================================================================
 # T3 -- missing registry: one-line notice, exit 0 (never a gate)
 # =============================================================================
-out3=$(DEVLOOP_REPOS_LIST="$tmp/does-not-exist.list" "$xrepo" 2>&1); rc3=$?
+out3=$(MAXINE_AGENTS_REPOS_LIST="$tmp/does-not-exist.list" "$xrepo" 2>&1); rc3=$?
 report "T3: missing registry exits 0" "$rc3"
 case "$out3" in
     *"no registry"*) report "T3: missing registry prints a one-line notice" 0 ;;
@@ -167,7 +167,7 @@ esac
 # =============================================================================
 ghost_list="$tmp/ghost.list"
 printf '%s\n%s\n' "$tmp/does-not-exist-repo" "$repo_a" > "$ghost_list"
-out4=$(DEVLOOP_REPOS_LIST="$ghost_list" "$xrepo" 2>&1); rc4=$?
+out4=$(MAXINE_AGENTS_REPOS_LIST="$ghost_list" "$xrepo" 2>&1); rc4=$?
 report "T4: a stale (nonexistent) registered root still exits 0" "$rc4"
 case "$out4" in
     *SKIPPED*) report "T4: stale root reported SKIPPED, not fatal" 0 ;;
@@ -189,7 +189,7 @@ else
     report "T5 setup: shim genuinely excludes jq" 0
 fi
 
-out5=$(PATH="$no_jq_bin" DEVLOOP_REPOS_LIST="$repos_list" /bin/bash "$xrepo" 2>&1); rc5=$?
+out5=$(PATH="$no_jq_bin" MAXINE_AGENTS_REPOS_LIST="$repos_list" /bin/bash "$xrepo" 2>&1); rc5=$?
 report "T5: no-jq fallback path exits 0" "$rc5"
 case "$out5" in
     *"repo-a: owner-correction=1 post-block-workaround=1 manual-surgery=1 other=0 total=3 carded-rate=66% (2/3)"*)
@@ -206,7 +206,7 @@ esac
 # T6 -- mktemp failure (LOOP219): still a report, never a gate -> exit 0 with a
 # notice on stderr, and no fallback to a predictable temp name.
 # =============================================================================
-out6=$(TMPDIR=/nonexistent/x DEVLOOP_REPOS_LIST="$repos_list" "$xrepo" 2>&1 >/dev/null); rc6=$?
+out6=$(TMPDIR=/nonexistent/x MAXINE_AGENTS_REPOS_LIST="$repos_list" "$xrepo" 2>&1 >/dev/null); rc6=$?
 report "T6: mktemp failure still exits 0 (never a gate)" "$rc6"
 case "$out6" in
     *"cannot create a private temp file"*) report "T6: mktemp failure prints the notice on stderr" 0 ;;

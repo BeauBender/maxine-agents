@@ -68,7 +68,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-spec="$repo_root/plugins/dev-loop/docs/config-spec.md"
+spec="$repo_root/plugins/maxine-agents/docs/config-spec.md"
 
 fail=0
 
@@ -109,7 +109,7 @@ _dcc_reg_sed='s/^[[:space:]]*#[[:space:]]*devloop-config-key:[[:space:]]*//p'
 # reads), its prose quotes devloop_config calls, and it is not a call site.
 _dcc_files() {
     find "$repo_root/plugins" -type f -not -path '*/node_modules/*' \
-        -not -path "$repo_root/plugins/dev-loop/docs/config-spec.md" 2>/dev/null | LC_ALL=C sort
+        -not -path "$repo_root/plugins/maxine-agents/docs/config-spec.md" 2>/dev/null | LC_ALL=C sort
 }
 
 # _dcc_documented <key> -- rc 0 iff docs/config-spec.md documents <key>.
@@ -427,9 +427,9 @@ EOF
 # REAL files, so a rewording of the real prose/usage surfaces here too.)
 _dcc_esc_selftest() {
     local t="$1" ec mt orch n=0 d
-    ec="$repo_root/plugins/dev-loop/scripts/escalate-card.sh"
-    mt="$repo_root/plugins/dev-loop/scripts/model-telemetry.sh"
-    orch="$repo_root/plugins/dev-loop/commands/orchestrate.md"
+    ec="$repo_root/plugins/maxine-agents/scripts/escalate-card.sh"
+    mt="$repo_root/plugins/maxine-agents/scripts/model-telemetry.sh"
+    orch="$repo_root/plugins/maxine-agents/commands/orchestrate.md"
     # _dcc_case <label> <want-fragment|""> <which: ec|mt|orch|append|skill> <sed-or-text>
     # (append = add a line to the orchestrate.md copy; skill = write a
     # SKILL.md fixture holding just that line, scanned as a further doc)
@@ -491,9 +491,9 @@ trap 'rm -rf "${_dcc_esc_tmp:?}"' EXIT
 _dcc_esc_docs=$(find "$repo_root/plugins" -type f \( -path '*/commands/*.md' -o -path '*/skills/*/SKILL.md' \) 2>/dev/null | LC_ALL=C sort)
 _dcc_esc_out=$(
     _dcc_escalation_pass \
-        "$repo_root/plugins/dev-loop/scripts/escalate-card.sh" \
-        "$repo_root/plugins/dev-loop/scripts/model-telemetry.sh" \
-        "$repo_root/plugins/dev-loop/commands/orchestrate.md" \
+        "$repo_root/plugins/maxine-agents/scripts/escalate-card.sh" \
+        "$repo_root/plugins/maxine-agents/scripts/model-telemetry.sh" \
+        "$repo_root/plugins/maxine-agents/commands/orchestrate.md" \
         $_dcc_esc_docs
     _dcc_esc_selftest "$_dcc_esc_tmp"
 )

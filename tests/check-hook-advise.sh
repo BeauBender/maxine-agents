@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-hook-advise.sh -- selftest for plugins/dev-loop/lib/hook-advise.sh and for the hooks that use it
+# tests/check-hook-advise.sh -- selftest for plugins/maxine-agents/lib/hook-advise.sh and for the hooks that use it
 # (LOOP257, #453). The hooks reference says "Claude never sees stderr from a hook that exits 0", so a
 # non-blocking note for the agent is JSON on stdout (hookSpecificOutput.additionalContext), exit 0.
 #
@@ -17,7 +17,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 lib="$plugin_root/lib/hook-advise.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 . "$script_dir/lib/fixture-repo.sh"
@@ -61,7 +61,7 @@ valid_json() {
 }
 
 [ -f "$lib" ] || { report "lib/hook-advise.sh exists" 1; exit 1; }
-# shellcheck source=../plugins/dev-loop/lib/hook-advise.sh
+# shellcheck source=../plugins/maxine-agents/lib/hook-advise.sh
 . "$lib"
 
 # --- 1. the helper ----------------------------------------------------------

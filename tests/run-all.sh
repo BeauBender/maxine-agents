@@ -3,7 +3,7 @@
 # tests/check-*.sh selftest (LC_ALL=C-sorted, so ordering is deterministic
 # across machines/locales), runs each under EXPLICIT /bin/bash, and prints
 # a per-check pass/fail line with timing plus a final summary. This is the repo's gate, enforced locally
-# (`.claude/dev-loop.json` gate.test; the release runs from merge.postMerge).
+# (`.claude/maxine-agents.json` gate.test; the release runs from merge.postMerge).
 # The Actions workflow (.github/workflows/tests.yml) also invokes this, but
 # GitHub Actions is disabled on this repo, so CI does not run it. The public repository's
 # workflow, kept here as publish/ci.yml, runs it in slices (RUN_ALL_SHARD).
@@ -13,7 +13,7 @@
 # against a fixture instead of the real suite.
 #
 # RUN_ALL_CHECK_TIMEOUT (seconds, default 3000, 1..86400) is the wall ceiling of ONE check (LOOP335): a check
-# that outlives it is killed with its whole process group (plugins/dev-loop/lib/bounded.sh: TERM,
+# that outlives it is killed with its whole process group (plugins/maxine-agents/lib/bounded.sh: TERM,
 # then KILL; a spinning grandchild such as a hook goes too), reported `FAIL  <check>  (TIMEOUT
 # after Ns)`, counted as a failure, and the run goes on to the next check. A hook spinning on a
 # 70 KB input stalled an unattended gate ~8 h with nothing reporting it. The default is about 3x
@@ -84,11 +84,11 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 # now lives in tests/lib/hermetic-git.sh (LOOP64) so every check gets it
 # whether run standalone or via this runner -- source it here too, so the
 # runner's own process (and everything it execs) is hermetic from the start.
-. "$script_dir/lib/hermetic-git.sh"   # sourcing it also drops every exported _DEVLOOP_* cache a caller handed us
+. "$script_dir/lib/hermetic-git.sh"   # sourcing it also drops every exported _MAXINE_AGENTS_* cache a caller handed us
 # ---------------------------------------------------------------------------
 
 # the time box (TERM then KILL of the check's process group); fail closed when it is missing
-. "$script_dir/../plugins/dev-loop/lib/bounded.sh" || { echo "run-all: cannot source plugins/dev-loop/lib/bounded.sh" >&2; exit 2; }
+. "$script_dir/../plugins/maxine-agents/lib/bounded.sh" || { echo "run-all: cannot source plugins/maxine-agents/lib/bounded.sh" >&2; exit 2; }
 
 usage() { echo "run-all: $1" >&2; exit 2; }
 

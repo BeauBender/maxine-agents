@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-cleanup-agent-worktrees.sh -- selftest for
-# plugins/dev-loop/hooks/cleanup-agent-worktrees.sh (LOOP6, SubagentStop).
+# plugins/maxine-agents/hooks/cleanup-agent-worktrees.sh (LOOP6, SubagentStop).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
 # no ${var^^}. `set -u` only.
@@ -8,7 +8,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/cleanup-agent-worktrees.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -30,7 +30,7 @@ report() {
 [ -x "$hook" ] || report "cleanup-agent-worktrees.sh is executable" 1
 
 # ===========================================================================
-# 1. On-switch: no dev-loop.json -> exit 0, zero output, no worktree touched.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output, no worktree touched.
 # ===========================================================================
 work="$tmp/work"
 make_fixture_repo "$work"
@@ -38,7 +38,7 @@ mkdir -p "$work/.claude/worktrees"
 git -C "$work" worktree add -q -b worktree-agent-q1 "$work/.claude/worktrees/agent-q1" >/dev/null 2>&1
 out=$(printf '{"agent_id":"q1"}' | (cd "$work" && "$hook") 2>&1)
 rc=$?
-report "on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 report "on-switch: worktree left untouched" "$([ -d "$work/.claude/worktrees/agent-q1" ] && echo 0 || echo 1)"
 

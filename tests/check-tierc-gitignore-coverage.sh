@@ -3,7 +3,7 @@
 # "a selftest asserting every hook-written tier-c path falls inside an
 # ensured pattern". Static consistency guard between what tier-c writers
 # actually WRITE under .claude/. and the PATTERN set
-# plugins/dev-loop/scripts/init-generate.sh ensures in a consumer's
+# plugins/maxine-agents/scripts/init-generate.sh ensures in a consumer's
 # .gitignore (.claude/.*.log, .claude/.*.jsonl, .claude/.*.tsv, plus the
 # literal .claude/.pull-mode / .claude/.expected-branch /
 # .claude/.iteration-blocked / .claude/worktrees/ / .claude/.pr-checks/ /
@@ -11,7 +11,7 @@
 # incident exposed (a new tier-c path landing without a matching gitignore
 # entry dirties every consumer's tree on its very first run). Two writer
 # classes, two mining passes below: plugins/*/hooks/*.sh scripts (pass 1),
-# and plugins/dev-loop/commands/*.md docs that instruct the SESSION to
+# and plugins/maxine-agents/commands/*.md docs that instruct the SESSION to
 # write a sentinel directly, no hook script ever touching the path (pass
 # 2, LOOP68 -- the first live swarm run hit exactly this gap: .claude/.
 # expected-branch fell through both this repo's own .gitignore and this
@@ -47,7 +47,7 @@
 # first live swarm run proved that gap live: .claude/.expected-branch
 # dirtied consumer-zero's tree on the very first run, unguarded by either
 # pass. Doc-written sentinels are covered NOW by the second mining pass
-# below, which mines plugins/dev-loop/commands/*.md for write-context
+# below, which mines plugins/maxine-agents/commands/*.md for write-context
 # .claude/ paths and runs them through the same `_tcg_covered` check --
 # they are no longer excluded, just mined by a different pass suited to
 # their different writer shape (a markdown doc, not a shell script with
@@ -65,7 +65,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-generate="$repo_root/plugins/dev-loop/scripts/init-generate.sh"
+generate="$repo_root/plugins/maxine-agents/scripts/init-generate.sh"
 
 fails=0
 total=0
@@ -88,7 +88,7 @@ git -C "$r" add .keep
 git -C "$r" commit -qm init
 answers="$scratch/a.answers"
 printf '%s\n' "CARD_PREFIX=TASK" "KANBAN_SOURCE=files" "GATE_TEST=scripts/test.sh" "SWIFT_DETECTED=false" > "$answers"
-DEVLOOP_REPOS_LIST="$scratch/repos.list" DEVLOOP_INSTALLED_PLUGINS_FILE="$scratch/installed_plugins.json" \
+MAXINE_AGENTS_REPOS_LIST="$scratch/repos.list" MAXINE_AGENTS_INSTALLED_PLUGINS_FILE="$scratch/installed_plugins.json" \
     "$generate" "$answers" --repo-root "$r" >/dev/null 2>&1
 if [ -f "$r/.gitignore" ]; then
     ok "init-generate.sh produced a .gitignore against the scratch fixture"
@@ -202,8 +202,8 @@ fi
 # that instruct the session itself to write a sentinel, no hooks/*.sh
 # script ever touching the path (.claude/.expected-branch, written per
 # swarm-pull.md/orchestrate.md/parallel-lanes.md, is the live example that
-# exposed the gap). Mines plugins/dev-loop/commands/*.md and
-# plugins/dev-loop/docs/orchestrate/*.md for `.claude/...`
+# exposed the gap). Mines plugins/maxine-agents/commands/*.md and
+# plugins/maxine-agents/docs/orchestrate/*.md for `.claude/...`
 # tokens in a WRITE context: immediately preceded by a shell redirect
 # (`>` or `>>`, optionally through a quote -- covers `echo ... > .claude/x`
 # and `printf ... > "…/.claude/x"` alike) or led by a write-verb
@@ -216,7 +216,7 @@ fi
 # numbered list item, so an anchored `^```` would silently see nothing.
 mined2_lines=0
 mined2_orch=0
-doc_files=$(find "$repo_root/plugins/dev-loop/commands" "$repo_root/plugins/dev-loop/docs/orchestrate" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
+doc_files=$(find "$repo_root/plugins/maxine-agents/commands" "$repo_root/plugins/maxine-agents/docs/orchestrate" -maxdepth 1 -type f -name '*.md' 2>/dev/null | LC_ALL=C sort)
 mined2_paths=""
 for df in $doc_files; do
     fenced=$(awk '/^[[:space:]]*```/{f=!f;next} f{print}' "$df")
@@ -284,13 +284,13 @@ echo ""
 # ensured a private copy once, and adopt-apply's went stale by three entries
 # the day LOOP68 extended init-generate's -- so any literal copy elsewhere
 # is a regression, and the lib must define the list it promises.
-lib_file="$repo_root/plugins/dev-loop/lib/gitignore-ensure.sh"
-if grep -q "^DEVLOOP_TIERC_GITIGNORE_PATTERNS=" "$lib_file" 2>/dev/null; then
+lib_file="$repo_root/plugins/maxine-agents/lib/gitignore-ensure.sh"
+if grep -q "^MAXINE_AGENTS_TIERC_GITIGNORE_PATTERNS=" "$lib_file" 2>/dev/null; then
     ok "lib/gitignore-ensure.sh defines the tier-c pattern list"
 else
-    bad "lib/gitignore-ensure.sh must define DEVLOOP_TIERC_GITIGNORE_PATTERNS"
+    bad "lib/gitignore-ensure.sh must define MAXINE_AGENTS_TIERC_GITIGNORE_PATTERNS"
 fi
-for copier in plugins/dev-loop/scripts/init-generate.sh plugins/dev-loop/scripts/adopt-apply.sh plugins/dev-loop/scripts/devloop-doctor.sh; do
+for copier in plugins/maxine-agents/scripts/init-generate.sh plugins/maxine-agents/scripts/adopt-apply.sh plugins/maxine-agents/scripts/devloop-doctor.sh; do
     if grep -q "'\.claude/\.pull-mode'" "$repo_root/$copier" 2>/dev/null; then
         bad "$copier carries a private copy of the tier-c pattern list -- call devloop_ensure_gitignore instead"
     else

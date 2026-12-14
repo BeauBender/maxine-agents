@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-promote-card.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-promote-card.sh -- selftest for plugins/maxine-agents/scripts/
 # promote-card.sh (LOOP14): resolve a consumer Issue by id: label, require
 # candidate:plugin (or --force), the cross-repo dedup guard (comment+label
 # on an existing match vs. file a new card), provenance footer, back-link
@@ -26,7 +26,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 promote_card="$plugin_root/scripts/promote-card.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -50,7 +50,7 @@ report() {
 }
 
 # make_kanban_repo <name> -- bare origin + work clone, HEAD forced onto
-# 'main', a dev-loop.json baking in promotion.repo/prefix so most
+# 'main', a maxine-agents.json baking in promotion.repo/prefix so most
 # invocations below can omit --to. Mirrors tests/check-file-card.sh's
 # helper of the same name/shape.
 make_kanban_repo() {
@@ -64,9 +64,9 @@ make_kanban_repo() {
     git -C "$work" config commit.gpgsign false
     git -C "$work" remote add origin "$origin"
     mkdir -p "$work/.claude"
-    printf '{"kanban":{"source":"issues"},"cardPrefixes":["FIX"],"promotion":{"repo":"fake/plugin-repo","prefix":"LOOP"}}' > "$work/.claude/dev-loop.json"
+    printf '{"kanban":{"source":"issues"},"cardPrefixes":["FIX"],"promotion":{"repo":"fake/plugin-repo","prefix":"LOOP"}}' > "$work/.claude/maxine-agents.json"
     : > "$work/.keep"
-    git -C "$work" add -- .claude/dev-loop.json .keep
+    git -C "$work" add -- .claude/maxine-agents.json .keep
     git -C "$work" commit -q -m "fixture: initial commit"
     git -C "$work" push -q -u origin main
     printf '%s' "$work"
@@ -390,7 +390,7 @@ report "T7: the consumer #5000 is closed by the dedup path (state $state7)" "$([
 # T8 -- no promotion.prefix: the plugin default (FIX) is minted; a malformed prefix is refused before any write
 # =============================================================================
 work8=$(make_kanban_repo consumer8)
-printf '{"kanban":{"source":"issues"},"cardPrefixes":["ZZ"],"promotion":{"repo":"fake/plugin-repo"}}' > "$work8/.claude/dev-loop.json"
+printf '{"kanban":{"source":"issues"},"cardPrefixes":["ZZ"],"promotion":{"repo":"fake/plugin-repo"}}' > "$work8/.claude/maxine-agents.json"
 seed_issue 7000 "Prefix default probe" "# Prefix default probe
 
 A generic gap." '["id:FIX70","state:backlog","candidate:plugin","epic:testing","model:sonnet"]'
@@ -404,7 +404,7 @@ case "$out8" in
     *) report "T8a: minted a FIX id from the plugin default -- got: $out8" 1 ;;
 esac
 for bad_prefix in 'A/../x' 't.t' 'loop' 'Tt' 'Éx'; do
-    printf '{"kanban":{"source":"issues"},"cardPrefixes":["ZZ"],"promotion":{"repo":"fake/plugin-repo","prefix":"%s"}}' "$bad_prefix" > "$work8/.claude/dev-loop.json"
+    printf '{"kanban":{"source":"issues"},"cardPrefixes":["ZZ"],"promotion":{"repo":"fake/plugin-repo","prefix":"%s"}}' "$bad_prefix" > "$work8/.claude/maxine-agents.json"
     seed_issue 7001 "Bad prefix probe" "# Bad prefix probe
 
 A generic gap." '["id:FIX71","state:backlog","candidate:plugin","epic:testing","model:sonnet"]'
@@ -426,8 +426,8 @@ done
 # T9 -- a repo that has not opted in: file-card.sh's refusal (exit 3) is promote-card's exit 3, not the generic failure
 # =============================================================================
 work9=$(make_kanban_repo optout)
-git -C "$work9" rm -q --cached .claude/dev-loop.json
-rm -f "$work9/.claude/dev-loop.json"
+git -C "$work9" rm -q --cached .claude/maxine-agents.json
+rm -f "$work9/.claude/maxine-agents.json"
 seed_issue 7100 "Opt-out probe" "# Opt-out probe
 
 A generic gap." '["id:FIX90","state:backlog","candidate:plugin","epic:testing","model:sonnet"]'

@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-prune-card-branches.sh -- selftest for plugins/dev-loop/scripts/prune-card-branches.sh and
+# tests/check-prune-card-branches.sh -- selftest for plugins/maxine-agents/scripts/prune-card-branches.sh and
 # its call from ship-finish.sh: once a card's PR has merged, the card's other remote branches are deleted
 # when the merge holds their work, and nothing else is.
 #
@@ -24,8 +24,8 @@ fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-prune-card-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 trap 'rm -rf "${tmp:?}"' EXIT
 
-prune="$repo_root/plugins/dev-loop/scripts/prune-card-branches.sh"
-lane="$repo_root/plugins/dev-loop/scripts/swarm-lane.sh"
+prune="$repo_root/plugins/maxine-agents/scripts/prune-card-branches.sh"
+lane="$repo_root/plugins/maxine-agents/scripts/swarm-lane.sh"
 
 fail=0
 report() {
@@ -48,7 +48,7 @@ printf '%s\n' '#!/bin/bash' \
     'esac' \
     'exec "$FAKE_GH_REAL_DIR/gh" "$@"' > "${tmp:?}/bin/gh"
 chmod +x "${tmp:?}/bin/gh"
-export PATH="$tmp/bin:$PATH" FAKE_GH_REAL_DIR="$tmp/gh-real" FAKE_GH_LOG="$tmp/gh-calls.log" DEVLOOP_PR_REPO=o/r
+export PATH="$tmp/bin:$PATH" FAKE_GH_REAL_DIR="$tmp/gh-real" FAKE_GH_LOG="$tmp/gh-calls.log" MAXINE_AGENTS_PR_REPO=o/r
 : > "${tmp:?}/gh-calls.log"
 
 # mkscene <name> -- a bare remote $tmp/<name>.git and a clone $tmp/<name> with one base commit on main,
@@ -63,7 +63,7 @@ mkscene() {
         printf 'base\n' > f
         git add f && git commit -q -m base && git push -q origin HEAD:main
         mkdir -p .claude
-        printf '%s\n' '{"cardPrefixes": ["LOOP"]}' > .claude/dev-loop.json
+        printf '%s\n' '{"cardPrefixes": ["LOOP"]}' > .claude/maxine-agents.json
     )
 }
 # commit_on <scene> <branch> <start> <subject> <file> -- one commit on a new or existing local branch
@@ -108,7 +108,7 @@ git -C "$tmp/s1" branch devloop/loop386-x main
 # both ancestors of the head: the base of an open stacked PR, and a branch the config protects
 git -C "$tmp/s1" branch loop386-stack main
 git -C "$tmp/s1" branch loop386-release main
-printf '%s\n' '{"cardPrefixes": ["LOOP"], "guards": {"protectedBranches": ["main", "loop386-release"]}}' > "$tmp/s1/.claude/dev-loop.json"
+printf '%s\n' '{"cardPrefixes": ["LOOP"], "guards": {"protectedBranches": ["main", "loop386-release"]}}' > "$tmp/s1/.claude/maxine-agents.json"
 git -C "$tmp/s1" push -q origin worktree-agent-aaa worktree-agent-bbb worktree-agent-ccc sq-LOOP386 topic-same-tree \
     loop3860-x xloop386-y loop386-old loop386-followup claim/LOOP386 devloop/loop386-x loop386-stack loop386-release
 # the lane journal records the rework spawn's branch; the first lane stays checked out in a live worktree
@@ -380,19 +380,19 @@ report "fail closed: the same scene with a healthy gh deletes both, so the rows 
 
 # ===== a config file that does not parse deletes nothing; with no config file the defaults apply ==========
 reset11
-printf '%s\n' '{"branchPrune": {"afterMerge": false},}' > "$tmp/s11/.claude/dev-loop.json"
+printf '%s\n' '{"branchPrune": {"afterMerge": false},}' > "$tmp/s11/.claude/maxine-agents.json"
 run_prune s11 99; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; [ "$before11" = "$(remote_refs s11)" ] || r=1
-grep -qxF 'prune-card-branches: .claude/dev-loop.json does not parse -- nothing deleted' "$tmp/s11.out" || r=1
+grep -qxF 'prune-card-branches: .claude/maxine-agents.json does not parse -- nothing deleted' "$tmp/s11.out" || r=1
 report "malformed config: a trailing comma prints the nothing-deleted line and leaves the remote refs unchanged" "$r"
 # the whole object set to false: without jq both readers would answer afterMerge from the defaults
-printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": false}' > "$tmp/s11/.claude/dev-loop.json"
+printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": false}' > "$tmp/s11/.claude/maxine-agents.json"
 r=0
 for v in 0 1; do
     reset11
-    run_prune s11 99 "_DEVLOOP_HAS_JQ=$v"; rc=$?
+    run_prune s11 99 "_MAXINE_AGENTS_HAS_JQ=$v"; rc=$?
     [ "$rc" -eq 0 ] || r=1; [ "$before11" = "$(remote_refs s11)" ] || r=1
-    grep -qxF 'prune-card-branches: branchPrune in .claude/dev-loop.json is not an object -- nothing deleted' "$tmp/s11.out" || r=1
+    grep -qxF 'prune-card-branches: branchPrune in .claude/maxine-agents.json is not an object -- nothing deleted' "$tmp/s11.out" || r=1
 done
 report "branchPrune false: a branchPrune that is no object prints the nothing-deleted line, with jq and without, remote unchanged" "$r"
 mkscene s16
@@ -937,10 +937,10 @@ report "dot-dot: a lane that deleted x/../y, which main renamed, is kept unprove
 # ===== scene s4: ship-finish calls it with --apply unless branchPrune.afterMerge is false ========
 sdir="$tmp/sf/scripts"
 mkdir -p "${sdir:?}" "${tmp:?}/sf/lib"
-cp "$repo_root/plugins/dev-loop/scripts/ship-finish.sh" "$repo_root/plugins/dev-loop/scripts/verify-merged.sh" "$sdir/"
-cp "$repo_root/plugins/dev-loop/lib/bounded.sh" "$repo_root/plugins/dev-loop/lib/origin-slug.sh" \
-    "$repo_root/plugins/dev-loop/lib/gh-pr-rest.sh" "$repo_root/plugins/dev-loop/lib/config.sh" \
-    "$repo_root/plugins/dev-loop/lib/devloop-json.awk" "$tmp/sf/lib/"
+cp "$repo_root/plugins/maxine-agents/scripts/ship-finish.sh" "$repo_root/plugins/maxine-agents/scripts/verify-merged.sh" "$sdir/"
+cp "$repo_root/plugins/maxine-agents/lib/bounded.sh" "$repo_root/plugins/maxine-agents/lib/origin-slug.sh" \
+    "$repo_root/plugins/maxine-agents/lib/gh-pr-rest.sh" "$repo_root/plugins/maxine-agents/lib/config.sh" \
+    "$repo_root/plugins/maxine-agents/lib/devloop-json.awk" "$tmp/sf/lib/"
 for s in kanban claim-card; do
     printf '%s\n' '#!/bin/bash' "echo \"$s:\$*\" >> \"\${SF_LOG:?}\"" > "$sdir/$s.sh"
 done
@@ -959,33 +959,33 @@ sf failing 1; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; grep -q '^prune:' "$tmp/sf-failing.log" || r=1; grep -q 'warning' "$tmp/sf-failing.out" || r=1
 report "ship-finish: a failing prune prints a warning and never fails it" "$r"
 
-printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": {"afterMerge": false}}' > "$tmp/s4/.claude/dev-loop.json"
+printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": {"afterMerge": false}}' > "$tmp/s4/.claude/maxine-agents.json"
 sf off 0; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; ! grep -q '^prune:.*--apply' "$tmp/sf-off.log" || r=1
 grep -q '^prune:.*--apply' "$tmp/sf-default.log" || r=1
 report "ship-finish: branchPrune.afterMerge false turns the --apply call off" "$r"
 
-printf '%s\n' '{"branchPrune": {"afterMerge": false},}' > "$tmp/s4/.claude/dev-loop.json"
+printf '%s\n' '{"branchPrune": {"afterMerge": false},}' > "$tmp/s4/.claude/maxine-agents.json"
 sf malformed 0; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; ! grep -q '^prune:' "$tmp/sf-malformed.log" || r=1
-grep -q 'warning -- .claude/dev-loop.json does not parse' "$tmp/sf-malformed.out" || r=1
+grep -q 'warning -- .claude/maxine-agents.json does not parse' "$tmp/sf-malformed.out" || r=1
 report "ship-finish: a config file that does not parse skips the prune with a warning" "$r"
 
-rm -f "$tmp/s4/.claude/dev-loop.json"
+rm -f "$tmp/s4/.claude/maxine-agents.json"
 sf nofile 0; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; grep -qx 'prune:LOOP386 7 --apply' "$tmp/sf-nofile.log" || r=1
 report "ship-finish: with no config file the default runs the prune with --apply" "$r"
 
-printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": false}' > "$tmp/s4/.claude/dev-loop.json"
+printf '%s\n' '{"cardPrefixes": ["LOOP"], "branchPrune": false}' > "$tmp/s4/.claude/maxine-agents.json"
 r=0
 for v in 0 1; do
-    (export _DEVLOOP_HAS_JQ="$v"; sf "notobj$v" 0); rc=$?
+    (export _MAXINE_AGENTS_HAS_JQ="$v"; sf "notobj$v" 0); rc=$?
     [ "$rc" -eq 0 ] || r=1; ! grep -q '^prune:' "$tmp/sf-notobj$v.log" || r=1
-    grep -q 'warning -- branchPrune in .claude/dev-loop.json is not an object' "$tmp/sf-notobj$v.out" || r=1
+    grep -q 'warning -- branchPrune in .claude/maxine-agents.json is not an object' "$tmp/sf-notobj$v.out" || r=1
 done
 report "ship-finish: branchPrune set to false, no object, skips the prune with a warning, with jq and without" "$r"
 
-printf '%s\n' '{"cardPrefixes": ["LOOP"]}' > "$tmp/s4/.claude/dev-loop.json"
+printf '%s\n' '{"cardPrefixes": ["LOOP"]}' > "$tmp/s4/.claude/maxine-agents.json"
 mv "$tmp/sf/lib/config.sh" "$tmp/sf/lib/config.sh.off"
 sf noconfig 0; rc=$?
 r=0; [ "$rc" -eq 0 ] || r=1; ! grep -q '^prune:' "$tmp/sf-noconfig.log" || r=1

@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-log-review-catch.sh -- selftest for plugins/dev-loop/scripts/
+# tests/check-log-review-catch.sh -- selftest for plugins/maxine-agents/scripts/
 # log-review-catch.sh (LOOP5, ported from the upstream repository's
 # scripts/check-log-review-catch.sh).
 #
@@ -29,7 +29,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-helper="$repo_root/plugins/dev-loop/scripts/log-review-catch.sh"
+helper="$repo_root/plugins/maxine-agents/scripts/log-review-catch.sh"
 
 fail=0
 report() {

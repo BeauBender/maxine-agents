@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-backfill-issues.sh -- selftest for
-# plugins/dev-loop/scripts/kanban-backfill-issues.sh (LOOP4): the idempotent
+# plugins/maxine-agents/scripts/kanban-backfill-issues.sh (LOOP4): the idempotent
 # GitHub Issues backfill/reconcile tool.
 #
 # A scratch git repo seeded with one fixture card per state dir (backlog,
@@ -31,7 +31,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 backfill="$plugin_root/scripts/kanban-backfill-issues.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -57,7 +57,7 @@ git init -q "$work"
 git -C "$work" config user.email test@example.com
 git -C "$work" config user.name "Devloop Test"
 git -C "$work" config commit.gpgsign false
-mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/dev-loop.json"
+mkdir -p "$work/.claude"; printf '{}' > "$work/.claude/maxine-agents.json"
 
 mkcard() { # mkcard <state-dir> <filename> <id>
     d="$1"; fn="$2"; id="$3"

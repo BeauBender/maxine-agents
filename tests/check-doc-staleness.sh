@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-doc-staleness.sh -- selftest for
-# plugins/dev-loop/scripts/doc-staleness.sh (AI-team D1): the
+# plugins/maxine-agents/scripts/doc-staleness.sh (AI-team D1): the
 # deterministic commit-count staleness detector.
 #
 #   - explicit <!-- devloop:watches ... --> directive: doc goes stale at
@@ -18,7 +18,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 stale="$plugin_root/scripts/doc-staleness.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 
@@ -58,7 +58,7 @@ git init -q "$work"
 git -C "$work" config user.email t@example.com
 git -C "$work" config user.name "Stale Test"
 mkdir -p "$work/.claude" "$work/docs" "$work/scripts" "$work/tools"
-printf '{"enabled":true}' > "$work/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$work/.claude/maxine-agents.json"
 cat > "$work/docs/watched.md" <<'EOF'
 # Watched
 
@@ -143,7 +143,7 @@ git init -q "$dwork"
 git -C "$dwork" config user.email t@example.com
 git -C "$dwork" config user.name "Stale Test"
 mkdir -p "$dwork/.claude" "$dwork/docs" "$dwork/scripts"
-printf '{"enabled":true}' > "$dwork/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$dwork/.claude/maxine-agents.json"
 printf '\n<!-- devloop:watches scripts/ -->\n\nDocuments the scripts.\n' > "$dwork/docs/watched.md"
 printf 'x\n' > "$dwork/scripts/a.sh"
 git -C "$dwork" add -A
@@ -165,7 +165,7 @@ morigin="$tmp/morigin.git"; mwork="$tmp/mwork"; mother="$tmp/mother"
 git init -q --bare -b master "$morigin"
 git init -q -b master "$mwork"
 mkdir -p "$mwork/.claude" "$mwork/docs" "$mwork/scripts"
-printf '{"enabled":true}' > "$mwork/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$mwork/.claude/maxine-agents.json"
 printf '\n<!-- devloop:watches scripts/ -->\n\nDocuments the scripts.\n' > "$mwork/docs/watched.md"
 printf 'x\n' > "$mwork/scripts/a.sh"
 git -C "$mwork" add -A
@@ -195,7 +195,7 @@ check_contains "master repo: staleness reads refs/remotes/origin/master after fe
 uwork="$tmp/uwork"
 git init -q -b master "$uwork"
 mkdir -p "$uwork/.claude" "$uwork/docs"
-printf '{"enabled":true}' > "$uwork/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$uwork/.claude/maxine-agents.json"
 printf 'x\n' > "$uwork/docs/a.md"
 git -C "$uwork" add -A
 git -C "$uwork" commit -q -m init
@@ -216,7 +216,7 @@ dorigin="$tmp/dorigin.git"; dwork="$tmp/dwork"; dother="$tmp/dother"
 git init -q --bare -b main "$dorigin"
 git init -q -b main "$dwork"
 mkdir -p "$dwork/.claude" "$dwork/docs" "$dwork/scripts"
-printf '{"enabled":true}' > "$dwork/.claude/dev-loop.json"
+printf '{"enabled":true}' > "$dwork/.claude/maxine-agents.json"
 printf '\n<!-- devloop:watches scripts/ -->\n\nDocuments the scripts.\n' > "$dwork/docs/watched.md"
 printf 'x\n' > "$dwork/scripts/a.sh"
 git -C "$dwork" add -A

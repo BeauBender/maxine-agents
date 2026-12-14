@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-agent-liveness.sh -- selftest for
-# plugins/dev-loop/scripts/agent-liveness.sh (AI-team S3, R-LIVENESS).
+# plugins/maxine-agents/scripts/agent-liveness.sh (AI-team S3, R-LIVENESS).
 #
 #   - THE HEADLINE CASE: transcript MTIME advances while byte size stays
 #     frozen and the quiet clock is past soft -> verdict quiet (mtime is
@@ -20,7 +20,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 live="$plugin_root/scripts/agent-liveness.sh"
 lane="$plugin_root/scripts/swarm-lane.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -56,7 +56,7 @@ check_not_contains() {
 }
 
 backdate() { # backdate <card> <iso>
-    local f="$work/.git/devloop/swarm/lanes/$1.json"
+    local f="$work/.git/maxine-agents/swarm/lanes/$1.json"
     sed 's/"updated_ts":"[^"]*"/"updated_ts":"'"$2"'"/' "$f" > "$f.new" && mv "$f.new" "$f"
 }
 
@@ -108,29 +108,29 @@ check_contains "zero byte delta reported" "bytes=+0" "$out"
 # =============================================================================
 recent=$(date -u -d "-20 minutes" +%FT%TZ 2>/dev/null || date -u -v -20M +%FT%TZ 2>/dev/null)
 backdate FIX1 "$recent"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=15 DEVLOOP_SWARM_STALLHARDMINUTES=45 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=15 MAXINE_AGENTS_SWARM_STALLHARDMINUTES=45 "$live" probe FIX1); rc=$?
 check_rc "20m quiet with soft=15 hard=45 -> quiet (rc 10)" 10 "$rc"
 check_contains "quiet verdict named" "quiet FIX1" "$out"
 check_contains "not yet nudged" "nudged=no" "$out"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=30 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=30 "$live" probe FIX1); rc=$?
 check_rc "20m quiet with soft=30 -> still fresh (rc 0)" 0 "$rc"
 
 # LOOP252: stallHardMinutes is capped at 1440 here too (as in agent-watchdog.sh). With
 # stallHardMinutes=99999 a lane quiet for 1441 minutes is stalled; uncapped it would read quiet.
 old=$(date -u -d "-1441 minutes" +%FT%TZ 2>/dev/null || date -u -v -1441M +%FT%TZ 2>/dev/null)
 backdate FIX1 "$old"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=15 DEVLOOP_SWARM_STALLHARDMINUTES=99999 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=15 MAXINE_AGENTS_SWARM_STALLHARDMINUTES=99999 "$live" probe FIX1); rc=$?
 check_rc "LOOP252: hard=99999 is capped at 1440 -> 1441m quiet is stalled (rc 11)" 11 "$rc"
 check_contains "LOOP252: capped hard names the stalled verdict" "stalled FIX1" "$out"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=15 DEVLOOP_SWARM_STALLHARDMINUTES=99999999999 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=15 MAXINE_AGENTS_SWARM_STALLHARDMINUTES=99999999999 "$live" probe FIX1); rc=$?
 check_rc "LOOP252: a 11-digit hard goes to the ceiling -> stalled (rc 11)" 11 "$rc"
 # unchanged behaviour (a leading-zero value already read as decimal in [ ]; the stripping itself
 # is covered by tests/check-num-knob.sh)
 ten=$(date -u -d "-10 minutes" +%FT%TZ 2>/dev/null || date -u -v -10M +%FT%TZ 2>/dev/null)
 backdate FIX1 "$ten"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=08 DEVLOOP_SWARM_STALLHARDMINUTES=045 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=08 MAXINE_AGENTS_SWARM_STALLHARDMINUTES=045 "$live" probe FIX1); rc=$?
 check_rc "unchanged behaviour: soft=08 reads as 8 -> 10m quiet is quiet (rc 10)" 10 "$rc"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=012 "$live" probe FIX1); rc=$?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=012 "$live" probe FIX1); rc=$?
 check_rc "unchanged behaviour: soft=012 reads as 12 -> 10m quiet is fresh (rc 0)" 0 "$rc"
 backdate FIX1 "$recent"
 
@@ -139,7 +139,7 @@ backdate FIX1 "$recent"
 # =============================================================================
 (cd "$work" && "$live" note-nudge FIX1) >/dev/null
 backdate FIX1 "$recent"
-out=$(cd "$work" && DEVLOOP_SWARM_STALLSOFTMINUTES=15 "$live" probe FIX1)
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_STALLSOFTMINUTES=15 "$live" probe FIX1)
 check_contains "after note-nudge the quiet verdict reports nudged=yes" "nudged=yes" "$out"
 
 # =============================================================================

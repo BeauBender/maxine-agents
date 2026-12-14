@@ -1,7 +1,7 @@
 #!/bin/bash
-# tests/check-access-apply.sh -- selftest for plugins/dev-loop/scripts/access-apply.sh (LOOP118).
+# tests/check-access-apply.sh -- selftest for plugins/maxine-agents/scripts/access-apply.sh (LOOP118).
 #
-# Also the selftest of plugins/dev-loop/lib/access.sh (devloop_access_lock_now, through --sweep;
+# Also the selftest of plugins/maxine-agents/lib/access.sh (devloop_access_lock_now, through --sweep;
 # devloop_access_lock on create is covered in tests/check-kanban-issues-lib.sh).
 #
 # A PATH-stubbed gh answers the interaction-limits, issue-list and lock endpoints from files under
@@ -17,7 +17,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
@@ -109,7 +109,7 @@ out=$(run "$AA"); rc=$?
 { [ "$rc" -eq 0 ] && [ ! -s "$st/calls" ] && has "$out" "interaction limit off"; }
 report "apply: default access.interactionLimit off -> no gh call (rc $rc; $out)" $?
 
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only"
 reset
 out=$(run "$AA"); rc=$?
 { [ "$rc" -eq 0 ] && [ "$(puts)" -eq 1 ] && has "$out" "set collaborators_only for six months (no limit set); expires $NEW" \
@@ -129,17 +129,17 @@ out=$(run "$AA"); rc=$?
 report "apply: same limit, 10 days left -> renewed ($out)" $?
 
 reset; limit_json collaborators_only "$FAR"
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only DEVLOOP_ACCESS_INTERACTIONLIMITRENEWDAYS=120"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only MAXINE_AGENTS_ACCESS_INTERACTIONLIMITRENEWDAYS=120"
 out=$(run "$AA")
 [ "$(puts)" -eq 1 ]; report "apply: access.interactionLimitRenewDays=120 renews a limit with 100 days left ($out)" $?
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only DEVLOOP_ACCESS_INTERACTIONLIMITRENEWDAYS=soon"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only MAXINE_AGENTS_ACCESS_INTERACTIONLIMITRENEWDAYS=soon"
 reset; limit_json collaborators_only "$FAR"
 out=$(run "$AA")
 [ "$(puts)" -eq 0 ]; report "apply: a non-number renewDays reads as 30: 100 days left, no write ($out)" $?
 reset; limit_json collaborators_only "$NEAR"
 out=$(run "$AA")
 [ "$(puts)" -eq 1 ]; report "apply: a non-number renewDays reads as 30: 10 days left, renewed ($out)" $?
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only"
 
 reset; limit_json existing_users "$FAR"
 out=$(run "$AA")
@@ -167,7 +167,7 @@ out=$(run "$AA"); rc=$?
     && ! has "$out" "invite" && ! has "$out" "add a collaborator"; }
 report "apply: a token that cannot set the limit -> one warning, exit 0, no collaborator advice ($out)" $?
 
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=everyone"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=everyone"
 reset
 out=$(run "$AA"); rc=$?
 { [ "$rc" -eq 0 ] && [ ! -s "$st/calls" ] && has "$out" "is not off|existing_users"; }
@@ -215,7 +215,7 @@ out=$(run "$dd");
 has "$out" "-- access policy --"; r=$?
 [ "$r" -ne 0 ]; report "doctor: no access-policy section while both knobs are off" $?
 ! grep -q interaction-limits "$st/calls"; report "doctor: ...and no interaction-limits call" $?
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only DEVLOOP_ACCESS_LOCKCONVERSATIONS=true"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true"
 reset; limit_json collaborators_only "$FAR"; printf '1 true\n2 false\n' > "$st/issues.txt"
 out=$(run "$dd")
 has "$out" "WARNING: access policy: o/r: interaction limit collaborators_only, expires $FAR; conversations locked 1/2 -- some conversations are unlocked"
@@ -235,7 +235,7 @@ report "doctor: a private repository (no interaction limits exist) is an ok row,
 RUN_ENV=""
 
 # --- slug validation, lock <n>, doctor on a failed listing (LOOP118 security review) ----------------
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only KANBAN_ISSUES_REPO=o/r/../../../orgs/EVIL"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only KANBAN_ISSUES_REPO=o/r/../../../orgs/EVIL"
 reset
 out=$(run "$AA"); rc=$?
 { [ "$rc" -eq 0 ] && [ ! -s "$st/calls" ] && has "$out" "is not an owner/name repo slug"; }
@@ -249,7 +249,7 @@ reset
 out=$(run "$AA" lock ""); rc=$?
 { [ "$rc" -eq 0 ] && [ ! -s "$st/calls" ] && [ -z "$out" ]; }
 report "lock <n>: with the default, even an empty number is a silent no-op ($out)" $?
-RUN_ENV="DEVLOOP_ACCESS_LOCKCONVERSATIONS=true"
+RUN_ENV="MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true"
 # the PR lives in origin, not in kanban.repo (o/r): a fork whose cards live upstream (#211)
 git -C "$work" remote add origin https://github.com/fork-owner/proj.git
 reset
@@ -273,7 +273,7 @@ reset
 out=$(run "$AA" lock 7); rc=$?
 { [ "$rc" -eq 0 ] && [ ! -s "$st/calls" ] && has "$out" "cannot resolve the origin repo"; }
 report "lock <n>: no origin remote and no repo given -> one warning, no gh call, never kanban.repo ($out)" $?
-RUN_ENV="DEVLOOP_ACCESS_LOCKCONVERSATIONS=true"
+RUN_ENV="MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true"
 reset; : > "$st/list-fail"
 out=$(run "$dd")
 has "$out" "WARNING: access policy:" && has "$out" "lock coverage could not be read"
@@ -311,7 +311,7 @@ mutate() { # mutate <sed-expr> [file] -- a plugin copy with one broken condition
     sed -i.bak "$1" "$mut/$f" && rm -f "$mut/$f.bak"
     cmp -s "$plugin_root/$f" "$mut/$f" && echo "probe did not change $f: $1" >&2
 }
-RUN_ENV="DEVLOOP_ACCESS_INTERACTIONLIMIT=collaborators_only"
+RUN_ENV="MAXINE_AGENTS_ACCESS_INTERACTIONLIMIT=collaborators_only"
 mutate 's/? "renew" : "keep"/? "keep" : "renew"/'
 reset; limit_json collaborators_only "$FAR"; run "$mut/scripts/access-apply.sh" >/dev/null
 [ "$(puts)" -ne 0 ]; report "probe: swapping renew/keep is caught by the far-expiry case (it writes)" $?
@@ -333,7 +333,7 @@ reset; run "$mut/scripts/access-apply.sh" >/dev/null
 mutate 's/warn "cannot read the interaction limit/: "cannot read the interaction limit/'
 reset; : > "$st/deny-get"; out=$(run "$mut/scripts/access-apply.sh")
 ! has "$out" "WARNING"; report "probe: a silent permission failure is caught (no warning)" $?
-RUN_ENV="DEVLOOP_ACCESS_LOCKCONVERSATIONS=true"
+RUN_ENV="MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true"
 mutate 's#issues/$num/lock#issues/$num/nolock#' lib/access.sh
 reset; run "$mut/scripts/access-apply.sh" lock 7 o/r >/dev/null
 [ ! -s "$st/locked" ]; report "probe: a lock aimed at the wrong endpoint is caught (nothing locked)" $?

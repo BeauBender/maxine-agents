@@ -137,7 +137,7 @@ mktemp|tests/check-no-pid-tempfiles.sh|heredoc|FIXTURE|sed'
 # - the two shadow libs' `_rec=$(CDPATH= cd -P "$shadow" ... && pwd -P) || _rec="$shadow"`: a best-effort
 #   physical-path lookup whose failure falls back to the (already non-empty, mktemp-created) path itself.
 # - libglobal no-tool-path.sh:72: `_npt_shadow` is the lib's own deliberate global (its `_npt_` prefix is private
-#   to the lib; the caller's cleanup reads it back through DEVLOOP_SHADOW_LIST). No check file assigns that name.
+#   to the lib; the caller's cleanup reads it back through MAXINE_AGENTS_SHADOW_LIST). No check file assigns that name.
 # - hermetic-git.sh:92 opens a multi-line `|| { echo ...; exit 1; }` block whose exit is on the next lines.
 # - e2e-swift-hello.sh cleanup: _ck_f1 is a path read back from the run's own tracked-scratch log; the `case`
 #   arm only lets paths containing the run id or `e2e-` (so never empty) reach the rm.

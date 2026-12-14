@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-stack-order.sh -- selftest for plugins/dev-loop/scripts/stack-order.sh
+# tests/check-stack-order.sh -- selftest for plugins/maxine-agents/scripts/stack-order.sh
 # and swarm-scheduler.sh `stacks` (LOOP202, part of LOOP149):
 #   1. a linear chain in one epic is one stack;
 #   2. a fork continues with its first child by id, the others wait for the parent;
@@ -18,7 +18,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 so="$plugin_root/scripts/stack-order.sh"
 sched="$plugin_root/scripts/swarm-scheduler.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"

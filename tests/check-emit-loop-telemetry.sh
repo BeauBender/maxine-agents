@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-emit-loop-telemetry.sh -- selftest for
-# plugins/dev-loop/hooks/emit-loop-telemetry.sh (LOOP6, PreToolUse:
+# plugins/maxine-agents/hooks/emit-loop-telemetry.sh (LOOP6, PreToolUse:
 # AskUserQuestion|ExitPlanMode).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
@@ -9,7 +9,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/emit-loop-telemetry.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -30,15 +30,15 @@ report() {
 
 [ -x "$hook" ] || report "emit-loop-telemetry.sh is executable" 1
 
-# 1. On-switch: no dev-loop.json -> exit 0, zero output.
+# 1. On-switch: no maxine-agents.json -> exit 0, zero output.
 work="$tmp/work"
 make_fixture_repo "$work"
 out=$(printf '{"tool_name":"AskUserQuestion"}' | (cd "$work" && "$hook") 2>&1)
 rc=$?
-report "on-switch: no dev-loop.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
+report "on-switch: no maxine-agents.json -> exit 0" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 report "on-switch: zero output" "$([ -z "$out" ] && echo 0 || echo 1)"
 
-# 2. dev-loop.json present, but scripts/loop-telemetry.sh (LOOP5) hasn't
+# 2. maxine-agents.json present, but scripts/loop-telemetry.sh (LOOP5) hasn't
 #    shipped yet -> documented graceful no-op, never a crash, never
 #    non-zero, and NEVER prints to stdout (a PreToolUse hook that emits a
 #    decision could block the tool).

@@ -14,8 +14,8 @@
 # static-consistency guard, same shape as check-manifest-complete.sh and
 # check-tierc-gitignore-coverage.sh):
 #
-#   1. COMMANDS TABLE, bidirectional. Every plugins/dev-loop/commands/*.md
-#      has a row in plugins/dev-loop/README.md's commands table, and every
+#   1. COMMANDS TABLE, bidirectional. Every plugins/maxine-agents/commands/*.md
+#      has a row in plugins/maxine-agents/README.md's commands table, and every
 #      row names a command doc that exists. A row may name several
 #      commands -- `/maxine-agents:ship-card` / `handoff-card` / ..., or the four-way
 #      lifecycle-helpers row -- so the first cell is parsed as a LIST of
@@ -26,7 +26,7 @@
 #      shipped with no row; this check is what found it.)
 #
 #   2. VSM EMITTERS. Every `Emitted by` cell in
-#      plugins/dev-loop/docs/vsm-schema.md that names a script must name a
+#      plugins/maxine-agents/docs/vsm-schema.md that names a script must name a
 #      script that EXISTS, that carries an emit idiom (vsm_phase / vsm_mark
 #      / emit_*), and that mentions at least one of that row's event names.
 #      "At least one" is deliberate: a row may split its events across a
@@ -80,10 +80,10 @@ _dt_backticked() {
 # ---------------------------------------------------------------------------
 # 1. commands table <-> commands/*.md, bidirectional
 # ---------------------------------------------------------------------------
-echo "commands table (plugins/dev-loop/README.md) <-> plugins/dev-loop/commands/*.md"
+echo "commands table (plugins/maxine-agents/README.md) <-> plugins/maxine-agents/commands/*.md"
 
-readme="$repo_root/plugins/dev-loop/README.md"
-cmd_dir="$repo_root/plugins/dev-loop/commands"
+readme="$repo_root/plugins/maxine-agents/README.md"
+cmd_dir="$repo_root/plugins/maxine-agents/commands"
 
 if [ ! -f "$readme" ] || [ ! -d "$cmd_dir" ]; then
     bad "FATAL — $readme or $cmd_dir missing"
@@ -113,7 +113,7 @@ $name"
             if [ -f "$cmd_dir/$name.md" ]; then
                 :
             else
-                bad "README.md:$lineno commands table names '/maxine-agents:$name' but plugins/dev-loop/commands/$name.md does not exist"
+                bad "README.md:$lineno commands table names '/maxine-agents:$name' but plugins/maxine-agents/commands/$name.md does not exist"
             fi
         done
     done <<EOF
@@ -130,7 +130,7 @@ EOF
         if printf '%s\n' "$table_cmds" | grep -qxF "$base"; then
             :
         else
-            bad "plugins/dev-loop/commands/$base.md ships but has no row in README.md's commands table -- the command is invisible on the plugin's front page"
+            bad "plugins/maxine-agents/commands/$base.md ships but has no row in README.md's commands table -- the command is invisible on the plugin's front page"
         fi
     done
 
@@ -147,7 +147,7 @@ fi
 echo ""
 echo "vsm-schema.md 'Emitted by' cells -> real emitters"
 
-vsm_doc="$repo_root/plugins/dev-loop/docs/vsm-schema.md"
+vsm_doc="$repo_root/plugins/maxine-agents/docs/vsm-schema.md"
 
 if [ ! -f "$vsm_doc" ]; then
     bad "FATAL — $vsm_doc missing"
@@ -261,9 +261,9 @@ fi
 # 4. skills table <-> skills/*/SKILL.md, bidirectional (LOOP76)
 # ---------------------------------------------------------------------------
 echo ""
-echo "skills table (plugins/dev-loop/README.md) <-> plugins/dev-loop/skills/*/SKILL.md"
+echo "skills table (plugins/maxine-agents/README.md) <-> plugins/maxine-agents/skills/*/SKILL.md"
 
-skills_dir="$repo_root/plugins/dev-loop/skills"
+skills_dir="$repo_root/plugins/maxine-agents/skills"
 
 if [ ! -f "$readme" ] || [ ! -d "$skills_dir" ]; then
     bad "FATAL — $readme or $skills_dir missing"
@@ -291,7 +291,7 @@ $tok"
         if [ -f "$skills_dir/$tok/SKILL.md" ]; then
             :
         else
-            bad "README.md:$lineno skills table names '$tok' but plugins/dev-loop/skills/$tok/SKILL.md does not exist"
+            bad "README.md:$lineno skills table names '$tok' but plugins/maxine-agents/skills/$tok/SKILL.md does not exist"
         fi
     done <<ROWS
 $skill_rows
@@ -307,7 +307,7 @@ ROWS
         if printf '%s\n' "$table_skills" | grep -qxF "$name"; then
             :
         else
-            bad "plugins/dev-loop/skills/$name/SKILL.md ships but has no row in README.md's skills table -- the skill is invisible on the plugin's front page"
+            bad "plugins/maxine-agents/skills/$name/SKILL.md ships but has no row in README.md's skills table -- the skill is invisible on the plugin's front page"
         fi
     done
 
@@ -322,9 +322,9 @@ fi
 # 5. hooks table <-> hooks/hooks.json, bidirectional
 # ---------------------------------------------------------------------------
 echo ""
-echo "hooks table (plugins/dev-loop/README.md) <-> plugins/dev-loop/hooks/hooks.json"
+echo "hooks table (plugins/maxine-agents/README.md) <-> plugins/maxine-agents/hooks/hooks.json"
 
-hooks_json="$repo_root/plugins/dev-loop/hooks/hooks.json"
+hooks_json="$repo_root/plugins/maxine-agents/hooks/hooks.json"
 if [ ! -f "$readme" ] || [ ! -f "$hooks_json" ]; then
     bad "FATAL — $readme or $hooks_json missing"
 else
@@ -375,7 +375,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # 6. LOOP459: no shipped file names a command that was cut before listing.
-stale=$(grep -rlE 'start-slice|close-slice|parallel-fix|pull-start|pull-stop' "$repo_root/plugins/dev-loop" 2>/dev/null); stale_rc=$?
+stale=$(grep -rlE 'start-slice|close-slice|parallel-fix|pull-start|pull-stop' "$repo_root/plugins/maxine-agents" 2>/dev/null); stale_rc=$?
 if [ "$stale_rc" -ge 2 ]; then bad "removed-command grep failed (rc $stale_rc): cannot prove no shipped file names one"
 elif [ -z "$stale" ]; then ok "no shipped file names a removed command (start-slice, close-slice, parallel-fix, pull-start, pull-stop)"
 else bad "shipped file(s) name a removed command: $(printf '%s ' $stale)"; fi

@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-kanban-issues-lib.sh -- selftest for the Issues-backed kanban
-# read/write layer (plugins/dev-loop/scripts/kanban-issues-lib.sh, LOOP4),
+# read/write layer (plugins/maxine-agents/scripts/kanban-issues-lib.sh, LOOP4),
 # using tests/lib/fixture-repo.sh's make_fake_gh shim throughout:
 #
 #   - _kanban_issues_repo's resolution precedence (KANBAN_ISSUES_REPO env
@@ -43,7 +43,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 export KANBAN_LIB="$plugin_root/scripts/kanban-lib.sh"
 export KANBAN_ISSUES_LIB="$plugin_root/scripts/kanban-issues-lib.sh"
@@ -652,7 +652,7 @@ mk_lock_card() { # <id>
     printf -- '---\nid: %s\n---\n# %s -- lock fixture\n\nBody.\n' "$1" "$1" > "$tmp/$1.md"
 }
 mk_lock_card LOCK1
-out=$(DEVLOOP_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK1.md" backlog 2>&1)
+out=$(MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK1.md" backlog 2>&1)
 rc=$(field_from "$out" RC); action=$(field_from "$out" ACTION)
 n_lock1=$(grep -l 'LOCK1 -- lock fixture' "$gh_state"/issues/*.json 2>/dev/null | head -1)
 n_lock1=$(basename "${n_lock1:-x.json}" .json)
@@ -660,12 +660,12 @@ check_rc "access: lockConversations=true -> card created" 0 "$rc"
 [ -f "$gh_state/issues/$n_lock1.locked" ] && report "access: lockConversations=true -> the new issue #$n_lock1 is locked" 0 \
     || report "access: lockConversations=true -> the new issue is locked (calls: $(grep lock "$gh_state/calls.log" | tr '\n' ' '))" 1
 calls_before=$(grep -c '/lock' "$gh_state/calls.log")
-out=$(DEVLOOP_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK1.md" review 2>&1)
+out=$(MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK1.md" review 2>&1)
 check_rc "access: an update with lockConversations=true succeeds" 0 "$(field_from "$out" RC)"
 check_rc "access: an update makes no new lock call" "$calls_before" "$(grep -c '/lock' "$gh_state/calls.log")"
 mk_lock_card LOCK2
 : > "$gh_state/lock-fail"
-out=$(DEVLOOP_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK2.md" backlog 2>&1)
+out=$(MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/LOCK2.md" backlog 2>&1)
 rm -f "$gh_state/lock-fail"
 check_rc "access: a failed lock does not fail the card" 0 "$(field_from "$out" RC)"
 check_case "access: ...the card is still created" 0 "created" 0 "$(field_from "$out" ACTION)"
@@ -680,7 +680,7 @@ probe_upsert() { # probe_upsert <sed-expr> <card-id> -- prints RC=, ACTION=, the
     sed -i.bak "$1" "$probe_mut/scripts/kanban-issues-lib.sh" && rm -f "$probe_mut/scripts/kanban-issues-lib.sh.bak"
     mk_lock_card "$2"
     TMPDIR="$tmp" KANBAN_LIB="$probe_mut/scripts/kanban-lib.sh" KANBAN_ISSUES_LIB="$probe_mut/scripts/kanban-issues-lib.sh" \
-        DEVLOOP_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/$2.md" backlog 2>&1
+        MAXINE_AGENTS_ACCESS_LOCKCONVERSATIONS=true issues_call_globals issues_upsert_card "$tmp/$2.md" backlog 2>&1
 }
 out=$(probe_upsert 's/^        devloop_access_lock "$repo" "$num".*$/        :/' LOCK3)
 n_lock3=$(basename "$(grep -l 'LOCK3 -- lock fixture' "$gh_state"/issues/*.json 2>/dev/null | head -1)" .json)
@@ -691,6 +691,30 @@ out=$(probe_upsert 's/^        devloop_access_lock "$repo" "$num"\(.*\)$/       
 rm -f "$gh_state/lock-fail"
 [ "$(field_from "$out" RC)" != "0" ] && report "probe: a lock failure that fails the card is caught (rc $(field_from "$out" RC))" 0 \
     || report "probe: a lock failure that fails the card was not caught" 1
+
+# =============================================================================
+# label bootstrap: an existing label is left alone, never rewritten
+# =============================================================================
+lbl_bin="$tmp/lbl-bin"; lbl_log="$tmp/lbl-calls.log"
+mkdir -p "$lbl_bin"; : > "$lbl_log"
+# the real gh behind the REST shim: every label POST answers 422 (the label exists); calls are logged
+printf '%s\n' '#!/bin/bash' \
+    'printf "%s\n" "$*" >> "$LBL_LOG"' \
+    'case "$*" in (*"/labels -X POST"*) echo "gh: Validation Failed (HTTP 422)" >&2; exit 1 ;; esac' \
+    'exit 0' > "$lbl_bin/gh"
+chmod +x "$lbl_bin/gh"
+lbl_shim="$repo_root/plugins/maxine-agents/lib/gh-shim"
+out=$(PATH="$lbl_shim:$lbl_bin:$PATH" MAXINE_AGENTS_GH_TRANSPORT=rest LBL_LOG="$lbl_log" issues_call issues_kanban_init 2>&1)
+check_contains "label init: reports created and not-created counts" "0 created, 7 not created (already present or failed)" "$out"
+case "$out" in (*idempotent*) report "label init: message still says idempotent" 1 ;; (*) report "label init: message no longer says idempotent" 0 ;; esac
+grep -q -e '--force' "$lbl_log" && report "label init: a gh call carried --force" 1 || report "label init: no gh call carried --force" 0
+grep -qE 'PATCH|label edit' "$lbl_log" && report "label init: a label edit or PATCH was sent" 1 || report "label init: no label edit or PATCH was sent" 0
+[ "$(grep -c -e '/labels -X POST' "$lbl_log")" = 7 ] && report "label init: all seven labels were attempted" 0 || report "label init: all seven labels were attempted" 1
+if (cd "$repo_root" && git grep -n -e 'label create.*--force' -- plugins | grep -v 'plugins/maxine-agents/lib/gh-shim/' | grep -q .); then
+    report "no shipped script passes --force to gh label create" 1
+else
+    report "no shipped script passes --force to gh label create" 0
+fi
 
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

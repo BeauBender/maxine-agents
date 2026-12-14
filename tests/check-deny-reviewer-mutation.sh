@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-deny-reviewer-mutation.sh -- selftest of how plugins/dev-loop/hooks/deny-reviewer-mutation.sh
+# tests/check-deny-reviewer-mutation.sh -- selftest of how plugins/maxine-agents/hooks/deny-reviewer-mutation.sh
 # is wired and when it acts. Its deny rules are covered by tests/check-review-agents.sh.
 #
 #   1. hooks/hooks.json registers it under PreToolUse with matcher Bash (an agent file's `hooks:` is
@@ -15,7 +15,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hooks_json="$plugin_root/hooks/hooks.json"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"

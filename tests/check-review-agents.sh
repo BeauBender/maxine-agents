@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/check-review-agents.sh -- selftest for the structural review layer
-# (FSD audit rubric rows 3 and 4): plugins/dev-loop/agents/review-*.md,
-# plugins/dev-loop/hooks/deny-reviewer-mutation.sh, and
-# plugins/dev-loop/docs/review-contract.md.
+# (FSD audit rubric rows 3 and 4): plugins/maxine-agents/agents/review-*.md,
+# plugins/maxine-agents/hooks/deny-reviewer-mutation.sh, and
+# plugins/maxine-agents/docs/review-contract.md.
 #
 #   agents: the three passes exist; each restricts `tools:` to a read/prove
 #     set with no Edit/Write; none carries a `hooks:` block (ignored for a
@@ -18,7 +18,7 @@
 #     runners, receipt.sh digest, redirects into /tmp / $TMPDIR / mktemp
 #     vars, 2>&1; ignores a non-Bash payload; acts only for a reviewer
 #     agent_type (no agent_type, or another agent's, passes silently); is
-#     NOT gated on the on-switch (a repo without dev-loop.json still gets a
+#     NOT gated on the on-switch (a repo without maxine-agents.json still gets a
 #     reviewer that cannot write); the deny message names the contract and
 #     no path under tests/ (a consumer install has none).
 #   contract: carries the severity vocabulary, the proof rule, the note
@@ -30,7 +30,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/deny-reviewer-mutation.sh"
 contract="$plugin_root/docs/review-contract.md"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -125,7 +125,7 @@ check_contains "contract: honest about the harness limit" "## Honest limits" "$c
 [ -x "$hook" ] || report "deny-reviewer-mutation.sh is executable" 1
 
 work="$tmp/work"
-make_fixture_repo "$work"          # NO dev-loop.json on purpose: the guard is not on-switch gated
+make_fixture_repo "$work"          # NO maxine-agents.json on purpose: the guard is not on-switch gated
 # A reviewer's payload carries its agent_type, as Claude Code sends it for a subagent's tool call.
 payload() { printf '{"agent_type":"%s","tool_name":"%s","tool_input":{"command":"%s"},"cwd":"%s"}' "${4:-review-correctness}" "$1" "$2" "$3"; }
 run() { payload "${3:-Bash}" "$1" "$work" | (cd "$work" && "$hook") 2>&1; }
@@ -350,12 +350,12 @@ out=$(run "git commit -m x")
 case "$out" in (*tests/*) report "the git deny message names no path under tests/" 1 ;; (*) report "the git deny message names no path under tests/" 0 ;; esac
 check_contains "the deny message names the contract" "review-contract.md" "$out"
 check_contains "the deny message tells the reviewer where a fix goes" "as a diff or a failing test" "$out"
-# not on-switch gated: also denies WITH a dev-loop.json, and writes no heartbeat without one
+# not on-switch gated: also denies WITH a maxine-agents.json, and writes no heartbeat without one
 [ ! -f "$work/.claude/.plugin-hook-heartbeat.jsonl" ] && report "no heartbeat written in an un-inited repo (tree stays clean)" 0 \
     || report "the hook must not dirty an un-inited repo" 1
 work2="$tmp/work2"; make_fixture_repo "$work2" '{"enabled": true}'
 out=$(payload Bash "git push" "$work2" | (cd "$work2" && "$hook") 2>&1); rc=$?
-[ "$rc" -eq 2 ] && report "denies with dev-loop.json present too" 0 || report "must deny with dev-loop.json present (rc=$rc)" 1
+[ "$rc" -eq 2 ] && report "denies with maxine-agents.json present too" 0 || report "must deny with maxine-agents.json present (rc=$rc)" 1
 [ -f "$work2/.claude/.plugin-hook-heartbeat.jsonl" ] && report "heartbeat written in an inited repo" 0 || report "expected a heartbeat row in the inited repo" 1
 
 # ---------------------------------------------------------------------------

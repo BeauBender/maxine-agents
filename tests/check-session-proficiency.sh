@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-session-proficiency.sh -- selftest for
-# plugins/dev-loop/scripts/session-proficiency.sh (LOOP77), the transcript
+# plugins/maxine-agents/scripts/session-proficiency.sh (LOOP77), the transcript
 # engine of the agentic-proficiency skill.
 #
 # Synthetic Claude Code transcripts (built with the same jq row builders
@@ -31,18 +31,18 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-scanner="$repo_root/plugins/dev-loop/scripts/session-proficiency.sh"
-detector="$repo_root/plugins/dev-loop/scripts/intervention-detector.sh"
+scanner="$repo_root/plugins/maxine-agents/scripts/session-proficiency.sh"
+detector="$repo_root/plugins/maxine-agents/scripts/intervention-detector.sh"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
 # LOOP217: the no-*-path libs record each shadow dir they make in
-# DEVLOOP_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
+# MAXINE_AGENTS_SHADOW_LIST; the EXIT trap removes exactly those. The list is a
 # file outside $tmp because the libs may run before $tmp exists. Set after
-# the hermetic lib, which scrubs inherited DEVLOOP_* vars; exported so a
+# the hermetic lib, which scrubs inherited MAXINE_AGENTS_* vars; exported so a
 # child that sources a lib appends to the same file.
 shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
-DEVLOOP_SHADOW_LIST="$shadow_list"
-export DEVLOOP_SHADOW_LIST
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
 # shellcheck source=/dev/null
 . "$script_dir/lib/shadow-dirs.sh"
 trap 'devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
@@ -258,7 +258,7 @@ has_line "$last" 'fix it' && bad "ledger row leaked text" || ok "ledger row is n
 "$scanner" --repo-root "$fx" --projects-dir "$pdir" --record --brief </dev/null >/dev/null 2>&1
 [ -f "$fx/.claude/.proficiency.jsonl" ] && ok "default ledger lands at .claude/.proficiency.jsonl" || bad "default ledger missing"
 # shellcheck source=/dev/null
-. "$repo_root/plugins/dev-loop/lib/gitignore-ensure.sh"
+. "$repo_root/plugins/maxine-agents/lib/gitignore-ensure.sh"
 devloop_ensure_gitignore "$fx" >/dev/null 2>&1
 git -C "$fx" check-ignore -q .claude/.proficiency.jsonl && ok "the tier-c pattern .claude/.*.jsonl already covers the ledger" || bad "ledger not gitignored"
 outt=$("$scanner" --repo-root "$fx" --projects-dir "$pdir" --trend </dev/null 2>&1); rct=$?

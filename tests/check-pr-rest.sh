@@ -3,7 +3,7 @@
 #
 # A Claude Code cloud session refuses GraphQL ("403 ... GitHub GraphQL is not available from Claude
 # Code sessions; use the REST API"), and `gh pr list|view --json` are GraphQL.
-# plugins/dev-loop/lib/gh-pr-rest.sh (and scripts/pr-read.sh, its CLI) read `gh api repos/<repo>/pulls`
+# plugins/maxine-agents/lib/gh-pr-rest.sh (and scripts/pr-read.sh, its CLI) read `gh api repos/<repo>/pulls`
 # instead -- the PR twin of LOOP209's _issues_rest_list/_issues_rest_view.
 #
 # The gh on PATH (tests/lib/fake-gh-rest.sh) answers ONLY `gh api` REST from fixture JSON in the REST
@@ -25,7 +25,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 # shellcheck source=/dev/null
 . "$script_dir/lib/hermetic-git.sh"
@@ -153,10 +153,10 @@ check_eq "paging: a small limit stops after page one (3 rows, one call)" "1 2 3 
 # newest-updated first with a window: the read stops at the first page that ends before the window
 jq -c '[.[] | if .number <= 10 then .updated_at = "2026-10-30T00:00:00Z" else . end]' "$tmp/many.json" > "$tmp/many-upd.json"
 : > "$FAKE_GH_LOG"
-out=$(FAKE_GH_PULLS="$tmp/many-upd.json" DEVLOOP_PR_SORT=updated DEVLOOP_PR_UPDATED_SINCE=2026-10-01 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' | grep -c .)
+out=$(FAKE_GH_PULLS="$tmp/many-upd.json" MAXINE_AGENTS_PR_SORT=updated MAXINE_AGENTS_PR_UPDATED_SINCE=2026-10-01 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' | grep -c .)
 { [ "$out" = 100 ] && grep -q 'sort=updated&direction=desc&page=1 ' "$FAKE_GH_LOG" && ! grep -q 'page=2 ' "$FAKE_GH_LOG"; }; report "sort=updated with a window: stops after the page that ends before it (rows $out)" $?
 : > "$FAKE_GH_LOG"
-out=$(FAKE_GH_PULLS="$tmp/many-upd.json" DEVLOOP_PR_SORT=updated lib devloop_pr_rest_list o/r open "" "" 1000 '.number' | grep -c .)
+out=$(FAKE_GH_PULLS="$tmp/many-upd.json" MAXINE_AGENTS_PR_SORT=updated lib devloop_pr_rest_list o/r open "" "" 1000 '.number' | grep -c .)
 check_eq "sort=updated without a window reads everything" "230" "$out"
 # a UTF-8 byte is one %XX under bash 3.2 too (its printf "'c" is signed: %FFFFFFFFFFFFFFC3 unmasked)
 out=$(lib _ghpr_urlenc "$(printf 'a/b c:é')")
@@ -169,29 +169,29 @@ out=$(FAKE_GH_TRUNCATE=1 lib devloop_pr_rest_list o/r open "" "" 100 '.number' 2
 { [ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q 'incomplete REST page' "$tmp/s2.err"; }; report "a page missing its end marker refuses (rc $rc, stdout empty)" $?
 out=$(FAKE_GH_BADHEADER=1 lib devloop_pr_rest_list o/r open "" "" 100 '.number' 2>"$tmp/hdr.err"); rc=$?
 { [ "$rc" -ne 0 ] && [ -z "$out" ] && grep -q 'unexpected REST page header' "$tmp/hdr.err"; }; report "a non-JSON answer refuses (rc $rc)" $?
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' 2>"$tmp/cap.err"); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' 2>"$tmp/cap.err"); rc=$?
 { [ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q 'refusing a truncated list' "$tmp/cap.err"; }; report "cap, strict: refuses a truncated list, stdout empty (rc $rc)" $?
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' partial 2>"$tmp/cap2.err"); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' partial 2>"$tmp/cap2.err"); rc=$?
 { [ "$rc" -eq 3 ] && [ "$(printf '%s\n' "$out" | grep -c .)" = 200 ] && grep -q 'warning' "$tmp/cap2.err"; }; report "cap, partial: the 200 rows read come back with a stderr warning and rc 3 (rc $rc)" $?
 # a limit AT the cap ends the read quietly when reached (rc 0); one above it leaves the unfinished read to fail strict
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 200 '.number' 2>/dev/null); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 200 '.number' 2>/dev/null); rc=$?
 check_eq "cap: a limit equal to the cap's rows stops at the limit with rc 0 (why 'read everything' callers pass cap+1)" "0:200" "$rc:$(printf '%s\n' "$out" | grep -c .)"
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 201 '.number' 2>/dev/null); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 201 '.number' 2>/dev/null); rc=$?
 check_eq "cap: a limit one above the cap's rows fails strict on the unfinished read (rc 1, nothing printed)" "1:" "$rc:$out"
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 150 '.number' 2>/dev/null); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 lib devloop_pr_rest_list o/r open "" "" 150 '.number' 2>/dev/null); rc=$?
 { [ "$rc" -eq 0 ] && [ "$(printf '%s\n' "$out" | grep -c .)" = 150 ]; }; report "cap: a limit reached inside the cap is not a truncation (rc $rc)" $?
 t0=$(date +%s)
-out=$(FAKE_GH_PULLS="$tmp/many.json" FAKE_GH_SLEEP=2 DEVLOOP_PR_TIMEOUT=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' 2>"$tmp/dl.err"); rc=$?
+out=$(FAKE_GH_PULLS="$tmp/many.json" FAKE_GH_SLEEP=2 MAXINE_AGENTS_PR_TIMEOUT=2 lib devloop_pr_rest_list o/r open "" "" 1000 '.number' 2>"$tmp/dl.err"); rc=$?
 took=$(( $(date +%s) - t0 ))
-{ [ "$rc" -eq 124 ] && [ -z "$out" ] && grep -q 'timed out after 2s (DEVLOOP_PR_TIMEOUT)' "$tmp/dl.err" && [ "$took" -le 5 ]; }; report "deadline: the whole read is bounded by DEVLOOP_PR_TIMEOUT, not each page (rc $rc, ${took}s)" $?
-out=$(FAKE_GH_SLEEP=2 DEVLOOP_PR_TIMEOUT=1 lib devloop_pr_rest_view o/r 4 .state 2>"$tmp/dv.err"); rc=$?
+{ [ "$rc" -eq 124 ] && [ -z "$out" ] && grep -q 'timed out after 2s (MAXINE_AGENTS_PR_TIMEOUT)' "$tmp/dl.err" && [ "$took" -le 5 ]; }; report "deadline: the whole read is bounded by MAXINE_AGENTS_PR_TIMEOUT, not each page (rc $rc, ${took}s)" $?
+out=$(FAKE_GH_SLEEP=2 MAXINE_AGENTS_PR_TIMEOUT=1 lib devloop_pr_rest_view o/r 4 .state 2>"$tmp/dv.err"); rc=$?
 { [ "$rc" -eq 124 ] && [ -z "$out" ] && grep -q 'timed out after 1s' "$tmp/dv.err"; }; report "deadline: a view is bounded too (rc $rc)" $?
 bad=0
 for t in 0 007 abc -1 123456 ''; do
-    out=$(DEVLOOP_PR_TIMEOUT="$t" lib _ghpr_timeout)
+    out=$(MAXINE_AGENTS_PR_TIMEOUT="$t" lib _ghpr_timeout)
     [ "$out" = 30 ] || bad=$((bad + 1))
 done
-check_eq "DEVLOOP_PR_TIMEOUT: 0, a leading zero, junk, negative, huge and empty mean the default 30" "0" "$bad"
+check_eq "MAXINE_AGENTS_PR_TIMEOUT: 0, a leading zero, junk, negative, huge and empty mean the default 30" "0" "$bad"
 
 # ---- 6. framing, CLI ------------------------------------------------------------------------------
 out=$(lib devloop_pr_rest_list o/r open "" "" 100 '.number, .title, .body' 2>&1)
@@ -211,8 +211,8 @@ out=$("$pr" branch o/r fix2 .number); check_eq "CLI branch" "2" "$out"
 "$pr" >/dev/null 2>"$tmp/usage.err"; rc=$?; check_eq "CLI: no subcommand is usage, rc 2" "2" "$rc"
 "$pr" list o/r open >/dev/null 2>&1; rc=$?; check_eq "CLI: too few arguments is usage, rc 2" "2" "$rc"
 "$pr" branch o/r nosuch .number >/dev/null 2>&1; rc=$?; check_eq "CLI branch: no PR is rc 1" "1" "$rc"
-out=$(FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 "$pr" list o/r open 1000 .number --partial 2>/dev/null | grep -c .); check_eq "CLI list --partial returns the rows read at the cap" "200" "$out"
-FAKE_GH_PULLS="$tmp/many.json" DEVLOOP_PR_MAXPAGES=2 "$pr" list o/r open 1000 .number --partial >/dev/null 2>&1; rc=$?; check_eq "CLI list --partial at the cap exits 3" "3" "$rc"
+out=$(FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 "$pr" list o/r open 1000 .number --partial 2>/dev/null | grep -c .); check_eq "CLI list --partial returns the rows read at the cap" "200" "$out"
+FAKE_GH_PULLS="$tmp/many.json" MAXINE_AGENTS_PR_MAXPAGES=2 "$pr" list o/r open 1000 .number --partial >/dev/null 2>&1; rc=$?; check_eq "CLI list --partial at the cap exits 3" "3" "$rc"
 
 # ---- 7. the command-doc snippets ------------------------------------------------------------------
 # plan.md step 7's id-mint scan is run as written (its fenced block), on a stub that answers REST only
@@ -243,21 +243,21 @@ check_eq "promote: the Issue body is read over REST" "BODY" "$out"
 # ---- 7. LOOP213: the strict read-everything limit, the code repo's slug, the repository reads ---------
 out=$(lib devloop_pr_rest_all_limit)
 check_eq "all_limit: the default cap of 100 pages is a limit of 10001 rows" "10001" "$out"
-out=$(DEVLOOP_PR_MAXPAGES=3 lib devloop_pr_rest_all_limit)
-check_eq "all_limit: derived from DEVLOOP_PR_MAXPAGES (3 pages -> 301)" "301" "$out"
-out=$(DEVLOOP_PR_MAXPAGES=250 lib devloop_pr_rest_all_limit)
+out=$(MAXINE_AGENTS_PR_MAXPAGES=3 lib devloop_pr_rest_all_limit)
+check_eq "all_limit: derived from MAXINE_AGENTS_PR_MAXPAGES (3 pages -> 301)" "301" "$out"
+out=$(MAXINE_AGENTS_PR_MAXPAGES=250 lib devloop_pr_rest_all_limit)
 check_eq "all_limit: raising the cap raises the limit with it (250 pages -> 25001)" "25001" "$out"
-out=$(DEVLOOP_PR_MAXPAGES=0 lib devloop_pr_rest_all_limit)$(DEVLOOP_PR_MAXPAGES=abc lib devloop_pr_rest_all_limit)$(DEVLOOP_PR_MAXPAGES=07 lib devloop_pr_rest_all_limit)
+out=$(MAXINE_AGENTS_PR_MAXPAGES=0 lib devloop_pr_rest_all_limit)$(MAXINE_AGENTS_PR_MAXPAGES=abc lib devloop_pr_rest_all_limit)$(MAXINE_AGENTS_PR_MAXPAGES=07 lib devloop_pr_rest_all_limit)
 check_eq "all_limit: a junk cap (0, abc, 07) falls back to the default, as the pager does" "100011000110001" "$out"
 # the property the limit exists for: at ANY cap, a list longer than the cap fails strict, while a limit AT the cap's rows ends quietly
 jq -n -c '[range(1; 251) | {number: ., title: "t\(.)", body: null, state: "open", merged_at: null, user: {login: "x"}, head: {ref: "h\(.)", sha: "a", user: {login: "o"}, repo: {full_name: "o/r"}}, base: {ref: "main", sha: "b", repo: {full_name: "o/r"}}, updated_at: "2026-10-01T00:00:00Z"}]' > "$tmp/pulls-250.json"
 for mp in 1 2; do
-    out=$(DEVLOOP_PR_MAXPAGES=$mp FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$(devloop_pr_rest_all_limit)" .number' _ "$plugin_root" 2>/dev/null); rc=$?
+    out=$(MAXINE_AGENTS_PR_MAXPAGES=$mp FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$(devloop_pr_rest_all_limit)" .number' _ "$plugin_root" 2>/dev/null); rc=$?
     check_eq "all_limit: a strict read of 250 PRs at a $mp-page cap fails (rc 1, nothing printed)" "1:" "$rc:$out"
-    out=$(DEVLOOP_PR_MAXPAGES=$mp FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$((100 * $2))" .number' _ "$plugin_root" "$mp" 2>/dev/null | grep -c .); rc=$?
+    out=$(MAXINE_AGENTS_PR_MAXPAGES=$mp FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$((100 * $2))" .number' _ "$plugin_root" "$mp" 2>/dev/null | grep -c .); rc=$?
     check_eq "all_limit: ...whereas a limit AT the cap's rows ends quietly with $((100 * mp)) rows (the bug the helper prevents)" "$((100 * mp))" "$out"
 done
-out=$(DEVLOOP_PR_MAXPAGES=3 FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$(devloop_pr_rest_all_limit)" .number' _ "$plugin_root" 2>/dev/null | grep -c .)
+out=$(MAXINE_AGENTS_PR_MAXPAGES=3 FAKE_GH_PULLS="$tmp/pulls-250.json" /bin/bash -c '. "$1/lib/gh-pr-rest.sh"; devloop_pr_rest_list o/r open "" "" "$(devloop_pr_rest_all_limit)" .number' _ "$plugin_root" 2>/dev/null | grep -c .)
 check_eq "all_limit: 250 PRs fit a 3-page cap and are read whole" "250" "$out"
 # the Issues twin
 out=$(/bin/bash -c '. "$1/scripts/kanban-issues-lib.sh"; _issues_rest_all_limit; ISSUES_REST_MAXPAGES=7 _issues_rest_all_limit; ISSUES_REST_MAXPAGES=x _issues_rest_all_limit' _ "$plugin_root" | tr '\n' ' ')
@@ -316,7 +316,7 @@ check_eq "checks: a failing read is rc != 0 and prints nothing" "1:" "$rc:$out"
 jq -n -c '[range(0; 130) | {name: "c\(.)", status: "completed", conclusion: "success"}]' > "$tmp/cr130.json"
 out=$(FAKE_GH_CHECKRUNS="$tmp/cr130.json" lib devloop_pr_rest_checks o/r $CSHA | grep -c .)
 check_eq "checks: 130 check runs over two pages are all read" "130" "$out"
-out=$(DEVLOOP_PR_MAXPAGES=1 FAKE_GH_CHECKRUNS="$tmp/cr130.json" lib devloop_pr_rest_checks o/r $CSHA 2>/dev/null); rc=$?
+out=$(MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_CHECKRUNS="$tmp/cr130.json" lib devloop_pr_rest_checks o/r $CSHA 2>/dev/null); rc=$?
 check_eq "checks: more runs than the page cap is rc != 0 (unavailable), the rows read so far still printed" "1:100" "$rc:$(printf '%s\n' "$out" | grep -c .)"
 check_eq "checks: a bad sha is refused" "1" "$(lib devloop_pr_rest_checks o/r 'zz;1' >/dev/null 2>&1; echo $?)"
 # repository reads
@@ -338,7 +338,7 @@ out=$(FAKE_GH_FAILPAGE=2 lib devloop_repo_rest_labels o/r 2>/dev/null); rc=$?
 check_eq "labels: a failing second page fails the whole read, nothing printed" "1:" "$rc:$out"
 out=$(FAKE_GH_TRUNCATE=1 lib devloop_repo_rest_labels o/r 2>"$tmp/lb.err"); rc=$?
 { [ "$rc" -eq 1 ] && [ -z "$out" ] && grep -q 'incomplete REST labels page' "$tmp/lb.err"; }; report "labels: a truncated page fails the whole read (rc 1, nothing printed)" $?
-out=$(DEVLOOP_PR_MAXPAGES=1 lib devloop_repo_rest_labels o/r 2>/dev/null); rc=$?
+out=$(MAXINE_AGENTS_PR_MAXPAGES=1 lib devloop_repo_rest_labels o/r 2>/dev/null); rc=$?
 check_eq "labels: more labels than the page cap fails, never a short vocabulary" "1:" "$rc:$out"
 printf '[]' > "$tmp/labels-0.json"
 out=$(FAKE_GH_LABELS="$tmp/labels-0.json" lib devloop_repo_rest_labels o/r); rc=$?

@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/check-ref-store.sh -- selftest for plugins/dev-loop/lib/ref-store.sh
-# (AI-team F2): durable state on refs/heads/devloop/<plane>/<key>.
+# tests/check-ref-store.sh -- selftest for plugins/maxine-agents/lib/ref-store.sh
+# (AI-team F2): durable state on refs/maxine-agents/<plane>/<key>.
 #
 #   - publish/read round-trip of a message payload (incl. embedded quotes +
 #     a multi-line body) against a real bare `origin`.
@@ -37,7 +37,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 ref_lib="$plugin_root/lib/ref-store.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-ref-store-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -192,7 +192,7 @@ rs refstore_publish_chained kanban CASCARD '{"state":"backlog"}'
 cas_base=$(rs refstore_sha kanban CASCARD)
 rs refstore_publish_cas kanban CASCARD "$cas_base" '{"state":"staged"}'; rc=$?
 check_rc "CAS with the observed tip lands (rc0)" 0 "$rc"
-git -C "$work" fetch -q origin refs/heads/devloop/kanban/CASCARD
+git -C "$work" fetch -q origin refs/maxine-agents/kanban/CASCARD
 cas_parent=$(git -C "$work" log -1 --format=%P FETCH_HEAD)
 check_eq "the CAS commit is PARENTED on the expected tip (linear history)" "$cas_base" "$cas_parent"
 # A second writer still holding the OLD tip must lose -- loudly, not silently.
@@ -200,7 +200,7 @@ rs refstore_publish_cas kanban CASCARD "$cas_base" '{"state":"in-progress"}'; rc
 check_rc "CAS with a STALE tip is refused (rc10) -- the loser is TOLD" 10 "$rc"
 out=$(rs refstore_read kanban CASCARD)
 check_eq "the winner's write survived the losing attempt" '{"state":"staged"}' "$out"
-git -C "$work" fetch -q origin refs/heads/devloop/kanban/CASCARD
+git -C "$work" fetch -q origin refs/maxine-agents/kanban/CASCARD
 cas_count=$(git -C "$work" rev-list --count FETCH_HEAD)
 check_eq "history holds exactly the two ACCEPTED writes (nothing orphaned)" "2" "$cas_count"
 rs refstore_publish_cas kanban NEVERWAS "$cas_base" 'msg' >/dev/null 2>&1; rc=$?
@@ -218,7 +218,7 @@ rs refstore_publish cadence "a..b" "msg" >/dev/null 2>&1; rc=$?
 # Count REF NAMES only (column 2): ls-remote prints "<sha><TAB><ref>", and a
 # 40-hex sha contains the substring "bad" roughly one time in a hundred, so
 # grepping whole lines made this assertion flake (LOOP78's suite runs hit it).
-badrefs=$(git ls-remote "$origin" 'refs/heads/devloop/cadence/*' | awk -F'\t' '{print $2}' | grep -c 'bad\|a\.\.b' || true)
+badrefs=$(git ls-remote "$origin" 'refs/maxine-agents/cadence/*' | awk -F'\t' '{print $2}' | grep -c 'bad\|a\.\.b' || true)
 check_eq "refused names pushed NOTHING" "0" "$badrefs"
 
 out=$(rs refstore_read cadence nevermade 2>/dev/null); rc=$?
@@ -253,7 +253,7 @@ check_rc "chained publish against an unreachable origin refuses (rc1, writes nev
 # =============================================================================
 rs refstore_publish_chained kanban CARD9 '{"state":"backlog"}'; rc=$?
 check_rc "first chained publish on an absent ref succeeds" 0 "$rc"
-git -C "$work" fetch -q origin refs/heads/devloop/kanban/CARD9
+git -C "$work" fetch -q origin refs/maxine-agents/kanban/CARD9
 first_parent=$(git -C "$work" log -1 --format=%P FETCH_HEAD)
 [ -z "$first_parent" ] && report "first chained commit is parentless" 0 \
     || report "first chained commit should be parentless (parent=$first_parent)" 1
@@ -261,7 +261,7 @@ rs refstore_publish_chained kanban CARD9 '{"state":"staged"}'; rc=$?
 check_rc "second chained publish succeeds" 0 "$rc"
 out=$(rs refstore_read kanban CARD9)
 check_eq "read returns the newest message" '{"state":"staged"}' "$out"
-git -C "$work" fetch -q origin refs/heads/devloop/kanban/CARD9
+git -C "$work" fetch -q origin refs/maxine-agents/kanban/CARD9
 count=$(git -C "$work" rev-list --count FETCH_HEAD)
 check_eq "the ref accumulated history (2 commits)" "2" "$count"
 hist=$(git -C "$work" log --format=%s FETCH_HEAD | tr '\n' '|')
@@ -285,16 +285,26 @@ rs2() {
 }
 rs2 refstore_publish tracker T1 'tracker msg'; rc=$?
 check_rc "publish via REFSTORE_REMOTE succeeds" 0 "$rc"
-git ls-remote "$origin2" 'refs/heads/devloop/tracker/*' | grep -q 'T1' \
+git ls-remote "$origin2" 'refs/maxine-agents/tracker/*' | grep -q 'T1' \
     && report "the ref landed on the override remote" 0 \
-    || report "expected devloop/tracker/T1 on the override remote" 1
-git ls-remote "$origin" 'refs/heads/devloop/tracker/*' | grep -q . \
+    || report "expected maxine-agents/tracker/T1 on the override remote" 1
+git ls-remote "$origin" 'refs/maxine-agents/tracker/*' | grep -q . \
     && report "the default origin was NOT touched by the override publish" 1 \
     || report "the default origin was NOT touched by the override publish" 0
 out=$(rs2 refstore_read tracker T1)
 check_eq "read via the override remote round-trips" 'tracker msg' "$out"
 rs refstore_read tracker T1 >/dev/null 2>&1; rc=$?
 check_rc "a default-origin read does not see the override plane (rc1)" 1 "$rc"
+
+# =============================================================================
+# 10. The store is not in the branch list: after every publish above, the
+# remote's only branch is the default one and the planes sit under refs/maxine-agents/.
+# =============================================================================
+heads_now=$(git ls-remote "$origin" 'refs/heads/*' | awk '{print $2}' | tr '\n' ' ')
+check_eq "no ref-store plane is a branch (only the default branch is listed)" "refs/heads/main " "$heads_now"
+git ls-remote "$origin" 'refs/maxine-agents/cadence/*' | grep -q 'refs/maxine-agents/cadence/groom$' \
+    && report "a publish lands at refs/maxine-agents/<plane>/<key>" 0 \
+    || report "expected refs/maxine-agents/cadence/groom on the remote" 1
 
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then

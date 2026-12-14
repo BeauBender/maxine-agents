@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-intervention-detector.sh -- selftest for
-# plugins/dev-loop/scripts/intervention-detector.sh (LOOP5, ported from
+# plugins/maxine-agents/scripts/intervention-detector.sh (LOOP5, ported from
 # the upstream repository's scripts/check-intervention-detector.sh, the post-ARCH30
 # precision version).
 #
@@ -26,7 +26,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-detector="$repo_root/plugins/dev-loop/scripts/intervention-detector.sh"
+detector="$repo_root/plugins/maxine-agents/scripts/intervention-detector.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
 

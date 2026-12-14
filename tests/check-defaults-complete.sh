@@ -129,7 +129,7 @@ _dc_selftest() {
   cat > "$fx/fixture.sh" <<'FIXEOF'
 #!/bin/bash
 # This helper hands devloop_config when the knob is absent, falling back
-# to a repo-required default; see plugins/dev-loop/scripts/config.sh.
+# to a repo-required default; see plugins/maxine-agents/scripts/config.sh.
 # It would devloop_config the value straight through in an older revision.
 real_value=$(devloop_config selftest.real.key)
 quoted_value=$(devloop_config "selftest.quoted.key")

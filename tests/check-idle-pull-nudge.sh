@@ -1,12 +1,12 @@
 #!/bin/bash
-# tests/check-idle-pull-nudge.sh -- selftest for plugins/dev-loop/hooks/idle-pull-nudge.sh
+# tests/check-idle-pull-nudge.sh -- selftest for plugins/maxine-agents/hooks/idle-pull-nudge.sh
 # (LOOP109, #175): the Notification(idle_prompt) pull-mode nudge, registered with asyncRewake.
 # Real script, files-backed kanban fixture, no gh. bash-3.2 safe, no process substitution.
 set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/idle-pull-nudge.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"
@@ -41,7 +41,7 @@ mkcard() { # mkcard <repo> <ID>
 mkrepo() {
     make_fixture_repo "$1"
     mkdir -p "$1/.claude" "$1/kanban/backlog" "$1/kanban/in-progress" "$1/kanban/review" "$1/kanban/done" "$1/kanban/staged"
-    printf '%s' "$2" > "$1/.claude/dev-loop.json"
+    printf '%s' "$2" > "$1/.claude/maxine-agents.json"
     [ "${3:-}" = "card" ] && mkcard "$1" FIX1
     git -C "$1" add -A
     git -C "$1" commit -q -m fixture
@@ -109,10 +109,10 @@ r6="$tmp/r6"; mkrepo "$r6" '{"kanban":{"source":"bogus"},"pullMode":{"default":"
 run "$r6" "$(payload s1)"
 [ "$rc" -eq 0 ] && [ -z "$out" ] && report "broken ready list: silent, rc 0" 0 || report "broken ready list: silent, rc 0 (rc=$rc out=$out)" 1
 
-# 7. no dev-loop.json -> silent
+# 7. no maxine-agents.json -> silent
 r7="$tmp/r7"; make_fixture_repo "$r7"
 run "$r7" "$(payload s1)"
-[ "$rc" -eq 0 ] && [ -z "$out" ] && report "no dev-loop.json: silent, rc 0" 0 || report "no dev-loop.json: silent, rc 0 (rc=$rc out=$out)" 1
+[ "$rc" -eq 0 ] && [ -z "$out" ] && report "no maxine-agents.json: silent, rc 0" 0 || report "no maxine-agents.json: silent, rc 0 (rc=$rc out=$out)" 1
 
 # 8. garbage payload -> never fails
 run "$r1" 'not json {{{ $(touch '"$tmp"'/pwned)'

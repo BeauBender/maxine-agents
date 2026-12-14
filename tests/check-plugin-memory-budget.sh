@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-plugin-memory-budget.sh -- LOOP13. Static content-lint over
-# plugins/dev-loop/memory/: the MEMORY.md index stays glance-able (<=25
+# plugins/maxine-agents/memory/: the MEMORY.md index stays glance-able (<=25
 # non-blank lines, excluding its own H1 title line), every
 # ${CLAUDE_PLUGIN_ROOT}/memory/<file>.md pointer in it resolves to a real
 # file, every loop_*.md lesson carries "tier: plugin" front-matter and
@@ -14,7 +14,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 memory_dir="$plugin_root/memory"
 index="$memory_dir/MEMORY.md"
 

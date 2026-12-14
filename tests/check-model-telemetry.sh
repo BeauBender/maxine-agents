@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-model-telemetry.sh -- selftest for the `spend` verb of plugins/dev-loop/scripts/model-telemetry.sh:
+# tests/check-model-telemetry.sh -- selftest for the `spend` verb of plugins/maxine-agents/scripts/model-telemetry.sh:
 # the outcome is one of implement|review|rework|plumbing; anything else exits 2 and writes nothing.
 #
 # bash-3.2-safe; deliberately no `set -e`.
@@ -7,7 +7,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-telemetry="$repo_root/plugins/dev-loop/scripts/model-telemetry.sh"
+telemetry="$repo_root/plugins/maxine-agents/scripts/model-telemetry.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-model-telemetry-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }

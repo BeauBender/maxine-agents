@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-bash-parse.sh -- every tracked shell script must PARSE under macOS's stock /bin/bash (LOOP335).
 # Runs `/bin/bash -n` over every tracked *.sh file and every other tracked file whose first line is a
-# bash/sh shebang (plugins/dev-loop/bin/gh, .githooks/pre-push). tests/check-bash32-safety.sh greps for bash-4
+# bash/sh shebang (plugins/maxine-agents/bin/gh, .githooks/pre-push). tests/check-bash32-safety.sh greps for bash-4
 # constructs; this check asks the real parser, so it also catches what grep cannot see: bash 3.2 scans a heredoc
 # body inside $( ) for quotes and parentheses, and a `case` arm written `pat)` inside $( ) is a syntax error there
 # (use `read -r -d ''` and `(pat)`). A hook file that does not parse blocks every Bash/Edit call in a consumer repo.

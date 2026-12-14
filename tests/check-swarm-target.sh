@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/check-swarm-target.sh -- selftest for plugins/dev-loop/scripts/swarm-target.sh
+# tests/check-swarm-target.sh -- selftest for plugins/maxine-agents/scripts/swarm-target.sh
 # (LOOP105, #171) and the swarm target-vs-actual section of vsm-dashboard.sh.
 #
 #   - plan: per-card `impact: <kind>=<number>` estimates sum into ONE
@@ -15,7 +15,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 st="$plugin_root/scripts/swarm-target.sh"
 dash="$plugin_root/scripts/vsm-dashboard.sh"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
@@ -395,7 +395,7 @@ printf '#!/bin/bash\nif [ -d "${STUB_LOCK:?}" ]; then echo held; else echo free;
 out=$(cd "$work3" && env -u VSM_LOG CLAUDE_PLUGIN_ROOT="$obsroot" STUB_LOCK="$work3/.claude/.swarm-target.lock" STUB_MARK="$obsmark" /bin/bash "$obsroot/scripts/swarm-target.sh" plan SWNOIGN FIX1 2>&1); rc=$?
 [ ! -e "$obsmark" ]; check_rc "unignored default log: the lock was never taken (prior plans never read)" 0 "$?"
 check_rc "unignored default log: plan prints the target (rc 0)" 0 "$rc"
-[ "$(ls -A "$work3/.claude")" = "dev-loop.json" ]; check_rc "unignored default log: no log, no lock, nothing new under .claude" 0 "$?"
+[ "$(ls -A "$work3/.claude")" = "maxine-agents.json" ]; check_rc "unignored default log: no log, no lock, nothing new under .claude" 0 "$?"
 
 # --- LOOP275: --days keeps a swarm's members visible ---------------------------
 # SW1's re-plan (FIX1, FIX2: 2h actual) members finished on 2026-08-27 (long before a 30-day window) but it was re-planned just

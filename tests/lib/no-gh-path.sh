@@ -11,7 +11,7 @@
 #
 # `command -v gh` succeeds on the first EXECUTABLE match anywhere in PATH,
 # so absence cannot be shadowed -- it must be REMOVED. This lib computes
-# and exports DEVLOOP_PATH_SANS_GH: the current PATH with every entry that
+# and exports MAXINE_AGENTS_PATH_SANS_GH: the current PATH with every entry that
 # contains an executable gh replaced by a shadow directory symlinking
 # every other entry in it. Under that PATH the whole toolchain still
 # resolves, and `command -v gh` fails -- on any machine, whatever it has
@@ -21,7 +21,7 @@
 #
 # Usage (a check, after sourcing hermetic-git.sh):
 #   . "$script_dir/lib/no-gh-path.sh"
-#   PATH="$DEVLOOP_PATH_SANS_GH"        # baseline: gh is absent
+#   PATH="$MAXINE_AGENTS_PATH_SANS_GH"        # baseline: gh is absent
 # Fake-gh sections keep working -- they prepend their shim dir per call
 # (PATH="$gh_bin:$PATH"), which now layers over a gh-free base.
 #
@@ -43,19 +43,19 @@
 # the current directory, so a gh in the cwd would run.
 #
 # Cleanup: each shadow dir is appended as one line to the file named by
-# DEVLOOP_SHADOW_LIST, when the caller has set it. The record must go to a
+# MAXINE_AGENTS_SHADOW_LIST, when the caller has set it. The record must go to a
 # file, not a variable, so the record survives any child process or subshell
 # that sources this lib (this lib is sourced at top level, but a check may
 # also source it inside a bash -c child). The caller owns the file and its
-# EXIT trap: a check sets DEVLOOP_SHADOW_LIST after sourcing hermetic-git.sh (which
-# scrubs inherited DEVLOOP_* vars) and calls tests/lib/shadow-dirs.sh's
+# EXIT trap: a check sets MAXINE_AGENTS_SHADOW_LIST after sourcing hermetic-git.sh (which
+# scrubs inherited MAXINE_AGENTS_* vars) and calls tests/lib/shadow-dirs.sh's
 # devloop_remove_shadows from its own trap. The lib never deletes anything.
 #
-# Recomputed whenever DEVLOOP_PATH_SANS_GH is unset/empty. hermetic-git.sh
-# scrubs inherited DEVLOOP_* at source time, so a check sourcing both (in
+# Recomputed whenever MAXINE_AGENTS_PATH_SANS_GH is unset/empty. hermetic-git.sh
+# scrubs inherited MAXINE_AGENTS_* at source time, so a check sourcing both (in
 # that order) always computes fresh for its own PATH.
 
-if [ -z "${DEVLOOP_PATH_SANS_GH:-}" ]; then
+if [ -z "${MAXINE_AGENTS_PATH_SANS_GH:-}" ]; then
     _ngp_result=""
     _ngp_old_ifs="$IFS"
     IFS=:
@@ -72,14 +72,14 @@ if [ -z "${DEVLOOP_PATH_SANS_GH:-}" ]; then
             _ngp_shadow=$(mktemp -d "${TMPDIR:-/tmp}/devloop-no-gh.XXXXXX") || _ngp_shadow=""
             if [ -n "$_ngp_shadow" ]; then
                 # Record the dir for the caller's cleanup before anything else.
-                if [ -n "${DEVLOOP_SHADOW_LIST:-}" ]; then
+                if [ -n "${MAXINE_AGENTS_SHADOW_LIST:-}" ]; then
                     # Record the PHYSICAL path (cd -P) so the cleanup helper can
                     # tell a real parent from a symlinked one. The brace group
                     # keeps the shell's own error for an unwritable list off
                     # stderr (redirections apply left to right).
                     # shellcheck disable=SC1007 # CDPATH= empties CDPATH for this cd alone
                     _ngp_rec=$(CDPATH= cd -P "$_ngp_shadow" 2>/dev/null && pwd -P) || _ngp_rec="$_ngp_shadow"
-                    { printf '%s\n' "$_ngp_rec" >> "$DEVLOOP_SHADOW_LIST"; } 2>/dev/null || :
+                    { printf '%s\n' "$_ngp_rec" >> "$MAXINE_AGENTS_SHADOW_LIST"; } 2>/dev/null || :
                     unset _ngp_rec
                 fi
                 # Bulk-symlink the entry's contents, then drop gh. ln errors
@@ -101,7 +101,7 @@ if [ -z "${DEVLOOP_PATH_SANS_GH:-}" ]; then
     IFS="$_ngp_old_ifs"
     # Every entry dropped: never export an empty PATH (cwd would be searched).
     [ -n "$_ngp_result" ] || _ngp_result="/nonexistent-devloop-no-gh"
-    DEVLOOP_PATH_SANS_GH="$_ngp_result"
-    export DEVLOOP_PATH_SANS_GH
+    MAXINE_AGENTS_PATH_SANS_GH="$_ngp_result"
+    export MAXINE_AGENTS_PATH_SANS_GH
     unset _ngp_result _ngp_dir _ngp_shadow _ngp_old_ifs
 fi

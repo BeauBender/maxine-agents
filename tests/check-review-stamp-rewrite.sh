@@ -14,7 +14,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-rs="$repo_root/plugins/dev-loop/scripts/review-stamp.sh"
+rs="$repo_root/plugins/maxine-agents/scripts/review-stamp.sh"
 . "$script_dir/lib/hermetic-git.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-review-stamp-rewrite.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
@@ -33,7 +33,7 @@ git init -q --bare "$origin"
 git -C "$origin" symbolic-ref HEAD refs/heads/main
 git init -q -b main "$work" 2>/dev/null || { git init -q "$work"; git -C "$work" checkout -q -b main; }
 mkdir -p "$work/src" "$work/.claude"
-printf '{"enabled": true}\n' > "$work/.claude/dev-loop.json"
+printf '{"enabled": true}\n' > "$work/.claude/maxine-agents.json"
 printf 'base\n' > "$work/src/a.txt"
 git -C "$work" add -A; git -C "$work" commit -q -m "root"
 printf 'secret\n' > "$work/src/secret.txt"
@@ -142,7 +142,7 @@ fx() { # fx <dir>; sets W O X FM FOLD
     O="$d/origin.git"; W="$d/work"; X="$d/other"
     git init -q --bare "$O"; git -C "$O" symbolic-ref HEAD refs/heads/main
     git init -q "$W"; git -C "$W" checkout -q -B main
-    mkdir -p "$W/src" "$W/.claude"; printf '{"enabled": true}\n' > "$W/.claude/dev-loop.json"
+    mkdir -p "$W/src" "$W/.claude"; printf '{"enabled": true}\n' > "$W/.claude/maxine-agents.json"
     printf 'base\n' > "$W/src/a.txt"; git -C "$W" add -A; git -C "$W" commit -q -m root
     printf 'secret\n' > "$W/src/secret.txt"; git -C "$W" add src; git -C "$W" commit -q -m secret
     FM=$(git -C "$W" rev-parse HEAD)

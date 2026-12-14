@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-cleanup-live-process-gate.sh -- selftest for the live-process
 # gate and the worktree.reaper switch of
-# plugins/dev-loop/hooks/cleanup-agent-worktrees.sh (LOOP143).
+# plugins/maxine-agents/hooks/cleanup-agent-worktrees.sh (LOOP143).
 #
 # A reaper must prove no live process is inside a worktree before removing
 # it; an unanswerable liveness check means KEEP. The live cases use REAL
@@ -16,7 +16,7 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-plugin_root="$repo_root/plugins/dev-loop"
+plugin_root="$repo_root/plugins/maxine-agents"
 hook="$plugin_root/hooks/cleanup-agent-worktrees.sh"
 . "$script_dir/lib/fixture-repo.sh"
 . "$script_dir/lib/hermetic-git.sh"

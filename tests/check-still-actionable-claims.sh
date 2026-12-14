@@ -1,6 +1,6 @@
 #!/bin/bash
 # tests/check-still-actionable-claims.sh -- selftest for the held-claims block
-# of plugins/dev-loop/hooks/check-still-actionable.sh (LOOP132).
+# of plugins/maxine-agents/hooks/check-still-actionable.sh (LOOP132).
 #
 # The Stop hook used to print every claim on origin, on every stop: a repo
 # with a peer session and a pile of long-expired claims got a ~15 line block
@@ -17,9 +17,9 @@ set -u
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-hook="$repo_root/plugins/dev-loop/hooks/check-still-actionable.sh"
+hook="$repo_root/plugins/maxine-agents/hooks/check-still-actionable.sh"
 . "$script_dir/lib/hermetic-git.sh"
-. "$repo_root/plugins/dev-loop/lib/session-id.sh"
+. "$repo_root/plugins/maxine-agents/lib/session-id.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-still-claims-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -27,8 +27,8 @@ tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 HOME="${tmp:?}/home"; mkdir -p "$HOME"; export HOME
 trap 'rm -rf "${tmp:?}"' EXIT
 unset CLAUDE_CODE_SESSION_ID CLAUDE_SESSION_ID GIT_SSH_COMMAND GIT_SSH
-DEVLOOP_SESSION_ID=mysess
-export DEVLOOP_SESSION_ID
+MAXINE_AGENTS_SESSION_ID=mysess
+export MAXINE_AGENTS_SESSION_ID
 
 fail=0
 report() {
@@ -70,8 +70,8 @@ git init -q --bare "$origin"
 git init -q "$work"
 git -C "$work" remote add origin "$origin"
 mkdir -p "$work/.claude"
-printf '{"enabled": true}' > "$work/.claude/dev-loop.json"
-git -C "$work" add .claude/dev-loop.json
+printf '{"enabled": true}' > "$work/.claude/maxine-agents.json"
+git -C "$work" add .claude/maxine-agents.json
 git -C "$work" commit -q -m "fixture: config"
 git -C "$work" push -q origin HEAD:main
 tree=$(git -C "$work" rev-parse 'HEAD^{tree}')
@@ -81,14 +81,14 @@ base=$(git -C "$work" rev-parse HEAD)
 mkclaim() {
     local tip
     tip=$(git -C "$work" commit-tree "$tree" -p "$base" -m "$2")
-    git -C "$work" push -q --force origin "${tip}:refs/heads/claim/$1"
+    git -C "$work" push -q --force origin "${tip}:refs/maxine-agents/claim/$1"
 }
-rmclaim() { git -C "$work" push -q origin ":refs/heads/claim/$1"; }
+rmclaim() { git -C "$work" push -q origin ":refs/maxine-agents/claim/$1"; }
 
 me="$(devloop_session_identity)"
 host_user="$(devloop_machine_token)/agent"
 peer="peerhost/peeruser/peersess"
-reap_cmd="\"$repo_root/plugins/dev-loop/scripts/claim-card.sh\" reap"
+reap_cmd="\"$repo_root/plugins/maxine-agents/scripts/claim-card.sh\" reap"
 
 # this session: one fresh, one expired (own is never folded), one legacy 2-part
 mkclaim OWN1 "claim OWN1 by $me at $(iso_ago 3600) (lease 6h)"
@@ -111,7 +111,7 @@ mkclaim OLD7 "claim OLD7 by oldhost3/olduser/s7 at $(iso_ago $((6 * DAY))) (leas
 # a claim whose message does not parse is shown, never silently folded away
 mkclaim ODD1 "hand-made claim, no holder or time"
 
-refs_before=$(git -C "$work" ls-remote --heads origin 'claim/*' | sort)
+refs_before=$(git -C "$work" ls-remote origin 'refs/maxine-agents/claim/*' | sort)
 
 out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
 rc=$?
@@ -145,7 +145,7 @@ done
 block_lines=$(printf '%s\n' "$out" | sed -n '/held claim(s):/,$p' | grep -c .)
 report "block is 9 lines (got $block_lines)" "$([ "$block_lines" -eq 9 ] && echo 0 || echo 1)"
 # reaping is an explicit act, never the hook's
-refs_after=$(git -C "$work" ls-remote --heads origin 'claim/*' | sort)
+refs_after=$(git -C "$work" ls-remote origin 'refs/maxine-agents/claim/*' | sort)
 report "the hook releases nothing: every claim ref is still on origin" "$([ "$refs_before" = "$refs_after" ] && echo 0 || echo 1)"
 
 # oldest-age unit: days under two weeks; singular noun for one claim
@@ -251,13 +251,13 @@ rmclaim FAIL1
 noorigin="$tmp/noorigin"
 git init -q "$noorigin"
 mkdir -p "$noorigin/.claude"
-printf '{"enabled": true}' > "$noorigin/.claude/dev-loop.json"
+printf '{"enabled": true}' > "$noorigin/.claude/maxine-agents.json"
 out=$(printf '{}' | (cd "$noorigin" && "$hook") 2>&1)
 check_line "no origin: the report still says no held claims" "  - no held claims" "$out"
 
 # Direct unit cases for lib/claims-summary.sh (devloop_claims_summarize),
 # with a fixed clock: 2026-01-29T00:00:00Z = 1769644800.
-. "$repo_root/plugins/dev-loop/lib/claims-summary.sh"
+. "$repo_root/plugins/maxine-agents/lib/claims-summary.sh"
 me=$(devloop_session_identity)
 now=1769644800
 listing="A1: claim A1 by $me at 2026-01-01T00:00:00Z (lease 6h)

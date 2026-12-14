@@ -8,9 +8,9 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
-export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/dev-loop"
-export KANBAN_LIB="$repo_root/plugins/dev-loop/scripts/kanban-lib.sh"
-export KANBAN_ISSUES_LIB="$repo_root/plugins/dev-loop/scripts/kanban-issues-lib.sh"
+export CLAUDE_PLUGIN_ROOT="$repo_root/plugins/maxine-agents"
+export KANBAN_LIB="$repo_root/plugins/maxine-agents/scripts/kanban-lib.sh"
+export KANBAN_ISSUES_LIB="$repo_root/plugins/maxine-agents/scripts/kanban-issues-lib.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-card-kind.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 trap 'rm -rf "${tmp:?}"' EXIT
