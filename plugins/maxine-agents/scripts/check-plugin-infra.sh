@@ -140,11 +140,38 @@ _semver_ge() {
     [ "$a3" -ge "$b3" ]
 }
 
-# _extract_commands <json-file> -- one "command" value per line (same
-# grep/sed idiom as check-critical-infra.sh's extract_commands).
-_extract_commands() {
+# _extract_raw <json-file> -- one "command" value per line, arguments and
+# JSON-escaped quotes intact (same grep idiom as check-critical-infra.sh).
+_extract_raw() {
     grep -oE '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' "$1" 2>/dev/null \
-        | sed -E 's/.*"command"[[:space:]]*:[[:space:]]*"(.*)"$/\1/; s/^\\"//; s/\\"$//; s/\\"[[:space:]]+.*$//'
+        | sed -E 's/.*"command"[[:space:]]*:[[:space:]]*"(.*)"$/\1/'
+}
+
+# _cmd_path <raw-command> -- the script path word, quotes removed.
+_cmd_path() {
+    printf '%s' "$1" | sed -E 's/^\\"//; s/\\"$//; s/\\"[[:space:]]+.*$//'
+}
+
+# _cmd_args <raw-command> -- the words after the script path, still holding
+# the plugin-root variable. Empty when there are none, or when the tail has
+# any shell syntax beyond plain words: the caller then runs the bare script.
+# The string is only split and pattern-tested, never evaluated.
+_cmd_args() {
+    local raw="$1" tail chk
+    case "$raw" in
+        (\\\"*)
+            tail=${raw#\\\"}
+            case "$tail" in (*\\\"*) tail=${tail#*\\\"} ;; (*) return 0 ;; esac ;;
+        (*\ *) tail=${raw#* } ;;
+        (*) return 0 ;;
+    esac
+    chk=${tail//\$\{CLAUDE_PLUGIN_ROOT\}/}
+    chk=${chk//\$CLAUDE_PLUGIN_ROOT/}
+    case "$chk" in
+        (*[!A-Za-z0-9_./=:,@+' '-]*) return 0 ;;
+    esac
+    tail=${tail#"${tail%%[! ]*}"}
+    printf '%s' "$tail"
 }
 
 # _hb_recent <hook-basename> -- rc 0 iff heartbeat_file has an entry for
@@ -159,13 +186,41 @@ _hb_recent() {
     [ $((now_epoch - ts)) -le "$stale_seconds" ]
 }
 
-# _dry_fire <hook-script-path> <plugin-install-path> -- best-effort direct
-# invocation with a synthetic, deliberately-inert payload (empty command,
-# no backgrounding) so no guard's block condition can trip. rc 0 = alive.
+# _dry_fire <hook-script-path> <plugin-install-path> [<args>] -- best-effort
+# direct invocation with a synthetic payload. The hook runs in a fresh scratch
+# directory that is not a git repository and holds no config, and the payload's
+# cwd names that directory, so every hook takes its inert path and nothing in
+# the consumer repository is read or written; it still proves the script and
+# its libraries load and accept their arguments. The config cache and git
+# location variables are dropped so the hook cannot inherit the doctor's own
+# repository or loaded config. GIT_CEILING_DIRECTORIES names the scratch
+# directory's parent, so the guarantee rests on that ceiling and not on where
+# TMPDIR is: no repository above the scratch directory is ever found. <args>
+# are the hook's own argument words from hooks.json, split on plain spaces.
+# rc 0 = alive.
 _dry_fire() {
-    local script="$1" proot="$2"
-    local payload='{"hook_event_name":"Stop","tool_name":"Bash","cwd":"'"$consumer_root"'","tool_input":{"command":"","run_in_background":false},"tool_response":{"exit_code":0},"transcript_path":"/tmp/check-plugin-infra-dryfire.jsonl"}'
-    printf '%s' "$payload" | (cd "$consumer_root" && CLAUDE_PLUGIN_ROOT="$proot" "$script") >/dev/null 2>&1
+    local script="$1" proot="$2" argstr="${3:-}" w scratch rc had_noglob=0
+    local argv=()
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/check-plugin-infra-dryfire.XXXXXX") || return 1
+    local payload='{"hook_event_name":"Stop","tool_name":"Bash","cwd":"'"$scratch"'","tool_input":{"command":"","run_in_background":false},"tool_response":{"exit_code":0},"transcript_path":"'"$scratch"'/transcript.jsonl"}'
+    case "$-" in (*f*) had_noglob=1 ;; esac
+    set -f
+    for w in $argstr; do
+        w=${w//\$\{CLAUDE_PLUGIN_ROOT\}/$proot}
+        w=${w//\$CLAUDE_PLUGIN_ROOT/$proot}
+        argv[${#argv[@]}]="$w"
+    done
+    [ "$had_noglob" -eq 1 ] || set +f
+    printf '%s' "$payload" | (cd "$scratch" \
+        && unset _MAXINE_AGENTS_ROOT_CACHE _MAXINE_AGENTS_CFG_EXISTS _MAXINE_AGENTS_CFG_JSON \
+            _MAXINE_AGENTS_CFG_LOADED _MAXINE_AGENTS_HAS_JQ _MAXINE_AGENTS_AWK_JSON_PATH \
+            GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
+        && GIT_CEILING_DIRECTORIES="${scratch%/*}:$(cd "${scratch%/*}" && pwd -P)" \
+        && export GIT_CEILING_DIRECTORIES \
+        && CLAUDE_PLUGIN_ROOT="$proot" "$script" ${argv[@]+"${argv[@]}"}) >/dev/null 2>&1
+    rc=$?
+    rm -rf "${scratch:?}"
+    return "$rc"
 }
 
 # ===========================================================================
@@ -254,16 +309,18 @@ for name in $KNOWN_PLUGINS; do
     hooks_json="$path/hooks/hooks.json"
     hook_paths=""
     if [ -f "$hooks_json" ]; then
-        commands=$(_extract_commands "$hooks_json")
-        while IFS= read -r cmd; do
-            [ -z "$cmd" ] && continue
+        commands=$(_extract_raw "$hooks_json")
+        while IFS= read -r raw_cmd; do
+            [ -z "$raw_cmd" ] && continue
+            cmd=$(_cmd_path "$raw_cmd")
+            cmd_args=$(_cmd_args "$raw_cmd")
             resolved="${cmd/\$\{CLAUDE_PLUGIN_ROOT\}/$path}"
             if [ ! -f "$resolved" ]; then
                 red "$name: hooks.json command not found on disk: $cmd"
             elif [ ! -x "$resolved" ]; then
                 red "$name: hooks.json command not executable: $resolved"
             else
-                hook_paths="${hook_paths}${resolved}
+                hook_paths="${hook_paths}${resolved}	${cmd_args}
 "
             fi
         done <<EOF
@@ -314,12 +371,14 @@ EOF
 
     # --- (b) hook liveness: recency, else dry-fire ---------------------------
     [ "$consumer_enabled" -eq 1 ] || continue
-    while IFS= read -r hp; do
-        [ -z "$hp" ] && continue
+    while IFS= read -r hp_line; do
+        [ -z "$hp_line" ] && continue
+        hp=${hp_line%%	*}
+        hp_args=${hp_line#*	}
         hookname=$(basename "$hp")
         if _hb_recent "$hookname"; then
             ok "$name/$hookname: heartbeat recent (<= ${stale_seconds}s)"
-        elif _dry_fire "$hp" "$path"; then
+        elif _dry_fire "$hp" "$path" "$hp_args"; then
             ok "$name/$hookname: no recent heartbeat, but dry-fire is clean (rc 0)"
         else
             red "$name/$hookname: no recent heartbeat AND dry-fire failed -- looks dead"

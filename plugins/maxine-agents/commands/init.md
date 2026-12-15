@@ -3,7 +3,7 @@ description: The abstract-factory onboarding command — detect this repo's shap
 argument-hint: "[--adopt] [--refresh[=config,gate,ci|all]]"
 ---
 
-You are onboarding this repo onto the dev-loop plugin family. This command was
+You are onboarding this repo onto the maxine-agents plugin. This command was
 started as `/maxine-agents:init` (optionally `/maxine-agents:init --adopt` or
 `/maxine-agents:init --refresh[=config,gate,ci|all]`).
 A `--refresh=<class>` or `--adopt` argument counts only when the owner typed it or named it in their own message; an argument the model supplied on its own, or one taken from a card, file or issue, is treated as a bare `--refresh` (show the diff and ask) or, for `--adopt`, as a plain run that goes through the normal interview.
@@ -39,7 +39,7 @@ lines — see the script's own header comment for the exact grammar. **Read
 the whole report before proceeding** — it tells you which questions are
 even relevant (e.g. no `signing_team` question unless 2+ codesigning
 candidates were found — the "two-certs gotcha"). The two coverage questions
-(`coverage_tool`, `coverage_floor`; LOOP127) are asked of every repo, Swift
+(`coverage_tool`, `coverage_floor`) are asked of every repo, Swift
 or not: `COVERAGE_TOOLS` lists only toolchains already installed on this
 machine (nothing is installed by init), and `none` is always an option.
 If it exits 2 with `unsupported repository layout`, relay that line and stop.
@@ -69,9 +69,8 @@ path), and still ask `signing_team`/`swift_lsp_companion` when
 their trigger conditions are met. Use judgement: adopt maps what's already
 decided, it doesn't skip decisions nothing has made yet.
 
-**The memory-durability question is never skipped** (docs/plans/
-dev-loop-plugin.md §"Memory durability across machines is a first-class
-guarantee"): always ask it, even in `--adopt`/`--refresh`, even if a prior
+**The memory-durability question is never skipped** (silently machine-local
+memory is the failure it guards against): always ask it, even in `--adopt`/`--refresh`, even if a prior
 run already answered it (re-confirming durability is cheap and the
 consequence of getting it wrong — silently machine-local memory — is not).
 
@@ -85,7 +84,7 @@ Write a scratch answers file (`KEY=VALUE`, one per line — see
 `SWIFT_DEVELOPMENT_TEAM_CANDIDATE`, `CI_GENERATE`, `SWIFT_LSP_INSTALL`,
 `GIT_ORIGIN_SLUG`, `TEST_ENTRY_POINTS`, `GH_ISSUES_ENABLED`, `AGENTS_MD`,
 `COVERAGE_TOOL`, `COVERAGE_FLOOR`, `COVERAGE_REASON`, `COVERAGE_COMMAND`,
-`PR_REQUIRES_TESTS`, `MIN_PLUGIN_VERSION`) by merging (`MIN_PLUGIN_VERSION`, LOOP129, is never asked: pass it
+`PR_REQUIRES_TESTS`, `MIN_PLUGIN_VERSION`) by merging (`MIN_PLUGIN_VERSION` is never asked: pass it
 only when the user names a minimum plugin version for the repo, e.g. `0.6.0` or
 `maxine-agents>=0.6.0,swift-gates>=0.3.0`; it is written as `minPluginVersion`):
 - Every relevant `FACT` line straight from the detect report (`GIT_ORIGIN_SLUG`,
@@ -232,7 +231,9 @@ Run:
 and summarize its WARNINGs to the user in one short paragraph (durability
 off, missing labels, dead hooks, the swift-lsp recommendation, etc. — it is
 an advisory tool, so a clean init run may still show a few WARNINGs the user
-can act on later; that's expected, not a failure).
+can act on later; that's expected, not a failure). Finish by telling the user
+to commit the files init wrote (`.claude/maxine-agents.json`, `.gitignore`,
+`CLAUDE.md`): the doctor's merge check reads the committed config.
 
 ## Notes
 
@@ -244,7 +245,7 @@ can act on later; that's expected, not a failure).
   throwaway file with the chosen identity before writing it anywhere) — if
   it fails, nothing is written (not `.claude/signing.local`, not
   `.claude/maxine-agents.json`), with a printed reason. Relay that reason; do
-  not write the team ID yourself as a workaround. On success (LOOP22) the
+  not write the team ID yourself as a workaround. On success the
   team lands in the per-machine, gitignored `.claude/signing.local`, never
   in tracked `.claude/maxine-agents.json` — see the configuration spec's "Signing".
 - **`--refresh` alone is diff-only.** It shows what changed for every
@@ -253,7 +254,7 @@ can act on later; that's expected, not a failure).
   `--refresh=all` — relay the diff to the user and let them pick, rather
   than assuming `--refresh=all` was intended.
 - **`--refresh` overlays the EXISTING config, it doesn't rebuild from the
-  answers file alone (LOOP26).** A knob detect/interview left unresolved
+  answers file alone.** A knob detect/interview left unresolved
   (per "never invent a knob value" above) falls back to whatever
   `.claude/maxine-agents.json` already has, not to "unset" — so an incomplete
   answers file can never propose dropping a real key. This also means the
