@@ -83,7 +83,7 @@ while [ $# -gt 0 ]; do
         --repo-root) repo_root="$2"; shift 2 ;;
         --installed-plugins-file) installed_file="$2"; shift 2 ;;
         --readiness) readiness=true; shift ;;
-        *) echo "devloop-doctor: unknown argument: $1" >&2; exit 2 ;;
+        *) echo "maxine-agents doctor: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 # The readiness probes score the checkout being changed -- from a
@@ -102,9 +102,9 @@ repo_root=$(cd "$repo_root" && pwd)
 # Without this cd, every config-resolver lookup below would silently read
 # whatever repo this script happened to be launched FROM. cd here, once, before the first devloop_config/devloop_enabled
 # call, so their internal resolution and this script's own $repo_root agree.
-cd "$repo_root" || { echo "devloop-doctor: cannot cd into $repo_root" >&2; exit 2; }
+cd "$repo_root" || { echo "maxine-agents doctor: cannot cd into $repo_root" >&2; exit 2; }
 
-echo "== devloop-doctor: $repo_root =="
+echo "== maxine-agents doctor: $repo_root =="
 
 
 # Everything after this point needs a working git; when git cannot answer, say so once and stop rather than
@@ -121,7 +121,7 @@ _dd_config_parse_or_exit() {
     if [ "$parse_rc" -eq 2 ]; then
         red "$config_path exists but is not valid JSON (or violates the declared subset): $(cat "$_dd_parse_err" 2>/dev/null)"
         [ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
-        echo "== devloop-doctor: STRUCTURAL FAILURE -- fix $config_path and re-run =="
+        echo "== maxine-agents doctor: STRUCTURAL FAILURE -- fix $config_path and re-run =="
         exit 1
     fi
     [ "$_dd_parse_err" = /dev/null ] || rm -f "$_dd_parse_err"
@@ -137,7 +137,7 @@ _dd_git_out=$(git --version 2>&1 </dev/null) || {
             fi ;;
     esac
     echo ""
-    echo "== devloop-doctor: git unavailable, the remaining checks were skipped ($WARN warning(s)) =="
+    echo "== maxine-agents doctor: git unavailable, the remaining checks were skipped ($WARN warning(s)) =="
     exit 0
 }
 
@@ -501,7 +501,7 @@ if [ "$_dd_rc" -eq 2 ]; then
     warn "could not resolve the default branch (${DL_DEFAULT_BASE_ERR:-git did not answer}); merge.requires / gate.merge coherence of its committed config was not checked"
 elif printf '%s' "$merge_req_raw" | grep -qF '"merge-gate"' \
     && [ -z "$(devloop_committed_config gate.merge "")" ] && [ -z "$(devloop_committed_config gate.test "")" ]; then
-    warn "merge.requires has merge-gate but neither gate.merge nor gate.test is set in the committed config of $_dd_def; no merge can be stamped (commit gate.test or gate.merge to $_dd_def)"
+    warn "merge.requires has merge-gate but neither gate.merge nor gate.test is set in the committed config of $_dd_def; no merge can be stamped (commit gate.test or gate.merge to $_dd_def; if init just wrote the config, commit the files init wrote)"
 else
     ok "merge.requires / gate.merge are coherent (committed config of $_dd_def)"
 fi
@@ -1007,8 +1007,8 @@ fi
 # =============================================================================
 echo ""
 if [ "$FAIL" -ne 0 ]; then
-    echo "== devloop-doctor: STRUCTURAL FAILURE =="
+    echo "== maxine-agents doctor: STRUCTURAL FAILURE =="
     exit 1
 fi
-echo "== devloop-doctor: ok ($WARN warning(s)) =="
+echo "== maxine-agents doctor: ok ($WARN warning(s)) =="
 exit 0

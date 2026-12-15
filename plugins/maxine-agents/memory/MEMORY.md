@@ -1,4 +1,4 @@
-# dev-loop plugin memory index — tier-b, loop-generic (recall: SessionStart index + point-of-use; write path: plugin PRs only — docs/config-spec.md "Tier-b memory")
+# maxine-agents plugin memory index — tier-b, loop-generic (recall: SessionStart index + point-of-use; write path: plugin PRs only — docs/config-spec.md "Tier-b memory")
 
 ## Gates, evidence & fixes
 - [Don't mask a gate's exit code](${CLAUDE_PLUGIN_ROOT}/memory/loop_dont_mask_gate_exit_code.md) — piping a gate through grep/head reads grep's exit code, not the gate's; and [an inert enforcement mechanism carries an expiry](${CLAUDE_PLUGIN_ROOT}/memory/loop_inert_enforcement_carries_an_expiry.md): an undated "not yet enabled" exemption silently becomes permanent

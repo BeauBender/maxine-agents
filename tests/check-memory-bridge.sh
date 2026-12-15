@@ -257,14 +257,14 @@ printf 'baz\n' > "$home9c/.claude/projects/$key9c/memory/baz.md"
 report "migrate: no target index -> MEMORY.md and topic file both arrive" "$([ -f "$work9c/.claude/memory/baz.md" ] && grep -qF -- '- [Baz](baz.md)' "$work9c/.claude/memory/MEMORY.md" && echo 0 || echo 1)"
 
 # ===========================================================================
-# 11. LOOP142 (#230): a rejected memory push must not pull unreviewed code
-#     into local main. Allowance chosen: MEMORY-ONLY drift (merge.allowedDrift,
-#     default .claude/memory/*), not gate.docOnlyGlobs -- a docs/ or *.md
-#     change on origin is still text the user did not pull.
-#     (a) origin gained a non-doc commit AND a memory commit -> the hook
-#         defers: HEAD (minus the new memory commit) and the working tree are
-#         unchanged, the memory commit is kept, one line is printed, a
-#         structured breadcrumb is the log's last line, exit 0.
+# 11. A rejected memory push must not pull unreviewed code into local main.
+#     Allowance: MEMORY-ONLY drift (merge.allowedDrift, default
+#     .claude/memory/*), not gate.docOnlyGlobs.
+#     (a) origin gained a code commit AND another session's memory commit ->
+#         the hook builds one memory commit on origin's tip with plumbing and
+#         pushes it: origin keeps its code and the other memory, gains this
+#         session's memory; local main's ref, index and working tree are
+#         untouched and nothing from origin lands here.
 #     (b) origin gained only memory commits -> rebase + push as today.
 # ===========================================================================
 ssm_origin_clone() {
@@ -292,35 +292,237 @@ git -C "$other11" commit -q -m "memory: sync (other session)"
 git -C "$other11" push -q origin main
 origin_head11=$(git -C "$bare11" rev-parse main)
 before11=$(git -C "$work11" rev-parse HEAD)
+status11=$(git -C "$work11" diff HEAD --name-status)
 mkdir -p "$work11/.claude/memory"
 echo "lesson" > "$work11/.claude/memory/foo.md"
 (cd "$work11" && "$sync" </dev/null) >"$tmp/work11.stdout" 2>"$tmp/work11.stderr"
 rc11=$?
-err11=$(cat "$tmp/work11.stderr")
-report "defer: origin has non-doc change -> exits 0" "$([ "$rc11" -eq 0 ] && echo 0 || echo 1)"
-report "defer: prints the one deferral line" \
-    "$(printf '%s' "$err11" | grep -qF 'main has unpulled code changes; pull after reviewing, memory sync deferred' && echo 0 || echo 1)"
-report "defer: exactly one line printed" "$([ "$(printf '%s\n' "$err11" | wc -l | tr -d ' ')" = "1" ] && echo 0 || echo 1)"
-report "defer: the unreviewed code did not land in the working tree" "$([ ! -e "$work11/src/new.sh" ] && echo 0 || echo 1)"
-report "defer: origin's memory commit was not integrated either" "$([ ! -e "$work11/.claude/memory/other.md" ] && echo 0 || echo 1)"
-report "defer: local history is base + exactly the memory commit (kept)" \
-    "$([ "$(git -C "$work11" rev-parse HEAD~1)" = "$before11" ] && git -C "$work11" log -1 --format=%s | grep -q '^memory: sync ' && echo 0 || echo 1)"
-report "defer: local memory file still present and committed" \
-    "$([ "$(cat "$work11/.claude/memory/foo.md" 2>/dev/null)" = "lesson" ] && git -C "$work11" show HEAD:.claude/memory/foo.md >/dev/null 2>&1 && echo 0 || echo 1)"
-report "defer: origin was not pushed to" "$([ "$(git -C "$bare11" rev-parse main)" = "$origin_head11" ] && echo 0 || echo 1)"
-report "defer: no rebase left half-done" "$([ ! -d "$work11/.git/rebase-merge" ] && [ ! -d "$work11/.git/rebase-apply" ] && echo 0 || echo 1)"
+report "code-ahead origin: exits 0, silent stderr" "$([ "$rc11" -eq 0 ] && [ ! -s "$tmp/work11.stderr" ] && echo 0 || echo 1)"
+report "code-ahead origin: origin is its old tip plus exactly one memory commit" \
+    "$([ "$(git -C "$bare11" rev-parse main~1)" = "$origin_head11" ] && git -C "$bare11" log -1 --format=%s main | grep -q '^memory: sync ' && echo 0 || echo 1)"
+report "code-ahead origin: that commit changes only this session's memory note" \
+    "$([ "$(git -C "$bare11" diff --name-only "$origin_head11" main)" = ".claude/memory/foo.md" ] && echo 0 || echo 1)"
+report "code-ahead origin: origin keeps its code and the other session's memory" \
+    "$(git -C "$bare11" show main:src/new.sh >/dev/null 2>&1 && [ "$(git -C "$bare11" show main:.claude/memory/other.md 2>/dev/null)" = "other lesson" ] && [ "$(git -C "$bare11" show main:.claude/memory/foo.md 2>/dev/null)" = "lesson" ] && echo 0 || echo 1)"
+report "code-ahead origin: local main is base + its own memory commit (ref not moved)" \
+    "$([ "$(git -C "$work11" rev-parse HEAD~1)" = "$before11" ] && git -C "$work11" log -1 --format=%s | grep -q '^memory: sync ' && [ "$(git -C "$work11" rev-parse HEAD)" != "$(git -C "$bare11" rev-parse main)" ] && echo 0 || echo 1)"
+report "code-ahead origin: nothing from origin landed in the working tree" \
+    "$([ ! -e "$work11/src/new.sh" ] && [ ! -e "$work11/.claude/memory/other.md" ] && echo 0 || echo 1)"
+report "code-ahead origin: index and working tree hold nothing beyond the hook's own commit" \
+    "$([ "$(git -C "$work11" diff HEAD --name-status)" = "$status11" ] && [ -z "$(git -C "$work11" ls-files src .claude/memory/other.md)" ] && echo 0 || echo 1)"
+report "code-ahead origin: no temporary index left in the git dir" \
+    "$(set -- "$work11"/.git/*[sS][sS][mM]*; [ ! -e "$1" ] && echo 0 || echo 1)"
+report "code-ahead origin: no rebase left half-done" "$([ ! -d "$work11/.git/rebase-merge" ] && [ ! -d "$work11/.git/rebase-apply" ] && echo 0 || echo 1)"
 log11_last=$(tail -1 "$work11/.claude/.memory-sync.log" 2>/dev/null)
-report "defer: log's last line is a structured 'fail' breadcrumb" \
-    "$(printf '%s' "$log11_last" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z pull-deferred fail ' && echo 0 || echo 1)"
+report "code-ahead origin: log's last line is the 'push ok' breadcrumb" \
+    "$(printf '%s' "$log11_last" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z push ok ' && echo 0 || echo 1)"
 
-# A later Stop, once the code has been pulled (reviewed) by hand, retries and
-# succeeds: the next push attempt is the retry. The retry needs something
-# dirty under .claude/memory/ to act, so touch a second file.
+# A second Stop before any pull: origin already has the first note, so only the new one is added.
+echo "lesson 1b" > "$work11/.claude/memory/baz.md"
+origin_mid11=$(git -C "$bare11" rev-parse main)
+(cd "$work11" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11b2.stderr"
+report "code-ahead origin: a second Stop adds only its new note onto origin" \
+    "$([ ! -s "$tmp/work11b2.stderr" ] && [ "$(git -C "$bare11" rev-parse main~1)" = "$origin_mid11" ] && [ "$(git -C "$bare11" diff --name-only "$origin_mid11" main)" = ".claude/memory/baz.md" ] && echo 0 || echo 1)"
+
+# A third Stop re-edits a note an earlier Stop already pushed: local main is still diverged, so the
+# merge must be based on the memory that push carried, not on the commit-graph merge base.
+printf -- '- [Baz](baz.md)\n' >> "$work11/.claude/memory/foo.md"
+origin_mid11b=$(git -C "$bare11" rev-parse main)
+(cd "$work11" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11b3.stderr"
+report "code-ahead origin: a third Stop that re-edits a pushed note still pushes" \
+    "$([ ! -s "$tmp/work11b3.stderr" ] && [ "$(git -C "$bare11" rev-parse main~1)" = "$origin_mid11b" ] && git -C "$bare11" show main:.claude/memory/foo.md | grep -qF 'Baz' && echo 0 || echo 1)"
+
+# A later pull has nothing to resolve in .claude/memory/, and the next Stop pushes plainly.
 git -C "$work11" pull -q --rebase --autostash origin main >/dev/null 2>&1
+report "code-ahead origin: a later pull --rebase is clean" \
+    "$([ ! -d "$work11/.git/rebase-merge" ] && [ ! -d "$work11/.git/rebase-apply" ] && [ "$(git -C "$work11" rev-parse HEAD)" = "$(git -C "$bare11" rev-parse main)" ] && echo 0 || echo 1)"
 echo "lesson 2" > "$work11/.claude/memory/bar.md"
 (cd "$work11" && "$sync" </dev/null) >/dev/null 2>&1
-report "defer: after the user pulls, the memory commits reach origin" \
-    "$([ "$(git -C "$bare11" rev-parse main)" = "$(git -C "$work11" rev-parse HEAD)" ] && git -C "$bare11" show main:.claude/memory/foo.md >/dev/null 2>&1 && git -C "$bare11" show main:src/new.sh >/dev/null 2>&1 && echo 0 || echo 1)"
+report "code-ahead origin: after the pull, the next memory commit reaches origin" \
+    "$([ "$(git -C "$bare11" rev-parse main)" = "$(git -C "$work11" rev-parse HEAD)" ] && git -C "$bare11" show main:.claude/memory/bar.md >/dev/null 2>&1 && git -C "$bare11" show main:src/new.sh >/dev/null 2>&1 && echo 0 || echo 1)"
+
+# (a2) origin has code and already holds this session's memory -> no push.
+work11d="$tmp/work11d"
+bare11d="$tmp/work11d-origin.git"
+git init -q --bare "$bare11d"
+make_fixture_repo "$work11d" '{"enabled": true, "memory": {"shared": true}}'
+git -C "$work11d" remote add origin "$bare11d"
+git -C "$work11d" push -q -u origin main
+other11d="$tmp/work11d-other"
+ssm_origin_clone "$bare11d" "$other11d"
+mkdir -p "$other11d/src" "$other11d/.claude/memory"
+echo "unreviewed code" > "$other11d/src/new.sh"
+echo "lesson" > "$other11d/.claude/memory/foo.md"
+git -C "$other11d" add src/new.sh .claude/memory/foo.md
+git -C "$other11d" commit -q -m "feat: code plus the same note"
+git -C "$other11d" push -q origin main
+origin_head11d=$(git -C "$bare11d" rev-parse main)
+mkdir -p "$work11d/.claude/memory"
+echo "lesson" > "$work11d/.claude/memory/foo.md"
+(cd "$work11d" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11d.stderr"
+rc11d=$?
+report "memory already on origin: exits 0, silent stderr" "$([ "$rc11d" -eq 0 ] && [ ! -s "$tmp/work11d.stderr" ] && echo 0 || echo 1)"
+report "memory already on origin: nothing pushed" "$([ "$(git -C "$bare11d" rev-parse main)" = "$origin_head11d" ] && echo 0 || echo 1)"
+report "memory already on origin: log's last line is a 'push ok' breadcrumb" \
+    "$(tail -1 "$work11d/.claude/.memory-sync.log" 2>/dev/null | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z push ok ' && echo 0 || echo 1)"
+
+# (a2b) two sessions each append a different line to MEMORY.md (one already on a code-ahead origin,
+#       one local) -> both lines reach origin. A note both sides changed on the same line -> defer.
+ssm_index_repo() {
+    # <name>: a fixture with a committed MEMORY.md and note.md on origin, plus a second clone.
+    git init -q --bare "$tmp/$1-origin.git"
+    make_fixture_repo "$tmp/$1" '{"enabled": true, "memory": {"shared": true}}'
+    mkdir -p "$tmp/$1/.claude/memory"
+    printf -- '# Memory\n- [A](a.md)\n' > "$tmp/$1/.claude/memory/MEMORY.md"
+    printf 'one\ntwo\nthree\n' > "$tmp/$1/.claude/memory/note.md"
+    git -C "$tmp/$1" add .claude/memory
+    git -C "$tmp/$1" commit -q -m "memory: seed"
+    git -C "$tmp/$1" remote add origin "$tmp/$1-origin.git"
+    git -C "$tmp/$1" push -q -u origin main
+    ssm_origin_clone "$tmp/$1-origin.git" "$tmp/$1-other"
+    mkdir -p "$tmp/$1-other/src"
+    echo "unreviewed code" > "$tmp/$1-other/src/new.sh"
+}
+ssm_index_repo work11g
+printf -- '- [O](o.md)\n' >> "$tmp/work11g-other/.claude/memory/MEMORY.md"
+git -C "$tmp/work11g-other" add src/new.sh .claude/memory/MEMORY.md
+git -C "$tmp/work11g-other" commit -q -m "feat: code, plus the other session's index line"
+git -C "$tmp/work11g-other" push -q origin main
+origin_head11g=$(git -C "$tmp/work11g-origin.git" rev-parse main)
+printf -- '- [L](l.md)\n' >> "$tmp/work11g/.claude/memory/MEMORY.md"
+(cd "$tmp/work11g" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11g.stderr"
+idx11g=$(git -C "$tmp/work11g-origin.git" show main:.claude/memory/MEMORY.md 2>/dev/null)
+report "index appends: both sessions' MEMORY.md lines reach origin" \
+    "$([ ! -s "$tmp/work11g.stderr" ] && [ "$(git -C "$tmp/work11g-origin.git" rev-parse main~1)" = "$origin_head11g" ] && printf '%s\n' "$idx11g" | grep -qxF -- '- [O](o.md)' && printf '%s\n' "$idx11g" | grep -qxF -- '- [L](l.md)' && printf '%s\n' "$idx11g" | grep -qxF -- '- [A](a.md)' && echo 0 || echo 1)"
+
+ssm_index_repo work11h
+printf 'one\nTWO-other\nthree\n' > "$tmp/work11h-other/.claude/memory/note.md"
+git -C "$tmp/work11h-other" add src/new.sh .claude/memory/note.md
+git -C "$tmp/work11h-other" commit -q -m "feat: code, plus a rewrite of the same note line"
+git -C "$tmp/work11h-other" push -q origin main
+origin_head11h=$(git -C "$tmp/work11h-origin.git" rev-parse main)
+printf 'one\nTWO-local\nthree\n' > "$tmp/work11h/.claude/memory/note.md"
+(cd "$tmp/work11h" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11h.stderr"
+report "same-line conflict: origin untouched" "$([ "$(git -C "$tmp/work11h-origin.git" rev-parse main)" = "$origin_head11h" ] && echo 0 || echo 1)"
+report "same-line conflict: defers with one pull-deferred line and breadcrumb" \
+    "$([ "$(wc -l < "$tmp/work11h.stderr" | tr -d ' ')" = "1" ] && grep -q '^sync-shared-memory: pull-deferred: ' "$tmp/work11h.stderr" && tail -1 "$tmp/work11h/.claude/.memory-sync.log" | grep -q ' pull-deferred fail ' && echo 0 || echo 1)"
+report "same-line conflict: no temporary file left in the git dir" \
+    "$(set -- "$tmp/work11h"/.git/*[sS][sS][mM]*; [ ! -e "$1" ] && echo 0 || echo 1)"
+
+# (a2c) a forged Memory-Of: line on origin cannot pull the merge base back: another clone deletes a
+#       note this clone already pulled, in a code commit whose body names the seed commit.
+ssm_index_repo work11i
+printf 'x\n' > "$tmp/work11i-other/.claude/memory/x.md"
+git -C "$tmp/work11i-other" add .claude/memory/x.md
+git -C "$tmp/work11i-other" commit -q -m "memory: sync (other session)"
+git -C "$tmp/work11i-other" push -q origin main
+git -C "$tmp/work11i" pull -q --ff-only origin main >/dev/null 2>&1
+seed11i=$(git -C "$tmp/work11i" rev-list --max-parents=0 HEAD)
+git -C "$tmp/work11i-other" rm -q .claude/memory/x.md
+git -C "$tmp/work11i-other" add src/new.sh
+git -C "$tmp/work11i-other" commit -q -m "feat: code, and x.md removed" -m "Memory-Of: $seed11i"
+git -C "$tmp/work11i-other" push -q origin main
+printf 'local\n' > "$tmp/work11i/.claude/memory/foo.md"
+(cd "$tmp/work11i" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11i.stderr"
+report "forged Memory-Of: the sync still pushes" \
+    "$([ ! -s "$tmp/work11i.stderr" ] && git -C "$tmp/work11i-origin.git" show main:.claude/memory/foo.md >/dev/null 2>&1 && echo 0 || echo 1)"
+report "forged Memory-Of: a note origin deleted stays deleted" \
+    "$(git -C "$tmp/work11i-origin.git" show main:.claude/memory/x.md >/dev/null 2>&1 && echo 1 || echo 0)"
+
+# (a2d) two diverged machines, both with memory.shared, both behind a code-ahead origin, take
+#       turns: each run pushes exactly one memory commit and origin's index keeps both machines' lines.
+ssm_index_repo work11j
+ssm_origin_clone "$tmp/work11j-origin.git" "$tmp/work11j-b"
+mkdir -p "$tmp/work11j-b/.claude"
+printf '%s' '{"enabled": true, "memory": {"shared": true}}' > "$tmp/work11j-b/.claude/maxine-agents.json"
+git -C "$tmp/work11j-other" add src/new.sh
+git -C "$tmp/work11j-other" commit -q -m "feat: code neither machine pulled"
+git -C "$tmp/work11j-other" push -q origin main
+ssm_turn() {
+    # <checkout> <label> <line to append to MEMORY.md>
+    local before after rc
+    before=$(git -C "$tmp/work11j-origin.git" rev-parse main)
+    printf -- '%s\n' "$3" >> "$1/.claude/memory/MEMORY.md"
+    (cd "$1" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11j.stderr"
+    rc=$?
+    after=$(git -C "$tmp/work11j-origin.git" rev-parse main)
+    report "two machines, $2: exits 0, silent, origin grows by one memory commit" \
+        "$([ "$rc" -eq 0 ] && [ ! -s "$tmp/work11j.stderr" ] && [ "$(git -C "$tmp/work11j-origin.git" rev-parse main~1)" = "$before" ] && [ "$after" != "$before" ] && git -C "$tmp/work11j-origin.git" log -1 --format=%s main | grep -q '^memory: sync ' && echo 0 || echo 1)"
+}
+ssm_turn "$tmp/work11j" "A appends" '- [LA](la.md)'
+ssm_turn "$tmp/work11j-b" "B appends" '- [LB](lb.md)'
+ssm_turn "$tmp/work11j" "A appends again" '- [LA2](la2.md)'
+idx11j=$(git -C "$tmp/work11j-origin.git" show main:.claude/memory/MEMORY.md 2>/dev/null)
+report "two machines: origin's MEMORY.md holds both machines' lines" \
+    "$(for l in '- [A](a.md)' '- [LA](la.md)' '- [LB](lb.md)' '- [LA2](la2.md)'; do printf '%s\n' "$idx11j" | grep -qxF -- "$l" || { echo 1; exit; }; done; echo 0)"
+
+# (a3) origin moves between the fetch and the push: fetches come from a stale
+#      copy, pushes go to the real origin, so the lease refuses every time.
+#      One retry from a fresh fetch, then defer.
+work11e="$tmp/work11e"
+bare11e="$tmp/work11e-origin.git"
+stale11e="$tmp/work11e-stale.git"
+git init -q --bare "$bare11e"
+make_fixture_repo "$work11e" '{"enabled": true, "memory": {"shared": true}}'
+git -C "$work11e" remote add origin "$bare11e"
+git -C "$work11e" push -q -u origin main
+other11e="$tmp/work11e-other"
+ssm_origin_clone "$bare11e" "$other11e"
+mkdir -p "$other11e/src"
+echo "unreviewed code" > "$other11e/src/new.sh"
+git -C "$other11e" add src/new.sh
+git -C "$other11e" commit -q -m "feat: code nobody here reviewed"
+git -C "$other11e" push -q origin main
+git clone -q --bare "$bare11e" "$stale11e" 2>/dev/null
+echo "more code" > "$other11e/src/more.sh"
+git -C "$other11e" add src/more.sh
+git -C "$other11e" commit -q -m "feat: origin moved again"
+git -C "$other11e" push -q origin main
+origin_head11e=$(git -C "$bare11e" rev-parse main)
+git -C "$work11e" config remote.origin.pushurl "$bare11e"
+git -C "$work11e" config remote.origin.url "$stale11e"
+before11e=$(git -C "$work11e" rev-parse HEAD)
+mkdir -p "$work11e/.claude/memory"
+echo "lesson" > "$work11e/.claude/memory/foo.md"
+(cd "$work11e" && "$sync" </dev/null) >/dev/null 2>"$tmp/work11e.stderr"
+rc11e=$?
+report "origin moves under the lease: exits 0" "$([ "$rc11e" -eq 0 ] && echo 0 || echo 1)"
+report "origin moves under the lease: origin untouched" "$([ "$(git -C "$bare11e" rev-parse main)" = "$origin_head11e" ] && echo 0 || echo 1)"
+report "origin moves under the lease: exactly one retry (two refused pushes)" \
+    "$([ "$(grep -c '^lease refused' "$work11e/.claude/.memory-sync.log" 2>/dev/null)" = "2" ] && echo 0 || echo 1)"
+report "origin moves under the lease: one deferral line on stderr" \
+    "$([ "$(wc -l < "$tmp/work11e.stderr" | tr -d ' ')" = "1" ] && grep -q '^sync-shared-memory: pull-deferred: ' "$tmp/work11e.stderr" && echo 0 || echo 1)"
+report "origin moves under the lease: memory commit kept local, nothing pulled" \
+    "$([ "$(git -C "$work11e" rev-parse HEAD~1)" = "$before11e" ] && [ ! -e "$work11e/src/new.sh" ] && echo 0 || echo 1)"
+report "origin moves under the lease: log's last line is a 'pull-deferred fail' breadcrumb" \
+    "$(tail -1 "$work11e/.claude/.memory-sync.log" 2>/dev/null | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z pull-deferred fail ' && echo 0 || echo 1)"
+
+# (a4) a redaction hold still wins over a code-ahead origin: a non-private
+#      origin whose private-repository list was never fetched -> nothing
+#      committed or pushed.
+work11f="$tmp/work11f"
+bare11f="$tmp/work11f-origin.git"
+git init -q --bare "$bare11f"
+make_fixture_repo "$work11f" '{"enabled": true, "memory": {"shared": true}, "redact": {"enabled": true}}'
+git -C "$work11f" remote add origin git@github.com:acme/pubrepo.git
+git -C "$work11f" config "url.$bare11f.insteadOf" git@github.com:acme/pubrepo.git
+git -C "$work11f" push -q -u origin main 2>/dev/null
+other11f="$tmp/work11f-other"
+ssm_origin_clone "$bare11f" "$other11f"
+mkdir -p "$other11f/src"
+echo "unreviewed code" > "$other11f/src/new.sh"
+git -C "$other11f" add src/new.sh
+git -C "$other11f" commit -q -m "feat: code nobody here reviewed"
+git -C "$other11f" push -q origin main
+origin_head11f=$(git -C "$bare11f" rev-parse main)
+before11f=$(git -C "$work11f" rev-parse HEAD)
+mkdir -p "$work11f/.claude/memory" "$tmp/redact-never"
+echo "lesson" > "$work11f/.claude/memory/foo.md"
+(cd "$work11f" && MAXINE_AGENTS_REDACT_HOME="$tmp/redact-never" MAXINE_AGENTS_REDACT_GH=devloop-no-gh-here "$sync" </dev/null) >/dev/null 2>&1
+report "redaction hold: nothing pushed" "$([ "$(git -C "$bare11f" rev-parse main)" = "$origin_head11f" ] && echo 0 || echo 1)"
+report "redaction hold: nothing committed" "$([ "$(git -C "$work11f" rev-parse HEAD)" = "$before11f" ] && echo 0 || echo 1)"
+report "redaction hold: log's last line is a 'redact fail' breadcrumb" \
+    "$(tail -1 "$work11f/.claude/.memory-sync.log" 2>/dev/null | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z redact fail ' && echo 0 || echo 1)"
 
 # (b) memory-only drift still integrates.
 work11b="$tmp/work11b"

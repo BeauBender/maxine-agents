@@ -2,9 +2,8 @@
 # scripts/init-generate.sh: The second stage of the abstract-factory
 # `/maxine-agents:init`: takes an ANSWERS file (KEY=VALUE, the merge of
 # init-detect.sh's facts + the model's AskUserQuestion interview) and
-# instantiates every factory product per
-# docs/plans/dev-loop-plugin.md §"the abstract-factory init step" — "nothing
-# is dropped, implementations are generated."
+# instantiates every factory product: nothing is dropped, implementations are
+# generated.
 #
 # Usage:
 #   init-generate.sh <answers-file> [--adopt] [--repo-root PATH]
@@ -1179,6 +1178,7 @@ _write_or_refresh() {
     if [ ! -e "$target" ]; then
         mkdir -p "$(dirname "$target")"
         printf '%s' "$content" > "$target"
+        [ "$class" != config ] || printf '\n' >> "$target"
         info "wrote $target"
         return 0
     fi
@@ -1198,6 +1198,7 @@ _write_or_refresh() {
     fi
     tmp=$(mktemp -t devloop-init-refresh-XXXXXX)
     printf '%s' "$content" > "$tmp"
+    [ "$class" != config ] || printf '\n' >> "$tmp"
     echo "--- diff for $target (class=$class) ---"
     diff -u "$target" "$tmp" || true
     if _refresh_wants "$class"; then
@@ -1675,5 +1676,6 @@ if [ "$swift_detected" = "true" ] && [ "$swift_lsp_install" = "true" ]; then
     info "RECOMMENDATION: install the swift-lsp@claude-plugins-official companion plugin for cross-file Swift code intelligence — run /plugin install swift-lsp@claude-plugins-official. Workspace-root caveat: it must be rooted at the Swift package root and cannot be restarted mid-session — devloop-doctor.sh will keep surfacing this notice until it's installed."
 fi
 
+[ "$mode" = "refresh" ] || info "commit the files init wrote (.claude/maxine-agents.json, .gitignore, CLAUDE.md) so the loop's merge checks can read them"
 info "done"
 exit 0

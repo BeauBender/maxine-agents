@@ -3,6 +3,7 @@
 # session/machine stays in sync. On-switch: devloop_enabled AND memory.shared = "true" (default false).
 # Only acts when the current branch is one of guards.protectedBranches (default ["main"]): a worktree
 # session does not push memory directly (ship such edits via PR; see the README / durability doc).
+# A code-ahead origin does not defer: the memory change alone is pushed onto origin's tip (below).
 # Failure reporting: every real failure leg (git status, add, commit, push, the pull --rebase retry) gets
 # a one-line stderr notice prefixed "sync-shared-memory:" and a structured breadcrumb as the LAST line
 # this invocation appends to .claude/.memory-sync.log: <ISO-ts> <leg> <ok|fail> <one-line detail>.
@@ -14,9 +15,13 @@ set -uo pipefail
 
 # A rejected push never pulls unreviewed code into local main. The hook fetches first; if origin brings
 # any change outside merge.allowedDrift (default .claude/memory/* -- memory-only, NOT gate.docOnlyGlobs: a
-# docs/ or *.md change is still text nobody here pulled), it keeps the memory commit local, prints one
-# stderr line, logs a `pull-deferred fail` breadcrumb, exits 0, and the next Stop's push attempt is the
-# retry. Memory-only drift is rebased in and pushed.
+# docs/ or *.md change is still text nobody here pulled), it builds one commit on the fetched tip whose
+# .claude/memory/ is a three-way merge (base: the local commit the last such push carried, named by its
+# Memory-Of: line and vetted in _ssm_memory_base, else the merge base; then HEAD and that tip), content-merged per note where both sides
+# changed it (MEMORY.md keeps both sides' lines), using a private index, and pushes it with a lease on the
+# fetched sha. Nothing to add pushes nothing. A refused push gets one retry from a fresh fetch; then, or
+# on a conflicting note, it keeps the memory commit local, prints one stderr line and logs a
+# `pull-deferred fail` breadcrumb. Memory-only drift is rebased in and pushed.
 # Legs that stay silent-but-logged on purpose (policy, not failure): devloop_enabled/memory.shared off (the
 # on-switch), a non-protected branch (worktree sessions do not push memory directly by design), nothing
 # dirty under .claude/memory/. `_devloop_repo_root` (lib/config.sh) always resolves to some path (falling
@@ -96,6 +101,104 @@ _ssm_redact_hits() {
     fi
     rm -f "$entries" "$list"
     return "$rc"
+}
+
+# _ssm_mem_tree <commit> -- the .claude/memory tree of <commit>, or the empty tree when it has none.
+_ssm_mem_tree() {
+    local t
+    git rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1 || return 1
+    t=$(git rev-parse -q --verify "$1:.claude/memory" 2>/dev/null) \
+        && [ "$(git cat-file -t "$t" 2>/dev/null)" = "tree" ] && { printf '%s\n' "$t"; return 0; }
+    git hash-object -t tree /dev/null
+}
+
+# _ssm_memory_base <merge-base> <fetched> -- the commit whose memory the next merge is based on.
+# Local main stays diverged after a push onto origin, so the commit-graph merge base never moves;
+# each pushed memory commit names the local HEAD it carried (Memory-Of:). Origin's commit text is
+# untrusted, so a line counts only on a single-parent "memory: sync" commit that changes nothing
+# outside .claude/memory/, naming an ancestor of HEAD that is past the merge base; of those, the one
+# that descends from all the others is the base. Anything else falls back to the merge base.
+_ssm_memory_base() {
+    local commit line c best="" cands="" p
+    for commit in $(git rev-list --no-merges --grep='^Memory-Of: ' "$1..$2" 2>/dev/null); do
+        [ "$(git rev-list --parents -n 1 "$commit" 2>/dev/null | wc -w | tr -d ' ')" = "2" ] || continue
+        git log -1 --format=%s "$commit" 2>/dev/null | grep -q '^memory: sync' || continue
+        [ -z "$(git diff-tree --no-commit-id --name-only -r "$commit^" "$commit" -- . ':(exclude).claude/memory' 2>/dev/null)" ] || continue
+        while IFS= read -r line; do
+            case "$line" in "Memory-Of: "*) ;; *) continue ;; esac
+            c="${line#Memory-Of: }"
+            case "$c" in *[!0-9a-f]*|'') continue ;; esac
+            git merge-base --is-ancestor "$c" HEAD 2>/dev/null || continue
+            git merge-base --is-ancestor "$c" "$1" 2>/dev/null && continue
+            cands="$cands $c"
+            if [ -z "$best" ] || git merge-base --is-ancestor "$best" "$c" 2>/dev/null; then best="$c"; fi
+        done <<EOF
+$(git log -1 --format=%B "$commit" 2>/dev/null)
+EOF
+    done
+    for p in $cands; do
+        git merge-base --is-ancestor "$p" "$best" 2>/dev/null || { best=""; break; }
+    done
+    printf '%s\n' "${best:-$1}"
+}
+
+# _ssm_merge_note <path> <base-blob> <ours-blob> <theirs-blob> <mode> -- content-merges one note
+# left unmerged by read-tree into the private index at stage 0. MEMORY.md is an index of lines,
+# so both sides' lines are kept (--union); any other note must merge clean. rc 1 on a conflict.
+_ssm_merge_note() {
+    local opt="" sha
+    [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] && [ -n "$5" ] || return 1
+    git cat-file blob "$2" > "$_ssm_idx.b" 2>/dev/null || return 1
+    git cat-file blob "$3" > "$_ssm_idx.o" 2>/dev/null || return 1
+    git cat-file blob "$4" > "$_ssm_idx.t" 2>/dev/null || return 1
+    case "${1##*/}" in MEMORY.md) opt="--union" ;; esac
+    # shellcheck disable=SC2086 # empty or one flag
+    git merge-file -p $opt "$_ssm_idx.o" "$_ssm_idx.b" "$_ssm_idx.t" > "$_ssm_idx.m" 2>/dev/null || return 1
+    sha=$(git hash-object -w --no-filters "$_ssm_idx.m" 2>/dev/null) || return 1
+    GIT_INDEX_FILE="$_ssm_idx" git update-index --cacheinfo "$5" "$sha" "$1" >/dev/null 2>&1
+}
+
+# _ssm_merge_unmerged -- runs _ssm_merge_note on every path the private index holds unmerged.
+_ssm_merge_unmerged() {
+    local rec meta path prev="" b="" o="" t="" om="" tab
+    tab=$(printf '\t')
+    GIT_INDEX_FILE="$_ssm_idx" git ls-files -u -z > "$_ssm_idx.u" 2>/dev/null || return 1
+    while IFS= read -r -d '' rec; do
+        meta="${rec%%"$tab"*}"
+        path="${rec#*"$tab"}"
+        if [ -n "$prev" ] && [ "$path" != "$prev" ]; then
+            _ssm_merge_note "$prev" "$b" "$o" "$t" "$om" || return 1
+            b=""; o=""; t=""; om=""
+        fi
+        prev="$path"
+        # shellcheck disable=SC2086 # "<mode> <sha> <stage>"
+        set -- $meta
+        case "$3" in 1) b="$2" ;; 2) o="$2"; om="$1" ;; 3) t="$2" ;; esac
+    done < "$_ssm_idx.u"
+    [ -z "$prev" ] || _ssm_merge_note "$prev" "$b" "$o" "$t" "$om"
+}
+
+# _ssm_memory_commit <base> <fetched> -- builds, with a private index and without touching the
+# working tree, the index or any ref, a commit on <fetched> whose tree is <fetched>'s with
+# .claude/memory/ three-way merged (<base>, HEAD, <fetched>), tagged Memory-Of: <HEAD>. Prints its
+# sha. rc 1: <fetched> already holds this memory; rc 2: the notes conflict or a plumbing step failed.
+_ssm_memory_commit() {
+    local base_m head_m fetched_m mem_m root sha head
+    head=$(git rev-parse -q --verify HEAD 2>/dev/null) || return 2
+    base_m=$(_ssm_mem_tree "$1") && head_m=$(_ssm_mem_tree "$head") && fetched_m=$(_ssm_mem_tree "$2") || return 2
+    rm -f "$_ssm_idx"
+    GIT_INDEX_FILE="$_ssm_idx" git read-tree -i -m --aggressive "$base_m" "$head_m" "$fetched_m" >/dev/null 2>&1 || return 2
+    _ssm_merge_unmerged || return 2
+    mem_m=$(GIT_INDEX_FILE="$_ssm_idx" git write-tree 2>/dev/null) || return 2
+    [ "$mem_m" = "$fetched_m" ] && return 1
+    rm -f "$_ssm_idx"
+    GIT_INDEX_FILE="$_ssm_idx" git read-tree "$2" >/dev/null 2>&1 || return 2
+    GIT_INDEX_FILE="$_ssm_idx" git rm -r -q -f --cached --ignore-unmatch -- .claude/memory >/dev/null 2>&1 || return 2
+    GIT_INDEX_FILE="$_ssm_idx" git read-tree -i --prefix=.claude/memory/ "$mem_m" >/dev/null 2>&1 || return 2
+    root=$(GIT_INDEX_FILE="$_ssm_idx" git write-tree 2>/dev/null) || return 2
+    rm -f "$_ssm_idx"
+    sha=$(git commit-tree "$root" -p "$2" -m "memory: sync $(date -u +%FT%TZ)" -m "Memory-Of: $head" 2>/dev/null) || return 2
+    printf '%s\n' "$sha"
 }
 
 # _ssm_log_line <leg> <ok|fail> <detail> -- the structured breadcrumb
@@ -195,40 +298,71 @@ EOF
     else
         echo "push failed; pull-rebase + retry"
         echo "$push_out"
-        # Fetch first and look at what origin would bring in
-        # BEFORE integrating. Only memory-only drift (merge.allowedDrift,
-        # default .claude/memory/*) is rebased in unattended; anything else is
-        # unreviewed code that would land in local main with no human in the
-        # loop (the merge gates read the newer of local main and origin/main,
-        # and integrating unreviewed code locally must not change that). So:
-        # keep the memory commit local, say so, and
-        # let the next Stop's push attempt retry. The integration below
-        # rebases onto the exact sha that was checked, not a re-fetched tip.
-        fetched=""
-        if git fetch origin "$branch" >/dev/null 2>&1; then
-            fetched=$(git rev-parse --verify -q "FETCH_HEAD^{commit}" 2>/dev/null) || fetched=""
-        fi
-        if [ -n "$fetched" ]; then
-            merge_base=$(git merge-base HEAD "$fetched" 2>/dev/null) || merge_base=""
-            if [ -n "$merge_base" ]; then
-                unpulled=$(devloop_first_non_allowed_path "$merge_base" "$fetched")
-            else
-                unpulled="(no common base with origin/$branch)"
-            fi
-            if [ -n "$unpulled" ]; then
-                echo "deferred: origin/$branch has a non-memory change not pulled here (first: $unpulled) -- keeping the memory commit local"
-                _ssm_notice "pull-deferred" "$branch has unpulled code changes; pull after reviewing, memory sync deferred"
-                _ssm_log_line "pull-deferred" "fail" "origin/$branch has unpulled non-memory change ($unpulled); memory commit kept local, retries next Stop"
-                exit 0
-            fi
-        else
-            # The drift could not be checked, so nothing is integrated: an
-            # unchecked `git pull` is exactly what this guard exists to stop.
-            echo "fetch of origin/$branch failed -- keeping the memory commit local"
-            _ssm_notice "git-fetch" "could not fetch origin/$branch to check its drift -- memory commit kept local, will retry next Stop; see $log"
-            _ssm_log_line "git-fetch" "fail" "fetch of origin/$branch failed; memory commit kept local, retries next Stop"
+        # Fetch first and look at what origin would bring in BEFORE integrating. Only memory-only
+        # drift (merge.allowedDrift, default .claude/memory/*) is rebased in; anything else is
+        # unreviewed code that must not land in local main (the merge gates read the newer of local
+        # main and origin/main). For that case the memory change alone is pushed as a commit on
+        # origin's tip, leaving the local ref, index and working tree as they are. The push leases
+        # the exact sha that was checked; a refused lease gets one retry from a fresh fetch.
+        _ssm_gd=$(git rev-parse --absolute-git-dir 2>/dev/null) || _ssm_gd=""
+        if [ -z "$_ssm_gd" ]; then
+            echo "deferred: git dir not resolvable -- keeping the memory commit local"
+            _ssm_notice "pull-deferred" "cannot resolve the git dir for a private index; memory sync deferred"
+            _ssm_log_line "pull-deferred" "fail" "git dir not resolvable; memory commit kept local, retries next Stop"
             exit 0
         fi
+        _ssm_idx="$_ssm_gd/ssm-index.$$"
+        trap 'rm -f "$_ssm_idx" "$_ssm_idx.u" "$_ssm_idx.b" "$_ssm_idx.o" "$_ssm_idx.t" "$_ssm_idx.m"' EXIT
+        attempt=0
+        while :; do
+            attempt=$((attempt + 1))
+            fetched=""
+            if git fetch origin "$branch" >/dev/null 2>&1; then
+                fetched=$(git rev-parse --verify -q "FETCH_HEAD^{commit}" 2>/dev/null) || fetched=""
+            fi
+            if [ -z "$fetched" ]; then
+                # The drift could not be checked, so nothing is integrated: an
+                # unchecked `git pull` is exactly what this guard exists to stop.
+                echo "fetch of origin/$branch failed -- keeping the memory commit local"
+                _ssm_notice "git-fetch" "could not fetch origin/$branch to check its drift -- memory commit kept local, will retry next Stop; see $log"
+                _ssm_log_line "git-fetch" "fail" "fetch of origin/$branch failed; memory commit kept local, retries next Stop"
+                exit 0
+            fi
+            merge_base=$(git merge-base HEAD "$fetched" 2>/dev/null) || merge_base=""
+            if [ -z "$merge_base" ]; then
+                echo "deferred: no common base with origin/$branch -- keeping the memory commit local"
+                _ssm_notice "pull-deferred" "$branch has no common base with origin; memory sync deferred"
+                _ssm_log_line "pull-deferred" "fail" "no common base with origin/$branch; memory commit kept local, retries next Stop"
+                exit 0
+            fi
+            unpulled=$(devloop_first_non_allowed_path "$merge_base" "$fetched")
+            [ -n "$unpulled" ] || break
+            echo "origin/$branch has a non-memory change not pulled here (first: $unpulled) -- pushing the memory change alone onto it"
+            mem_sha=$(_ssm_memory_commit "$(_ssm_memory_base "$merge_base" "$fetched")" "$fetched")
+            mem_rc=$?
+            if [ "$mem_rc" -eq 1 ]; then
+                echo "origin/$branch already holds this memory -- nothing to push"
+                _ssm_log_line "push" "ok" "origin/$branch already holds this memory"
+                exit 0
+            fi
+            if [ "$mem_rc" -ne 0 ] || [ -z "$mem_sha" ]; then
+                echo "deferred: could not build the memory commit on origin/$branch (conflicting notes?) -- keeping the memory commit local"
+                _ssm_notice "pull-deferred" "memory notes conflict with origin/$branch or could not be merged; memory sync deferred"
+                _ssm_log_line "pull-deferred" "fail" "memory commit could not be built on origin/$branch; kept local, retries next Stop"
+                exit 0
+            fi
+            if lease_out=$(git push --force-with-lease="$branch:$fetched" origin "$mem_sha:refs/heads/$branch" 2>&1); then
+                echo "$lease_out"
+                _ssm_log_line "push" "ok" "pushed memory onto origin/$branch (code there not pulled here)"
+                exit 0
+            fi
+            echo "lease refused or push failed (attempt $attempt): $lease_out"
+            if [ "$attempt" -ge 2 ]; then
+                _ssm_notice "pull-deferred" "origin/$branch moved during the memory push; memory sync deferred, retries next Stop"
+                _ssm_log_line "pull-deferred" "fail" "push onto origin/$branch refused twice; memory commit kept local, retries next Stop"
+                exit 0
+            fi
+        done
         if rebase_out=$(git rebase --autostash "$fetched" 2>&1); then
             echo "$rebase_out"
             if retry_out=$(git push origin "$branch" 2>&1); then

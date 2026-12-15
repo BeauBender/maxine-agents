@@ -88,10 +88,11 @@ _devloop_has_jq() {
 # dotted path, nothing if absent. Treats JSON null as absent but NOT
 # `false` — jq's `//` alternative operator conflates the two, so it is
 # deliberately not used here (a `false`-valued knob must still print
-# "false", not be swallowed to empty).
+# "false", not be swallowed to empty). printf's stderr is dropped: a jq that
+# exits before reading all its input would otherwise print a write error.
 _devloop_jq_getpath() {
     [ -z "$1" ] && return 1
-    printf '%s' "$1" | jq -r --arg k "$2" \
+    printf '%s' "$1" 2>/dev/null | jq -r --arg k "$2" \
         '(getpath($k / ".")) as $v | if $v == null then empty else $v end' \
         2>/dev/null
 }

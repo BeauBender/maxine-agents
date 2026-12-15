@@ -281,11 +281,30 @@ PATH="$shim_root" run_pass "no-jq"
 no_jq_pass_fail=$?
 rm -rf "${shim_root:?}"
 
+# A reader that exits before it has read its input must not make the lookup
+# print a write error (SIGPIPE ignored, as in a hook's parent): a fake jq that quits at once, fed input larger than a pipe buffer.
+pipe_dir=$(mktemp -d "${TMPDIR:-/tmp}/devloop-config-pipe.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
+printf '#!/bin/bash\nexit 0\n' > "${pipe_dir:?}/jq"
+chmod +x "${pipe_dir:?}/jq"
+pipe_err=$(PATH="${pipe_dir:?}:$PATH" /bin/bash -c '
+    trap "" PIPE
+    . "$CONFIG_LIB"
+    big=$(head -c 300000 /dev/zero | tr "\0" x)
+    for _i in 1 2 3 4 5 6 7 8; do _devloop_jq_getpath "$big" a.b; done' 2>&1 >/dev/null)
+rm -rf "${pipe_dir:?}"
+pipe_fail=0
+if [ -z "$pipe_err" ]; then
+    echo "ok - jq getpath: a reader that exits early prints no write error"
+else
+    echo "FAIL - jq getpath: a reader that exits early prints no write error (stderr: $pipe_err)" >&2
+    pipe_fail=1
+fi
+
 # ---------------------------------------------------------------------------
-total_fail=$((jq_pass_fail + no_jq_pass_fail))
+total_fail=$((jq_pass_fail + no_jq_pass_fail + pipe_fail))
 if [ "$total_fail" -eq 0 ]; then
     echo "check-config-resolver: ok (both passes, 22 assertions each, all passed)"
     exit 0
 fi
-echo "check-config-resolver: FAILED — jq-pass=$jq_pass_fail no-jq-pass=$no_jq_pass_fail" >&2
+echo "check-config-resolver: FAILED — jq-pass=$jq_pass_fail no-jq-pass=$no_jq_pass_fail pipe=$pipe_fail" >&2
 exit 1
