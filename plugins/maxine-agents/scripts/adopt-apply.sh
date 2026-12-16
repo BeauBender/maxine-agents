@@ -162,14 +162,14 @@ _aa_config_stage() {
         existing=$(cat "$_aa_src" 2>/dev/null)
         printf '%s\n' "$existing" > "$_aa_tmp/probe.json"
         if ! awk -v mode=keys -f "$_AA_JSON_AWK" "$_aa_tmp/probe.json" >/dev/null 2>"$_aa_tmp/parse.err"; then
-            die "$_aa_src exists but does not parse as a dev-loop JSON object ($(cat "$_aa_tmp/parse.err" 2>/dev/null)) -- fix it (or run /maxine-agents:doctor) before adopting"
+            die "$_aa_src exists but does not parse as a maxine-agents JSON object ($(cat "$_aa_tmp/parse.err" 2>/dev/null)) -- fix it (or run /maxine-agents:doctor) before adopting"
         fi
         AA_CONFIG="$existing"
         info "merging into the existing $_aa_src"
         [ "$_aa_src" = "$config_path" ] || info "the settings came from the old .claude/dev-loop.json and go to $config_path; delete the old file once you have checked the new one"
     else
         AA_CONFIG='{
-  "_comment": "Adopted onto the dev-loop plugin family by /maxine-agents:adopt -- see docs/config-spec.md for the full key contract.",
+  "_comment": "Adopted onto the maxine-agents plugin family by /maxine-agents:adopt -- see docs/config-spec.md for the full key contract.",
   "enabled": true
 }'
         info "no $config_path yet -- seeding a minimal one"
@@ -390,7 +390,7 @@ _aa_landmark_facts() {
 # Every target ships in the plugin (tests/check-init-generate.sh T24 pins that).
 _aa_loop_pointers() {
     echo "## Working with the loop"
-    echo "The dev-loop plugin documents the loop itself; this file keeps only what is"
+    echo "The maxine-agents plugin documents the loop itself; this file keeps only what is"
     echo "specific to this repo. The plugin is installed outside the tree"
     echo "(\`\${CLAUDE_PLUGIN_ROOT}\` below is its directory — the \`installPath\` entry in"
     echo "\`~/.claude/plugins/installed_plugins.json\`):"
@@ -434,7 +434,7 @@ _aa_claude_md_body() {
     echo "  forbidden constructs, review requirements.)"
     echo ""
     echo "## Repo landmarks"
-    echo "- \`.claude/maxine-agents.json\` — this repo's dev-loop config (intensity,"
+    echo "- \`.claude/maxine-agents.json\` — this repo's maxine-agents config (intensity,"
     echo "  gate, kanban backend). Edit knobs here, never in the plugin."
     [ -n "$gate_cmd" ] && echo "- \`$gate_cmd\` — the one-command gate entry point."
     [ -d "$repo_root/.github/workflows" ] && echo "- \`.github/workflows/\` — CI."
@@ -453,9 +453,9 @@ _aa_claude_md_body() {
 _aa_adopt_section() {
     local gate_cmd="$1" tools="$2"
     echo "<!-- maxine-agents:adopt -->"
-    echo "## dev-loop adoption"
+    echo "## maxine-agents adoption"
     echo ""
-    echo "This repo runs the dev-loop plugin family. Written by \`/maxine-agents:init\` or \`/maxine-agents:adopt\`;"
+    echo "This repo runs the maxine-agents plugin family. Written by \`/maxine-agents:init\` or \`/maxine-agents:adopt\`;"
     echo "safe to edit — the marker comments around it are what keep a re-run from"
     echo "appending a second copy."
     echo ""
@@ -490,7 +490,7 @@ _aa_claude_md_stage() {
         [ ! -L "$real" ] || { note "$target resolves to another symlink ($real) -- left untouched"; return 0; }
         case "$real" in
             "$repo_root"/*) target="$real" ;;
-            *) note "$target links outside this repo ($real) -- left untouched; add the dev-loop section there by hand if that file is meant to carry it"; return 0 ;;
+            *) note "$target links outside this repo ($real) -- left untouched; add the maxine-agents section there by hand if that file is meant to carry it"; return 0 ;;
         esac
     fi
     _aa_detect

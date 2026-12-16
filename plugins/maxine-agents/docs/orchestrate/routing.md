@@ -112,7 +112,7 @@ orchestrator's own current one. For a card whose work lives elsewhere:
   kanban writes there while its branch could still be in flight (LOOP20: a near-miss caught only by timing
   luck, not a guarantee).
 - `require-worktree.sh` / `guard-commit-branch.sh` backstop this mechanically only if the target repo also
-  runs dev-loop with `worktree.required` on — do not assume it does; the brief above is the only guard
+  runs maxine-agents with `worktree.required` on — do not assume it does; the brief above is the only guard
   always present.
 - Restate the harness-noise paragraph (`${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/implementer-brief.md`)
   in a cross-repo brief too: it is hand-written prose, not a paste of

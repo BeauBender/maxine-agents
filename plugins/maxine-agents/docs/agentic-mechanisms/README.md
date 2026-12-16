@@ -105,7 +105,7 @@ F2 when nothing gitignored needs propagating), so a bare repo scores 5/49, not 0
 `~/.claude/plugins`, never in the project tree, so a tree scan under-reports a repo that runs them:
 a repo that runs this plugin on itself measured 31/48 (rubric 2) as is and 23/48 with `plugins/` removed from its tree. The scanner now
 resolves every plugin pinned in `.claude/settings.json` (`enabledPlugins`, value `true`) to its
-installed directory — its own plugin first (the scanner ships inside dev-loop, so the running copy is
+installed directory — its own plugin first (the scanner ships inside maxine-agents, so the running copy is
 the pinned copy, in a dev checkout and in the install cache alike), then `installed_plugins.json`,
 the plugin cache (`CLAUDE_CODE_PLUGIN_CACHE_DIR`, highest version), then a `directory` marketplace —
 and credits that plugin's files as a **fallback** on the criteria that measure runtime mechanisms:
@@ -116,7 +116,7 @@ that cannot be resolved on this machine earns nothing but the `claude plugin ins
 normal fresh-clone state: a project pin does not auto-install). `--no-harness` scores the bare tree;
 `--assume-pin NAME@MARKETPLACE` scores as if the pin existed (what `readiness-apply.sh` uses, so a
 dry run sees the findings the pin will leave — C7 still warns, except as a privacy waiver, LOOP151, and
-a waived assumed pin earns no harness credit). A dev-loop repo without a pin gets a
+a waived assumed pin earns no harness credit). A maxine-agents repo without a pin gets a
 `C7` note: there the pin is the gap, not the hooks. LOOP151: a pin names its marketplace, so when the
 project pins nothing and a pin is assumed (or the scanner's own plugin is enabled at user scope), one
 cached REST visibility lookup (`lib/redact.sh`) asks whether the pin may be written at all; when the
@@ -215,7 +215,7 @@ criterion that would enforce it.
 - Plugin-provided mechanisms are credited only when the project pins the plugin (`enabledPlugins`,
   C7) and the pin resolves on the scanning machine, or when the pin is waived for privacy and the
   plugin is enabled at user scope (LOOP151); an unresolved pin is noted with the install
-  command, and a dev-loop repo without a pin gets the `C7` note. Only runtime mechanisms are
+  command, and a maxine-agents repo without a pin gets the `C7` note. Only runtime mechanisms are
   credited (hooks, skills, commands, watchdogs), never repo-shaped files.
 - The transcript scanner sees only the sessions on the machine it runs on; sessions run on
   claude.ai/code live on their own container. Subagent transcripts are not scored.

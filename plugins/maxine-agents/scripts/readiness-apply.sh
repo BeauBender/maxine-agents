@@ -1099,7 +1099,7 @@ _ra_describe_dir() {
         (src|lib|app|Sources) printf 'the product code' ;;
         (.github) printf 'workflows, the PR template, CODEOWNERS' ;;
         (.githooks) printf 'commit-time hooks (wired by `scripts/setup.sh --hooks`)' ;;
-        (.claude) printf 'Claude Code settings, dev-loop config, memory' ;;
+        (.claude) printf 'Claude Code settings, maxine-agents config, memory' ;;
         (.devcontainer) printf 'the reproducible development container' ;;
         (plugins) printf 'plugins shipped by this repository' ;;
         (*) _dd_h=""; [ -f "$1/README.md" ] && _dd_h=$(grep -m1 '^# ' "$1/README.md" | sed 's/^# //'); printf '%s' "$_dd_h" ;;

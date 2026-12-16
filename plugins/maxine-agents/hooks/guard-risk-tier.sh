@@ -13,7 +13,7 @@ set -uo pipefail
 # Scope. devloop_enabled is judged from the directory the command runs in -- a leading `cd` target, else
 # the payload cwd, else the hook process's cwd -- never from where the hook process itself was started.
 # That directory's "not ours" holds only for a merge of its own repository: one that names another (`-R`,
-# a PR URL, GH_REPO) blocks there, whether or not that repository adopted dev-loop, unless the session
+# a PR URL, GH_REPO) blocks there, whether or not that repository adopted maxine-agents, unless the session
 # itself is outside every adopted repository (neither the payload cwd's tree nor the hook's start
 # directory's tree adopted, _grt_session_adopted): there it exits 0. Quoted body text and gh's
 # `{owner}/{repo}`/`:owner/:repo` name none; a value it cannot read (a `$var`, code nested too deep)
@@ -105,7 +105,7 @@ _grt_cannot_evaluate() { # <step> <detail>
 
 # _grt_not_nested_in_adopted -- called when the committed read of the current tree says "not ours"
 # (no config in the working tree, none committed on this repo's default branch). That
-# answer is the repo's OWN: a repository NESTED in a tree whose default branch does adopt dev-loop
+# answer is the repo's OWN: a repository NESTED in a tree whose default branch does adopt maxine-agents
 # (a `git init`, or a gitfile-backed submodule, under a root whose working-tree config is gone) has no
 # default branch to ask, so it is not "not ours" -- the enclosing root governed it.
 # Blocks when _grt_nest_walk says the tree's "no" is not its own. Ref reads only, and only after the
@@ -114,7 +114,7 @@ _grt_not_nested_in_adopted() {
     _grt_nest_walk
     case $? in
         3) _grt_cannot_evaluate "read the committed config" "git says $(pwd -P) is not a repository, but $_grt_nest_dir/.git is above it" ;;
-        4) _grt_cannot_evaluate "judge the on-switch" "$(pwd -P) is a repository nested under $_grt_nest_dir, whose default branch adopts dev-loop; cannot tell which repo's gate applies" ;;
+        4) _grt_cannot_evaluate "judge the on-switch" "$(pwd -P) is a repository nested under $_grt_nest_dir, whose default branch adopts maxine-agents; cannot tell which repo's gate applies" ;;
         5) _grt_cannot_evaluate "read the committed config" "the enclosing repository $_grt_nest_dir: ${DL_COMMITTED_ERR:-git did not answer}" ;;
         6) _grt_cannot_evaluate "judge the on-switch" "cannot enter $_grt_nest_dir to read its committed config" ;;
         7) _grt_cannot_evaluate "judge the on-switch" "cannot return to $_grt_nest_here after reading the committed config of $_grt_nest_dir" ;;
@@ -345,7 +345,7 @@ _grt_norm_repo() {
 # only when the merge acts on this tree's own repository. A merge that names another one
 # (`gh pr merge 5 -R o/adopted` run from an unadopted directory) may merge a PR of an adopted repo, and
 # this tree cannot say whether that repo gates its merges: it is blocked -- whether or not the named
-# repo adopted dev-loop, which cannot be told from here -- with the fix. No named repo, or only the
+# repo adopted maxine-agents, which cannot be told from here -- with the fix. No named repo, or only the
 # tree's own origin named, exits 0. Not asked from a session outside every adopted repository
 # (_grt_session_adopted, at its one caller that such a session reaches): that exits 0 first.
 _grt_foreign_or_exit() {
@@ -408,7 +408,7 @@ _GRT_NAMES
 }
 
 # _grt_committed_or_exit -- the default branch's committed config decides whether this tree is ours
-#. Returns when it adopts dev-loop. Exits 0 on a POSITIVE "no" (rc 1: no committed config, or
+#. Returns when it adopts maxine-agents. Exits 0 on a POSITIVE "no" (rc 1: no committed config, or
 # enabled:false -- unless a repository enclosing this one adopts). A git that could not answer the read
 # (rc 2) BLOCKS: the exit 0 of a "no" is clean and the EXIT trap cannot see it, so an adopted
 # tree whose checkout deleted the config would otherwise merge ungated under a git whose `show` fails.
@@ -693,7 +693,7 @@ case $? in
     0) ;;
     1)
         # not a repository: nothing to gate -- unless this is inside the consumer repo itself
-        hook_cwd_in_consumer_root && _grt_cannot_evaluate "read the git dir" "git says $(pwd) is not a repository, but it is inside the dev-loop repo"
+        hook_cwd_in_consumer_root && _grt_cannot_evaluate "read the git dir" "git says $(pwd) is not a repository, but it is inside the maxine-agents repo"
         _grt_foreign_or_exit
         ;;
     *) _grt_cannot_evaluate "$HOOK_EVAL_STEP" "$HOOK_EVAL_ERR" ;;

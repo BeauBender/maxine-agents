@@ -261,7 +261,7 @@ to commit the files init wrote (`.claude/maxine-agents.json`, `.gitignore`,
   answers-file argument itself is optional in refresh mode at the script
   level, though this command still always builds one from Steps 1-2.
 - This command never touches product code, only the loop's own
-  configuration/entry-point/CI surface and the fenced dev-loop section of
-  CLAUDE.md (Step 3a).
+  configuration/entry-point/CI surface and CLAUDE.md (a new starter file, or the fenced
+  maxine-agents section added to an existing one; Step 3a).
 - Readiness scaffolding (the settings pin and permissions, setup script, docs map, hooks,
   guards workflow) is `/maxine-agents:adopt` Step 3b's job (`readiness-apply.sh`), not init's.

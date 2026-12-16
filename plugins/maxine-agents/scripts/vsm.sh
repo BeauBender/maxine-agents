@@ -57,7 +57,7 @@ _vsm_log_path() { printf '%s' "${VSM_LOG:-$_vsm_root/.claude/.vsm.jsonl}"; }
 
 _vsm_enabled() {
     # File presence is the per-repo on-switch (house rule): a repo that
-    # never opted into dev-loop gets zero telemetry, everywhere.
+    # never opted into maxine-agents gets zero telemetry, everywhere.
     devloop_enabled || return 1
     [ "$(devloop_config vsm.enabled "true")" != "false" ]
 }

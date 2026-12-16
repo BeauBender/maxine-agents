@@ -430,6 +430,23 @@ case "$(get "$r12/.claude/maxine-agents.json" risk.autoMergeCap)" in (L|'"L"') o
 case "$(get "$r12/.claude/maxine-agents.json" redact.terms)" in (*old-only-term*) ok "T12: the old file's redact.terms reached the new file" ;; (*) bad "T12: redact.terms lost -- $out12" ;; esac
 case "$out12" in (*"delete the old file once you have checked"*) ok "T12: one line says the old file can be deleted" ;; (*) bad "T12: no delete line: $out12" ;; esac
 
+
+# T13 -- the text a new user commits names the plugin by its current name: no "dev-loop" in the
+# written CLAUDE.md or the config _comment, with no CLAUDE.md (starter file) and with an existing one.
+r13a=$(make_repo r13a)
+"$apply" --intensity observe --repo-root "$r13a" >/dev/null 2>&1
+r13b=$(make_repo r13b)
+printf '# Existing\n\nOwn notes.\n' > "$r13b/CLAUDE.md"
+"$apply" --intensity observe --repo-root "$r13b" >/dev/null 2>&1
+for r13 in "$r13a" "$r13b"; do
+    n13=${r13##*/}
+    [ -f "$r13/CLAUDE.md" ] && grep -q 'maxine-agents:adopt' "$r13/CLAUDE.md" && ok "T13 $n13: CLAUDE.md carries the adopt section" || bad "T13 $n13: no adopt section"
+    h13=$(grep -n 'dev-loop' "$r13/CLAUDE.md" 2>/dev/null)
+    [ -z "$h13" ] && ok "T13 $n13: CLAUDE.md has no dev-loop" || bad "T13 $n13: CLAUDE.md names dev-loop: $h13"
+    c13=$(grep '"_comment"' "$r13/.claude/maxine-agents.json" 2>/dev/null)
+    case "$c13" in (*dev-loop*) bad "T13 $n13: _comment names dev-loop: $c13" ;; (*maxine-agents*) ok "T13 $n13: _comment names maxine-agents" ;; (*) bad "T13 $n13: no _comment" ;; esac
+done
+
 # ---------------------------------------------------------------------------
 echo ""
 echo "check-adopt-apply: $total check(s), $fails failed"

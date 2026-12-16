@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # lib/origin-slug.sh -- the ONE "which repository is this checkout's CODE repository" answer for every
 # repo-scoped `gh` call that acts on pull requests, runs or the REST repo API. SOURCED, not executed: no
-# `set -e`/`set -u` here. bash-3.2 safe, no jq, no process substitution. dev-loop-only (reached cross-plugin
+# `set -e`/`set -u` here. bash-3.2 safe, no jq, no process substitution. maxine-agents-only (reached cross-plugin
 # via `devloop_plugin_root maxine-agents`).
 # Why: on a fork whose `origin` has an upstream parent, `gh` resolves its default repository to the PARENT
 # unless `gh repo set-default` was run, so a bare `gh pr create|comment|view|checks|merge|list` targets the

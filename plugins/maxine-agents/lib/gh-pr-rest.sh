@@ -2,7 +2,7 @@
 # lib/gh-pr-rest.sh -- pull-request READS over REST. SOURCED, not executed. Requires lib/bounded.sh and
 # lib/origin-slug.sh (sourced here). bash 3.2; no process substitution, no system jq.
 # `gh pr list|view --json` ride GraphQL, which a Claude Code cloud session refuses (403), so every PR read
-# in the dev-loop scripts, the check-pre-pr hook and the command docs goes through these helpers: `gh api
+# in the maxine-agents scripts, the check-pre-pr hook and the command docs goes through these helpers: `gh api
 # repos/<repo>/pulls[...]` (REST), each call bounded by lib/bounded.sh. They call REST directly, not through
 # the gh shim's translation, so a bare session with no probe, shim or config works.
 #   devloop_pr_rest_list   <repo> <open|closed|all> <head-branch|""> <base-branch|""> <limit> <filter> [strict|partial]

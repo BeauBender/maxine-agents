@@ -303,7 +303,7 @@ and delete them with
 
 ## Session-end (Stop) behaviors to know about
 
-Once a repo is opted in, dev-loop's `Stop` hooks do a little housekeeping when you
+Once a repo is opted in, maxine-agents' `Stop` hooks do a little housekeeping when you
 end a turn. All of it is logged and scoped, but it is worth knowing:
 
 - **Memory sync (opt-in via `memory.shared`).** If you enabled durable shared memory

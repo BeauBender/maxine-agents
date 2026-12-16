@@ -5,7 +5,7 @@ metadata:
   tier: plugin
 ---
 
-This is a design-rationale lesson, not an incident report: it documents *why* the dev-loop plugin's own continuation-nudge behavior defaults off, so the default doesn't get "fixed" back into the bug it was designed to avoid.
+This is a design-rationale lesson, not an incident report: it documents *why* the maxine-agents plugin's own continuation-nudge behavior defaults off, so the default doesn't get "fixed" back into the bug it was designed to avoid.
 
 **The bug this prevents.** An earlier, unconditional version of a Stop-hook nudge always pushed "don't stop — pull the next card" regardless of context. That produced a real failure: an owner asked a question, got the answer, and the session then pulled unrelated backlog work uninvited — because the hook couldn't distinguish "genuinely idle, should keep going" from "just finished answering a question, this is a natural stopping point."
 

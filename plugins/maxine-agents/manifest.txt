@@ -1,5 +1,5 @@
 # plugins/maxine-agents/manifest.txt -- LOOP24. Load-bearing files for an
-# INSTALLED dev-loop cache: entry points + hooks only (not an exhaustive
+# INSTALLED maxine-agents cache: entry points + hooks only (not an exhaustive
 # listing -- see plugins/maxine-agents/scripts/check-plugin-infra.sh, which
 # verifies every path below exists in a consumer's resolved install, and
 # tests/check-manifest-complete.sh, which enforces this file stays in sync

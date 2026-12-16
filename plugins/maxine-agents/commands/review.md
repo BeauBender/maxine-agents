@@ -1,5 +1,5 @@
 ---
-description: Run the dev-loop review panel on a change - three narrow, read-only reviewer agents (correctness, security, spec) in parallel and in fresh contexts, each retrieving past incidents first and proving every finding, aggregated into one verdict with the fixed severity vocabulary. Composes into orchestrate step 5, pre-pr step 2 and swarm-pull; usable on demand for any branch or PR. The reviewers cannot approve or merge - you keep accept/rework/escalate.
+description: Run the maxine-agents review panel on a change - three narrow, read-only reviewer agents (correctness, security, spec) in parallel and in fresh contexts, each retrieving past incidents first and proving every finding, aggregated into one verdict with the fixed severity vocabulary. Composes into orchestrate step 5, pre-pr step 2 and swarm-pull; usable on demand for any branch or PR. The reviewers cannot approve or merge - you keep accept/rework/escalate.
 argument-hint: "[<branch>|<pr-number>|<sha>] [--card <id>] [--passes correctness,security,spec]"
 ---
 

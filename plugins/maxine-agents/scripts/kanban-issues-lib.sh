@@ -47,7 +47,7 @@ _issues_gh_read() {
 # ---- REST reads ---------------------------------------------------------------------------------
 # `gh issue list|view --json --jq` ride GraphQL, which a Claude Code cloud session refuses ("403 ...
 # GitHub GraphQL is not available from Claude Code sessions; use the REST API"). Every Issues READ
-# in the dev-loop scripts goes through the two helpers below instead: `gh api repos/<repo>/issues`
+# in the maxine-agents scripts goes through the two helpers below instead: `gh api repos/<repo>/issues`
 # (REST), each call under the ISSUES_TIMEOUT bound. They call REST directly, not through lib/gh-shim/gh's
 # `issue list` translation: that only translates when its transport probe says `rest`, and
 # the read must work on a bare session with no probe, no PATH shim and no config.

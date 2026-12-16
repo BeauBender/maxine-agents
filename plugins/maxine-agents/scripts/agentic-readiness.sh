@@ -333,7 +333,7 @@ settings=".claude/settings.json"
 # the project tree, so a tree scan under-reports a repo that runs them. Every
 # plugin pinned in .claude/settings.json (enabledPlugins "<name>@<mp>": true)
 # is resolved to a directory -- this script's OWN plugin first (it ships
-# inside dev-loop, so the running copy IS the pinned copy, in a dev checkout
+# inside maxine-agents, so the running copy IS the pinned copy, in a dev checkout
 # and in the install cache alike), then installed_plugins.json, the plugin
 # cache, a directory marketplace -- and its files are credited as a FALLBACK
 # on the criteria that measure runtime mechanisms. Harness paths are
@@ -1069,7 +1069,7 @@ else
         "${settings:-.claude/settings.json absent}: no enabledPlugins/extraKnownMarketplaces" "CC-PLUGINS"
 fi
 if [ -f .claude/maxine-agents.json ] && [ -n "$own_name" ] && [ -z "$c7_waive" ] && ! printf ' %s ' "$settings_pins" | grep -q " $own_name@"; then
-    _ar_note C7 "dev-loop config (.claude/maxine-agents.json) present without an enabledPlugins pin for $own_name -- its hooks are invisible to this scan and to fresh checkouts; pin $own_name@${own_mp:-<marketplace>} in .claude/settings.json"
+    _ar_note C7 "maxine-agents config (.claude/maxine-agents.json) present without an enabledPlugins pin for $own_name -- its hooks are invisible to this scan and to fresh checkouts; pin $own_name@${own_mp:-<marketplace>} in .claude/settings.json"
 fi
 
 sec=""
@@ -1293,7 +1293,7 @@ fi
 graph=""
 _ar_has '^\.beads/' && graph=".beads/"
 [ -z "$graph" ] && [ -d kanban ] && graph="kanban/"
-[ -z "$graph" ] && [ -f .claude/maxine-agents.json ] && grep -q '"kanban"' .claude/maxine-agents.json && graph="dev-loop kanban config"
+[ -z "$graph" ] && [ -f .claude/maxine-agents.json ] && grep -q '"kanban"' .claude/maxine-agents.json && graph="maxine-agents kanban config"
 [ -z "$graph" ] && _ar_has '^\.github/ISSUE_TEMPLATE/[^/]+\.ya?ml$' && graph="issue forms"
 [ -z "$graph" ] && _ar_has '^(feature_list\.json|feature-list\.json|tests\.json)$' && graph="$(_ar_first '^(feature_list\.json|feature-list\.json|tests\.json)$')"
 if [ -n "$graph" ]; then
@@ -1516,7 +1516,7 @@ _ar_has '^(spec\.md|prompt_plan\.md|todo\.md)$' && _ar_note INFO "spec -> prompt
 _ar_has '^llms\.txt$' && _ar_note INFO "llms.txt present"
 _ar_note INFO "tracked markdown docs: $(git ls-files '*.md' 2>/dev/null | grep -c . | tr -d ' ')"
 for tool in agnix agents-lint cclint; do command -v "$tool" >/dev/null 2>&1 && _ar_note INFO "$tool is on PATH -- run it for a second opinion on the instruction files"; done
-[ -f .claude/maxine-agents.json ] && _ar_note INFO "dev-loop configured -- also run: devloop-doctor.sh --readiness   (loop-adoption probes R1-R5)"
+[ -f .claude/maxine-agents.json ] && _ar_note INFO "maxine-agents configured -- also run: devloop-doctor.sh --readiness   (loop-adoption probes R1-R5)"
 
 # =============================================================================
 # Scoring.

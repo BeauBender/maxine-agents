@@ -45,7 +45,7 @@ gap:
 
 R1–R5 are the *loop-adoption* view. For the plugin-independent view — instructions,
 verification loop, deterministic enforcement, tooling, durable state, parallel isolation,
-git hygiene, self-improvement loop; 47 criteria under a versioned, harness-aware rubric (a pinned dev-loop's hooks and skills are credited) — run the
+git hygiene, self-improvement loop; 47 criteria under a versioned, harness-aware rubric (a pinned maxine-agents' hooks and skills are credited) — run the
 `agentic-readiness` skill, whose engine is
 `"${CLAUDE_PLUGIN_ROOT}/scripts/agentic-readiness.sh"`. Report both scores; never count the same
 gap twice (a missing test entry is one finding whether it surfaces as R2 or B1).

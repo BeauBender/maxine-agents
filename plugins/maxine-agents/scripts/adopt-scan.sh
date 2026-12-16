@@ -469,7 +469,7 @@ _as_card_body() {
             echo ""
             echo "- **Evidence:** ${revidence}"
             echo "- **Action:** ${raction}"
-            echo "- **Why:** see the ${rid} entry in the dev-loop plugin's docs/agentic-mechanisms/ catalogue (claim + sources)."
+            echo "- **Why:** see the ${rid} entry in the maxine-agents plugin's docs/agentic-mechanisms/ catalogue (claim + sources)."
             echo "" ;;
         (*)
             echo "## Context"

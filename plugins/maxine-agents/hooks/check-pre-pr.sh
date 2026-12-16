@@ -2634,7 +2634,7 @@ case $? in
     0) git_common="$HOOK_GIT_OUT" ;;
     1)
         # not a repository: nothing to gate -- unless this is inside the consumer repo itself
-        hook_cwd_in_consumer_root && _cpp_cannot_evaluate "read the git-common-dir" "git says $(pwd) is not a repository, but it is inside the dev-loop repo"
+        hook_cwd_in_consumer_root && _cpp_cannot_evaluate "read the git-common-dir" "git says $(pwd) is not a repository, but it is inside the maxine-agents repo"
         exit 0
         ;;
     *) _cpp_cannot_evaluate "$HOOK_EVAL_STEP" "$HOOK_EVAL_ERR" ;;

@@ -1,8 +1,7 @@
 #!/bin/bash
 # scripts/init-detect.sh: The first stage of the abstract-factory
 # `/maxine-agents:init` onboarding command: probes the repo's shape and emits a
-# structured, bash-3.2-parseable report on stdout — detect, don't assume
-# (docs/plans/dev-loop-plugin.md §"The abstract-factory init step").
+# structured, bash-3.2-parseable report on stdout — detect, don't assume.
 #
 # Report grammar (two line kinds, both `KEY=VALUE`, comma-joined for
 # multi-value facts — never JSON, so both the calling command doc and
@@ -397,16 +396,15 @@ echo "COVERAGE_TOOLS=$coverage_tools"
 echo "COVERAGE_DEFAULT_KIND=${coverage_tools%%,*}"
 
 # =============================================================================
-# QUESTION lines -- genuinely ambiguous knobs only (docs/plans/dev-loop-plugin.md
-# §"the abstract-factory init step", step 2: "Interview ... only for
-# genuinely ambiguous knobs").
+# QUESTION lines -- genuinely ambiguous knobs only: every other knob is detected
+# or defaulted, so the interview stays short.
 # =============================================================================
 
 printf 'QUESTION=%s\t%s\t%s\t%s\t%s\n' \
     "card_prefix" \
     "Card prefix" \
     "What prefix should backlog cards use in this repo (e.g. FIX42, LOOP7)?" \
-    "FIX:the dev-loop plugin default" \
+    "FIX:the maxine-agents default" \
     "TASK:a generic alternative"
 
 # No test entry point and no gate the generator can wire: ask for the command. A Swift

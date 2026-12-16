@@ -1,7 +1,6 @@
 # Config spec — the maxine-agents.json / defaults.json contract
 
-THE contract for the config seam described in `docs/plans/dev-loop-plugin.md`
-§"The config seam". Every plugin hook, script, and skill that reads a knob
+THE contract for the config seam. Every plugin hook, script, and skill that reads a knob
 goes through `lib/config.sh` (LOOP2) — this doc is the source of truth for
 what each key means, what it defaults to, and what happens when it's
 missing. If a script needs a knob this doc doesn't list, add the knob here
@@ -11,7 +10,7 @@ config is a bug, not an oversight to fix later).
 ## The resolver
 
 `lib/config.sh` ships three functions, vendored byte-identically into every
-scripted plugin (dev-loop, swift-gates, talent-scout) alongside `lib/devloop-json.awk` and `lib/deps.sh`
+scripted plugin (maxine-agents, swift-gates, talent-scout) alongside `lib/devloop-json.awk` and `lib/deps.sh`
 (`tests/check-config-lib-sync.sh` enforces identity across those copies
 vendored files — edit the `plugins/maxine-agents/lib/` copies and sync the
 other two):
@@ -90,7 +89,7 @@ this hasn't mattered yet.
 ## Dependencies
 
 **Owner requirement (LOOP18): never ship a plugin that requires users to
-install libs/binaries.** The dev-loop CORE runs on git + bash 3.2 ALONE
+install libs/binaries.** The maxine-agents CORE runs on git + bash 3.2 ALONE
 (plus the OS's own base toolchain — sed/awk/grep/coreutils, which ship
 with every macOS/Linux install and aren't treated as an "accelerator"
 here, the same way `docs/testing.md`-style specs don't call out `cat` as
@@ -265,7 +264,7 @@ command runs in: the target of a provable leading `cd <dir> &&` chain, else the 
 has no `.claude/maxine-agents.json` exits 0 before any git call (`check-pre-pr`; `guard-risk-tier`
 then only reads the default branch's committed config, per the LOOP172 exception above, and
 exits 0 when that is absent too -- unless the session is adopted and the merge names a repository other than that tree's own
-origin, which blocks whether or not that repository adopted dev-loop; quoted body text and gh's
+origin, which blocks whether or not that repository adopted maxine-agents; quoted body text and gh's
 `{owner}/{repo}`/`:owner/:repo` name none, a segment whose command words evaluate its words (`eval`,
 `bash -c`) is read as the code it runs, a value the reader cannot read -- a `$var`, a quoted `-R` value holding
 whitespace, a non-literal REST repo -- blocks even where it is the own repo, and a tree whose configured
@@ -276,7 +275,7 @@ repo's config -- only an unadopted target is "not ours" -- and a repository nest
 adopted root blocks as ambiguous (its own config cannot decide for the root's tree), whether
 the root's working-tree `.claude/maxine-agents.json` is present or absent (deleted on a PR branch):
 `guard-risk-tier` then also asks whether any repository enclosing the nested one adopts
-dev-loop on its default branch, and blocks with "nested under <root>" when it does. When the
+maxine-agents on its default branch, and blocks with "nested under <root>" when it does. When the
 payload's command cannot be read, the hook sniffs the `cwd` from the raw payload text: the first
 top-level `"cwd"` key wins, and one it cannot read cleanly (an escaped path) blocks. An
 unmatched command exits 0 before the switch is read at all. The committed read asks git about
@@ -284,7 +283,7 @@ the TREE, never its message (LOOP178): a git that cannot answer -- a ref lookup 
 included: a refused `origin/<default>` or local branch, a failing `merge-base` or `diff`) that fails
 for any reason but "no such ref", or `ls-tree`/`cat-file` failing on a ref that resolves (a missing
 tip commit, root tree or blob, a fork failure), or the entry being a symlink -- blocks with `could
-not evaluate (read the committed config)`, even in a repo that never adopted dev-loop. These answer
+not evaluate (read the committed config)`, even in a repo that never adopted maxine-agents. These answer
 "no" and do not block: a default branch whose tree positively has no `.claude/maxine-agents.json`, a
 default branch that does not exist (no such ref), a git that REFUSES the repository for ownership
 (`detected dubious ownership`), or no repository at all -- except that a "not a repository" answer
@@ -360,7 +359,7 @@ repo's own `.claude/maxine-agents.json` or an env override must supply it) or
 **reserved** (named by the plan, not yet read by any shipped script — the
 card that ships the reading code adds the default in the same PR).
 
-### `dev-loop` (`plugins/maxine-agents/defaults.json`)
+### `maxine-agents` (`plugins/maxine-agents/defaults.json`)
 
 | Key | Type | Default | Component | Notes |
 |---|---|---|---|---|
@@ -369,7 +368,7 @@ card that ships the reading code adds the default in the same PR).
 | `topTier` | string | `"opus"` | model-routing | LOOP5 |
 | `kanban.source` | string | `"issues"` | kanban.sh | `"issues"` \| `"files"` \| `"refs"` — LOOP4; `"refs"` (refs-kanban R2) keeps cards as blobs on `refs/maxine-agents/kanban/<id>` on `tracker.remote`, needing only git (no gh; the gh-absent degrade rule never touches it). In `"issues"` mode every Issues read (REST `gh api repos/<repo>/issues`, LOOP209) is time-boxed by `ISSUES_TIMEOUT` (env, seconds, 1-99999, default 30; LOOP163; one deadline per read across all its pages). A list read stops at `ISSUES_REST_MAXPAGES` pages (env, default 100 = 10000 raw items, PRs included): the ready/done buckets and the id mint fail rather than use a truncated list, best-effort readers (adopt-scan, promote dedup, the audit) warn and use what they read; a capped audit then ends INCOMPLETE (rc 1) and never reports clean. The repo is `owner/repo` or `host/owner/repo` (GitHub Enterprise: sent as `gh api --hostname host`); anything else is refused |
 | `kanban.repo` | string | — (repo-required) | kanban.sh, claim-card | e.g. `"owner/repo"` — no sane universal default; issues backend only. LOOP4 |
-| `gh.transport` | string | `"auto"` | lib/config.sh (source-time seam), scripts/gh-transport.sh, lib/gh-shim/gh | LOOP170. How the plugin's `gh issue\|pr\|label\|repo` calls reach GitHub. `"rest"` puts `<plugin>/lib/gh-shim` (the `gh` front-end that translates those subcommands into REST calls through the real `gh api`) first on PATH once, when `lib/config.sh` is sourced, so no script or hook changes its `gh ...` call; `"native"` never does; `"auto"` is `rest` iff the marker file `<git-common-dir>/maxine-agents/gh-transport-rest` exists (tier-c: inside the git dir, never committed), which `scripts/gh-transport.sh probe` writes when one GraphQL call answers "GraphQL is not available" (a Claude Code cloud session) and removes when it succeeds; `on`/`off` write and remove it by hand. Precedence: env `MAXINE_AGENTS_GH_TRANSPORT` (`rest\|native\|auto`), then this key, then the marker. Native costs nothing: `config.sh` leaves PATH alone and nothing runs the translator; `config.sh` also leaves PATH alone when no real gh is on it (a gh-less PATH stays gh-less, so the gh-absent arms of the suite still fire); and `lib/gh-shim/gh` itself translates only when this decision is `rest` (env `rest` always, `native` never, unset/`auto` as above), so a `gh-shim/` that reaches PATH some other way never takes over a gh that works. Only the dev-loop copy of `config.sh` acts (it is the one with a `gh-shim/gh` beside it). |
+| `gh.transport` | string | `"auto"` | lib/config.sh (source-time seam), scripts/gh-transport.sh, lib/gh-shim/gh | LOOP170. How the plugin's `gh issue\|pr\|label\|repo` calls reach GitHub. `"rest"` puts `<plugin>/lib/gh-shim` (the `gh` front-end that translates those subcommands into REST calls through the real `gh api`) first on PATH once, when `lib/config.sh` is sourced, so no script or hook changes its `gh ...` call; `"native"` never does; `"auto"` is `rest` iff the marker file `<git-common-dir>/maxine-agents/gh-transport-rest` exists (tier-c: inside the git dir, never committed), which `scripts/gh-transport.sh probe` writes when one GraphQL call answers "GraphQL is not available" (a Claude Code cloud session) and removes when it succeeds; `on`/`off` write and remove it by hand. Precedence: env `MAXINE_AGENTS_GH_TRANSPORT` (`rest\|native\|auto`), then this key, then the marker. Native costs nothing: `config.sh` leaves PATH alone and nothing runs the translator; `config.sh` also leaves PATH alone when no real gh is on it (a gh-less PATH stays gh-less, so the gh-absent arms of the suite still fire); and `lib/gh-shim/gh` itself translates only when this decision is `rest` (env `rest` always, `native` never, unset/`auto` as above), so a `gh-shim/` that reaches PATH some other way never takes over a gh that works. Only the maxine-agents copy of `config.sh` acts (it is the one with a `gh-shim/gh` beside it). |
 | `access.lockConversations` | bool | `false` | lib/access.sh (kanban-issues-lib.sh after `gh issue create`; merge-queue.sh, and orchestrate / pre-pr / ship-card through `access-apply.sh lock <n> <origin-slug>`, after `gh pr create`; a PR is locked in the origin repo, never `kanban.repo`) | LOOP118. Lock each card and PR the loop creates, right after creation (REST `PUT repos/<repo>/issues/<n>/lock`, no lock reason): GitHub's only permanent restriction on who may comment or react. A failed lock warns and never fails the card or the PR. `scripts/access-apply.sh --sweep` locks the existing ones once. |
 | `access.interactionLimit` | string | `"off"` | scripts/access-apply.sh (orchestrate step 1, which renews), devloop-doctor (reads `status`, never writes) | LOOP118. `off` \| `existing_users` \| `contributors_only` \| `collaborators_only`. When set, `access-apply.sh` keeps the repository interaction limit at this value: GitHub lets one last six months at most, so it is re-set with `expiry=six_months` when absent, different, or inside the renew window. An owner action (administration permission): a token without it warns once and exits 0; a private repository has no interaction limits (GitHub answers 405) and is reported, not warned. |
 | `access.interactionLimitRenewDays` | number | `30` | scripts/access-apply.sh | LOOP118. Renew the interaction limit when it expires within this many days; a non-number reads as 30. |
@@ -550,7 +549,7 @@ committed, so it is not reviewed through a PR. The bridge is what makes it durab
 `memory.shared` true, `setup-shared-memory.sh` symlinks that auto-memory directory to the
 git-tracked `<repo>/.claude/memory/` (tier a) and `sync-shared-memory.sh` commits it from a
 protected branch. Tier b (plugin lessons) and tier c (telemetry) have no auto-memory equivalent.
-With `memory.shared` false (the default) the bridge does nothing: auto-memory stays machine-local, while dev-loop still writes tier-a notes to the tracked `<repo>/.claude/memory/`, which the harness does not auto-load. `autoMemoryDirectory` cannot replace the symlink (absolute or `~/` paths only, so no repo-relative location). #197 (how the bridge ships its commits) stays a separate open card. The mechanism map and the
+With `memory.shared` false (the default) the bridge does nothing: auto-memory stays machine-local, while maxine-agents still writes tier-a notes to the tracked `<repo>/.claude/memory/`, which the harness does not auto-load. `autoMemoryDirectory` cannot replace the symlink (absolute or `~/` paths only, so no repo-relative location). #197 (how the bridge ships its commits) stays a separate open card. The mechanism map and the
 revisit trigger are in `plugins/maxine-agents/memory/README.md`.
 
 ## Cross-repo promotion (LOOP14, not itself a config key)
@@ -653,7 +652,7 @@ Unlike `gate.sh`/`check-build-warnings.sh` (which resolve their OWN `swift.schem
 
 ### `swift-gates` `probes.*` (`plugins/swift-gates/defaults.json`)
 
-One "how do I find/probe X" knob per question, shared across every swift-gates component that needs the same answer (a single `probes.xcodebuildPgrep`, not three near-duplicate hardcodes) — mirrors dev-loop's own `probes.*` namespace shape (`probes.stillActionable`/`probes.buildProcess`) but is this plugin's own `defaults.json`, not dev-loop's.
+One "how do I find/probe X" knob per question, shared across every swift-gates component that needs the same answer (a single `probes.xcodebuildPgrep`, not three near-duplicate hardcodes) — mirrors maxine-agents' own `probes.*` namespace shape (`probes.stillActionable`/`probes.buildProcess`) but is this plugin's own `defaults.json`, not maxine-agents'.
 
 | Key | Type | Default | Component | Notes |
 |---|---|---|---|---|
@@ -752,8 +751,6 @@ heartbeat/plugin-infra checks; the keys those scripts read are specified above.
 
 ## See also
 
-- `docs/plans/dev-loop-plugin.md` §"The config seam" — the design that
-  motivated this contract.
 - `.claude/maxine-agents.json` — this repo's own instance (a repo that runs this plugin on itself),
   exercising `gate.test`, `kanban.repo`, `pullMode.default`, etc. as a
   live example.

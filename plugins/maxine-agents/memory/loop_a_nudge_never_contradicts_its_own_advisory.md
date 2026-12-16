@@ -5,7 +5,7 @@ metadata:
   tier: plugin
 ---
 
-**What happened.** In pull-mode, the dev-loop Stop hook blocked a stop whenever any advisory line fired. The api-backpressure probe is one of those lines. Its text says "back off NOW: drop to 1-2 concurrent", so the hook printed that advice, then refused the stop and told the session to pull another card. In one consumer, sessions already at two live agents had their stops refused seven times in 20 minutes on one day and more than six times in a row on another. Each refused stop cost a model turn and pushed toward the fan-out the advisory forbids. A declared wait (a sentinel naming the live agents and a deadline) changed nothing, because the hook never read it.
+**What happened.** In pull-mode, the maxine-agents Stop hook blocked a stop whenever any advisory line fired. The api-backpressure probe is one of those lines. Its text says "back off NOW: drop to 1-2 concurrent", so the hook printed that advice, then refused the stop and told the session to pull another card. In one consumer, sessions already at two live agents had their stops refused seven times in 20 minutes on one day and more than six times in a row on another. Each refused stop cost a model turn and pushed toward the fan-out the advisory forbids. A declared wait (a sentinel naming the live agents and a deadline) changed nothing, because the hook never read it.
 
 **The rule.** A blocking nudge must not use a signal that says *do less* as its reason to demand *more*. When the session is at the cap the advisory prints, with live, registered agents, or has a declared wait whose targets are all live, honour the stop and print why. Keep refusing for the real reasons: uncommitted work, a stalled lane, a dead or expired wait.
 

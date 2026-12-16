@@ -1,5 +1,5 @@
 #!/bin/bash
-# hook-advise.sh -- the one way a dev-loop hook tells the AGENT something without blocking.
+# hook-advise.sh -- the one way a maxine-agents hook tells the AGENT something without blocking.
 # Why: Claude never sees stderr from a hook that exits 0, and plain stdout from a PreToolUse / PostToolUse
 # hook is not added to the model's context. The documented channel is JSON on stdout, exit 0:
 #   {"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}

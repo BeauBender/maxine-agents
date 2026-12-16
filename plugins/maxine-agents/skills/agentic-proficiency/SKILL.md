@@ -71,7 +71,7 @@ repo remedies, then one paragraph on what the user is already doing well
 (the bands at 3 are real strengths — say so). Offer `--actions` for the
 full checklist and `--trend` for progress. If the user wants to track
 progress, run with `--record` (numbers only, into
-`.claude/.proficiency.jsonl`, already gitignored by dev-loop's tier-c
+`.claude/.proficiency.jsonl`, already gitignored by maxine-agents' tier-c
 patterns); the next run prints the delta, and an older-rubric row is
 compared on its own dimension subset.
 

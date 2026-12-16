@@ -87,7 +87,7 @@
 #      (fallback "opus", matching defaults.json); the escalation target is
 #      whatever this repo's config names as its top tier.
 #   4. Dropped the model-telemetry.sh source + log_escalation call --
-#      .claude/.escalations.jsonl telemetry is dev-loop's model-routing
+#      .claude/.escalations.jsonl telemetry is maxine-agents' model-routing
 #      surface (model-telemetry.sh/model-routing.sh), a separate card's
 #      scope: the orchestrator logs the escalation there itself.
 #      The AI-team V1 value-stream `escalated` mark below is that

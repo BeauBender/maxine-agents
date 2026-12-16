@@ -1,6 +1,6 @@
 ---
 name: agentic-readiness
-description: Score how ready a repository is for long-running autonomous Claude Code sessions across eight families (instructions, verification loop, deterministic enforcement, tooling, durable state, parallel isolation, git hygiene, self-improvement loop), list prioritized findings with the exact file or command that closes each gap, and track the score over time under a versioned rubric. Use this whenever the user asks if a repo is agent-ready, ready for Claude, set up for autonomous or long-running sessions, asks to audit, score, grade or improve agentic readiness, wants CLAUDE.md, AGENTS.md, hooks or rules reviewed, asks what would make sessions more reliable, or before adopting dev-loop on a new repo. Works on any git repo with no dev-loop config; read-only unless the user asks for the fixes.
+description: Score how ready a repository is for long-running autonomous Claude Code sessions across eight families (instructions, verification loop, deterministic enforcement, tooling, durable state, parallel isolation, git hygiene, self-improvement loop), list prioritized findings with the exact file or command that closes each gap, and track the score over time under a versioned rubric. Use this whenever the user asks if a repo is agent-ready, ready for Claude, set up for autonomous or long-running sessions, asks to audit, score, grade or improve agentic readiness, wants CLAUDE.md, AGENTS.md, hooks or rules reviewed, asks what would make sessions more reliable, or before adopting maxine-agents on a new repo. Works on any git repo with no maxine-agents config; read-only unless the user asks for the fixes.
 ---
 
 Measurement is the scanner's job; judgment is yours. The scanner is
@@ -39,7 +39,7 @@ H self-improvement); the rung is the first family with a gap, and that is
 where the first action belongs. D7 (a mod) is optional: it counts toward the
 score but never sets the rung or the first gap.
 
-## Step 2 — Fold in the loop-adoption probes when dev-loop is configured
+## Step 2 — Fold in the loop-adoption probes when maxine-agents is configured
 
 If `.claude/maxine-agents.json` exists the report ends with a note to also run:
 
@@ -97,7 +97,7 @@ stated reason:
   commands and watchdogs are credited as a fallback; those lines end in
   `(via pinned plugin <name>)` and the `HARNESS` notes say what resolved. A
   pin that cannot be resolved on this machine earns nothing but a
-  `claude plugin install` hint; a repo that runs dev-loop without a pin gets
+  `claude plugin install` hint; a repo that runs maxine-agents without a pin gets
   a `C7` note — there the pin is the real gap, not the hooks.
 
 ## Step 4 — Report

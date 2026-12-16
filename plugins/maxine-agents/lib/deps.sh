@@ -3,7 +3,7 @@
 # leak into the caller's shell; same convention as lib/config.sh). bash-3.2 safe: no `declare -A`,
 # no `mapfile`, no `${var^^}`, no process substitution. Vendored BYTE-IDENTICALLY into every scripted
 # plugin (tests/check-config-lib-sync.sh). Contract: docs/config-spec.md's Dependencies section.
-# The zero-dependency floor: the dev-loop CORE runs on git + bash 3.2 alone (plus the OS's own base
+# The zero-dependency floor: the maxine-agents CORE runs on git + bash 3.2 alone (plus the OS's own base
 # toolchain: sed/awk/grep/coreutils). Past it, gh, jq, node and swiftlint are DECLARED, PROBED,
 # gracefully-degrading accelerators.
 # API: devloop_probe <tool> (rc 0 iff <tool> resolves on PATH; a cached `command -v`, with a fixed
@@ -57,7 +57,7 @@ _devloop_deps_state() {
 # prints unconditionally — this repo's own scripts can't run at all
 # without them, so probing them is a formality, not a real branch point.
 devloop_deps_table() {
-    printf '%s\n' "devloop dependency tiers:"
+    printf '%s\n' "maxine-agents dependency tiers:"
     printf '%s\n' "  floor (always on):"
     printf '    %-10s %s\n' "git" "version control + the claims/worktree/config-resolution plane"
     printf '    %-10s %s\n' "bash" "every hook/script/skill (targets 3.2 -- macOS's stock shell)"

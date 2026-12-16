@@ -55,7 +55,7 @@ diff summary + the surfaces list and told to REFUTE, not summarize:
   through? Where did a second copy of an existing mechanism appear?
 - **Trust & failure surfaces** — new eval/exec of config-sourced
   strings, new fail-open paths, new state that can dirty a consumer,
-  new unbounded waits. (In dev-loop consumers this includes the MR-05
+  new unbounded waits. (In maxine-agents consumers this includes the MR-05
   eval class explicitly.)
 - **Doc/code & contract drift** — do the contracts (config spec,
   schemas, templates) still match the code the window shipped?

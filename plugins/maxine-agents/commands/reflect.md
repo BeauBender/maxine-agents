@@ -78,7 +78,7 @@ this raw data — do NOT spawn agents until the signals are in.
   review's catch rate. A rising `rework`/`design-defect` share at one
   tier, or a recurring `would_have_prevented` value, is a direct Agent
   C/D finding.
-- `cat .claude/.loop-telemetry.jsonl 2>/dev/null` — dev-loop efficiency
+- `cat .claude/.loop-telemetry.jsonl 2>/dev/null` — maxine-agents efficiency
   telemetry: gate-run duration + outcome (`test_run`, emitted by the
   stamp hook on pass AND fail), friction-event counts (`wait_on_user`,
   `permission_prompt`, `bg_resume`), and live-surfaced

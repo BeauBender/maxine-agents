@@ -1,5 +1,5 @@
 #!/bin/bash
-# scripts/loop-telemetry.sh -- dev-loop efficiency telemetry: one gitignored, append-only JSONL stream
+# scripts/loop-telemetry.sh -- maxine-agents efficiency telemetry: one gitignored, append-only JSONL stream
 # (.claude/.loop-telemetry.jsonl, one {ts, event, ...} object per line) a reflect pass reads to reason from HARD
 # DATA about loop inefficiency (test/build timing, screen-lock blocks, wait-on-user, permission prompts,
 # background-resume waits) instead of scraping git log and the transcript.

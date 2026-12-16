@@ -39,7 +39,7 @@
 #         object`), or an entry that is a symlink / not a blob. $DL_COMMITTED_ERR holds git's first
 #         fatal:/error: line (never a leading `warning:`) for the caller to quote. A caller that treated
 #         this as "no config" would let an adopted tree whose checkout deleted the config merge ungated.
-#         Deliberate: a repo that never adopted dev-loop is blocked by a git that fails at ANY step of the
+#         Deliberate: a repo that never adopted maxine-agents is blocked by a git that fails at ANY step of the
 #         read, the ref lookup included -- the same answer, but for ownership / no repository, passes.
 #         The same rules govern the ref SELECTION below: a refused ref, a failing merge-base or diff is rc
 #         2, never read as "no such ref" / "not an ancestor" / "no change" (which would let an older

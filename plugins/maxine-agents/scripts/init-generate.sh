@@ -117,7 +117,7 @@
 #   the AGENTS.md block below; anything else is refused),
 #   MIN_PLUGIN_VERSION (the repo's minimum plugin version -- a bare
 #   version for maxine-agents, or specs `maxine-agents>=0.6.0,swift-gates>=0.3.0`; written
-#   as minPluginVersion, a string for dev-loop alone, else a map per plugin; an
+#   as minPluginVersion, a string for maxine-agents alone, else a map per plugin; an
 #   unparseable spec is refused; refresh keeps the committed value)
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no ${var^^}, no process
@@ -702,7 +702,7 @@ _json_arr() {
 
 # =============================================================================
 # maxine-agents.json assembly -- "only non-default knobs". Defaults
-# mirrored from docs/config-spec.md's dev-loop defaults.json table; a knob
+# mirrored from docs/config-spec.md's maxine-agents defaults.json table; a knob
 # whose answer matches the shipped default is omitted, keeping the generated
 # file lean and letting `${PLUGIN:name}/defaults.json` keep being the single
 # source of truth for what "default" means.

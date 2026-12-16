@@ -4,7 +4,7 @@
 // Workflow tool with `scriptPath` pointing at this file and
 //
 //   args = {
-//     pluginRoot: '<the installed dev-loop root, what ${CLAUDE_PLUGIN_ROOT} resolves to>',
+//     pluginRoot: '<the installed maxine-agents root, what ${CLAUDE_PLUGIN_ROOT} resolves to>',
 //     cards: [{ id: '<card id>', brief: '<spawn-brief.sh implementer output>', model: '<tier>' }, ...],
 //     passes: ['correctness', 'security', 'spec'],   // optional; a subset of these three (default: all)
 //   }

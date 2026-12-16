@@ -2,7 +2,7 @@
 # lib/heartbeat.sh — plugin-hook liveness heartbeat.
 # SOURCED, not executed: no `set -e`/`set -u` here (it would leak into the caller's shell). bash-3.2 safe:
 # no `declare -A`, no `mapfile`, no `${var^^}`, no process substitution. Requires lib/config.sh sourced.
-# dev-loop ONLY: NOT vendored into swift-gates/swift-craft the way lib/config.sh, devloop-json.awk and
+# maxine-agents ONLY: NOT vendored into swift-gates/swift-craft the way lib/config.sh, devloop-json.awk and
 # deps.sh are (tests/check-config-lib-sync.sh does not cover it); swift-gates' hooks reach it via
 # `devloop_plugin_root maxine-agents`.
 # Call site: one line right after a hook's `devloop_enabled || exit 0`; a beat proves the HOOK ITSELF is

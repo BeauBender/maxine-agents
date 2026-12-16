@@ -1,6 +1,6 @@
 # Review contract — the multi-reviewer, proof-of-finding review
 
-The contract every dev-loop reviewer pass follows (FSD audit,
+The contract every maxine-agents reviewer pass follows (FSD audit,
 `docs/reviews/2026-09-27-fsd-audit.md`, rubric rows 3 and 4). Three narrow
 reviewers examine a change from different angles, each in a fresh context
 that never sees the author's transcript, each unable to write, approve or

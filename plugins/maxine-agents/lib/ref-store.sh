@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # lib/ref-store.sh — durable, cross-VM state on plain git refs. SOURCED, not executed: no `set -e`/`set -u` here.
-# bash-3.2 safe: no `declare -A`, no `mapfile`, no `${var^^}`, no process substitution. dev-loop-only (reached
+# bash-3.2 safe: no `declare -A`, no `mapfile`, no `${var^^}`, no process substitution. maxine-agents-only (reached
 # via `devloop_plugin_root maxine-agents`, never vendored).
 # Why: telemetry streams, cadence markers and run-state files are otherwise machine-local and gone on another VM.
 # State as a git ref pushed to origin is cross-machine, found with `ls-remote` (no checkout or pull), plain git only.

@@ -54,7 +54,7 @@ Reasons to keep:
    telemetry, not memory.
 
 With `memory.shared` false (the default) the bridge does nothing: auto-memory stays machine-local,
-while dev-loop still writes tier-a notes to the tracked `<repo>/.claude/memory/` (reflect,
+while maxine-agents still writes tier-a notes to the tracked `<repo>/.claude/memory/` (reflect,
 harvest-feedback), which the harness does not auto-load.
 
 The documented `autoMemoryDirectory` setting does not replace the symlink: the page says the value

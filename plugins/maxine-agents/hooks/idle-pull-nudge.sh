@@ -108,5 +108,5 @@ fi
 
 label=""
 if printf '%s\n' "$first" | grep -Eq '^[A-Za-z][A-Za-z0-9_-]{0,31}$'; then label=" (next: $first)"; fi
-printf 'dev-loop pull mode is on and %s card(s) are ready%s: continue the loop: rank and pull the next ready card (steps in %s/commands/orchestrate.md), no question needed.\n' "$n" "$label" "${CLAUDE_PLUGIN_ROOT:-$(cd "$_inudge_dir/.." && pwd)}" >&2
+printf 'maxine-agents pull mode is on and %s card(s) are ready%s: continue the loop: rank and pull the next ready card (steps in %s/commands/orchestrate.md), no question needed.\n' "$n" "$label" "${CLAUDE_PLUGIN_ROOT:-$(cd "$_inudge_dir/.." && pwd)}" >&2
 exit 2

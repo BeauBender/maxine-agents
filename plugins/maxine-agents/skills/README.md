@@ -1,10 +1,10 @@
-dev-loop skills (model-invocable prompt packages; each pairs a deterministic engine under
+maxine-agents skills (model-invocable prompt packages; each pairs a deterministic engine under
 `../scripts/` with a judgment layer in `SKILL.md`).
 
 - `agentic-readiness/` (LOOP76) — score a repository's readiness for long-running autonomous
   sessions: 47 criteria / 49 points across eight families that double as maturity rungs, rubric
   version 2 (harness-aware: a pinned plugin\'s hooks, skills and commands are credited; `--gate` turns the score into a CI or hook gate). `SKILL.md` runs `scripts/agentic-readiness.sh`, folds in `devloop-doctor.sh
-  --readiness` when dev-loop is configured, interprets findings against the shared catalogue
+  --readiness` when maxine-agents is configured, interprets findings against the shared catalogue
   (`../docs/agentic-mechanisms/`), and offers the follow-through (apply small actions, seed cards
   through `adopt-scan.sh --readiness`, `--record` a ledger row). `evals/evals.json` holds its three
   eval prompts. Selftest: `tests/check-agentic-readiness.sh`.
@@ -21,5 +21,4 @@ dev-loop skills (model-invocable prompt packages; each pairs a deterministic eng
   pastes it verbatim. Selftest: `tests/check-progress.sh`.
 
 Everything else on the orchestrate/plan/friction/reflect/pre-pr surface stays a command under
-`../commands/` (see `docs/plans/dev-loop-plugin.md` §Part 1 for the skill-packaging slot that is still
-open).
+`../commands/`.

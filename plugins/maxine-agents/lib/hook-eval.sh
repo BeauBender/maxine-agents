@@ -87,7 +87,7 @@ hook_git() {
 # -- for a linked worktree whose gitfile names <main>/.git/worktrees/<x> -- none at <main>. Any
 # doubt (a set GIT_* discovery variable, an unreadable gitfile, a bare repo's worktree, an odd HEAD)
 # answers "maybe" (rc 0) and the full git-backed check decides. So a repo that never adopted
-# dev-loop exits before any git call (a git that refuses it cannot block it; the gate hooks match
+# maxine-agents exits before any git call (a git that refuses it cannot block it; the gate hooks match
 # their command first, then ask this about the directory it runs in), while no .git entry -- fake, empty, broken or
 # dangling -- can make an enclosing adopted repo look unadopted. A <dir> it cannot enter or resolve
 # answers "maybe" too: the caller's own cd and git-backed check decide, and block if they cannot.
@@ -297,7 +297,7 @@ _hook_not_nested() {
 # $( )/backtick substitution (a residual: which directory such a word names is not read; the
 # substitution is out of scope). A target spelled with a backslash, a glob or a brace, an unpaired
 # quote, a $VAR the command assigns, a cd option with no directory, `cd -` or a ~user/~+/~- form
-# blocks, after the merge or create matched -- in a repo that never adopted dev-loop too. More than
+# blocks, after the merge or create matched -- in a repo that never adopted maxine-agents too. More than
 # 64 distinct targets block: they cannot all be checked in time.
 _hook_chain_names_adopted() {
     local base="$HOOK_RUN_DIR" fix

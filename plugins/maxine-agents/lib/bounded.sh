@@ -2,7 +2,7 @@
 # lib/bounded.sh -- the ONE time box for a command that may hang: a `gh` call against a remote
 # that never answers, an ssh probe, a push.
 # SOURCED, not executed: no `set -e`/`set -u` here. bash-3.2 safe, no process substitution.
-# dev-loop-only (reached cross-plugin via `devloop_plugin_root maxine-agents`).
+# maxine-agents-only (reached cross-plugin via `devloop_plugin_root maxine-agents`).
 # Why: the idiom `perl -e 'alarm N; exec @ARGV' cmd` does not bound a Go program such as gh.
 # After the exec the alarm goes to gh itself, and the Go runtime ignores SIGALRM.
 #   devloop_bounded <seconds> <cmd> [args...]; exit: the command's own, 124 on the bound,

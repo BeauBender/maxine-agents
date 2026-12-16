@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # lib/config.sh — devloop config resolver. SOURCED, not executed: no `set -e`/`set -u` (it would leak
 # into the caller's shell). bash-3.2 safe: no `declare -A`, no `mapfile`, no `${var^^}`, no process
-# substitution. Vendored BYTE-IDENTICALLY into every scripted plugin (dev-loop, swift-gates, talent-scout):
+# substitution. Vendored BYTE-IDENTICALLY into every scripted plugin (maxine-agents, swift-gates, talent-scout):
 # edit one copy, sync the rest. Contract: docs/config-spec.md.
 # Zero-dependency floor: jq is a probed accelerator, not a requirement. Every jq call lives in the
 # `devloop-jq-fastpath: BEGIN`/`END` block below (tests/check-no-system-jq.sh); without jq a hand-rolled

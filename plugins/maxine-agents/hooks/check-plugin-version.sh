@@ -51,6 +51,6 @@ if [ "${1:-}" = "--hook" ]; then
     fi
 fi
 
-echo "[dev-loop] plugin below this repo's minimum -- update before pulling or shipping work:"
+echo "[maxine-agents] plugin below this repo's minimum -- update before pulling or shipping work:"
 printf '%s\n' "$lines" | sed 's/^/  /'
 exit 0

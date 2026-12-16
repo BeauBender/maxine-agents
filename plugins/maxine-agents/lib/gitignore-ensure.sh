@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # lib/gitignore-ensure.sh — the ONE tier-c .gitignore pattern list.
 # SOURCED, not executed: no `set -e`/`set -u` here. bash-3.2 safe.
-# dev-loop-only (reached via each caller's own ../lib resolution).
+# maxine-agents-only (reached via each caller's own ../lib resolution).
 # Every path the plugin's hooks OR its command docs write under .claude/ must be gitignored in a consumer,
 # or the loop dirties the tree it runs in. scripts/init-generate.sh and scripts/adopt-apply.sh both call
 # devloop_ensure_gitignore, so the list lives here once. PATTERNS, not enumerated filenames, where a pattern

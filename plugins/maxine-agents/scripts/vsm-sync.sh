@@ -61,7 +61,7 @@ _vs_git_common() {
 }
 
 if ! _vs_enabled; then
-    _vs_say "vsm-sync: disabled (devloop off or vsm.durable=false) -- nothing to do"
+    _vs_say "vsm-sync: disabled (maxine-agents off or vsm.durable=false) -- nothing to do"
     exit 0
 fi
 

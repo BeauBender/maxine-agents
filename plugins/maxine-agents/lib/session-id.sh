@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # lib/session-id.sh — session identity for claims, telemetry, and swarm lanes.
 # SOURCED, not executed: do not add `set -e`/`set -u` here, it would leak into the caller's shell. bash-3.2 safe:
-# no `declare -A`, no `mapfile`, no `${var^^}`, no process substitution. dev-loop-only (like heartbeat.sh /
+# no `declare -A`, no `mapfile`, no `${var^^}`, no process substitution. maxine-agents-only (like heartbeat.sh /
 # jurisdiction.sh; reached via `devloop_plugin_root maxine-agents`, never vendored).
 # Why: a "<host>/<user>" identity cannot tell two concurrent sessions on one machine apart. A third component, a SESSION id, resolves in this order: MAXINE_AGENTS_SESSION_ID env (read live,
 # never cached); CLAUDE_CODE_SESSION_ID env (one id per conversation); CLAUDE_SESSION_ID env; else a minted-once
@@ -103,7 +103,7 @@ _dsid_nonce_file() {
 devloop_machine_token() {
     local f t cand dir
     if [ -z "${HOME:-}" ]; then
-        echo "devloop: no machine token readable (HOME is unset or empty); refusing to publish an identity without one" >&2
+        echo "maxine-agents: no machine token readable (HOME is unset or empty); refusing to publish an identity without one" >&2
         return 1
     fi
     # the old home folder, while it exists, keeps its token (and receives a minted one) so identity never splits
@@ -125,7 +125,7 @@ devloop_machine_token() {
         fi
     fi
     if [ -z "$t" ]; then
-        echo "devloop: no machine token readable at $f (HOME unset or unwritable, no random source, or the file is empty); refusing to publish an identity without one" >&2
+        echo "maxine-agents: no machine token readable at $f (HOME unset or unwritable, no random source, or the file is empty); refusing to publish an identity without one" >&2
         return 1
     fi
     printf '%s\n' "$t"

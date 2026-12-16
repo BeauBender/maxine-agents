@@ -1,8 +1,8 @@
 ---
-description: Diagnose a repo's dev-loop setup — verifies every config knob resolves, the gate entry point exists and runs, kanban labels are present, hooks are live, and the memory bridge is intact. Read-only; prints OK/WARN advisories. Use after /maxine-agents:init, after editing .claude/maxine-agents.json, or whenever the loop misbehaves.
+description: Diagnose a repo's maxine-agents setup — verifies every config knob resolves, the gate entry point exists and runs, kanban labels are present, hooks are live, and the memory bridge is intact. Read-only; prints OK/WARN advisories. Use after /maxine-agents:init, after editing .claude/maxine-agents.json, or whenever the loop misbehaves.
 ---
 
-You are running dev-loop's doctor. The user invoked `/maxine-agents:doctor`.
+You are running maxine-agents' doctor. The user invoked `/maxine-agents:doctor`.
 
 Run the doctor engine and relay its findings:
 

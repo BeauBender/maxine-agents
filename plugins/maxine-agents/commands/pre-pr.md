@@ -121,7 +121,7 @@ Gate passed, X review findings addressed in-scope, Y new follow-up cards
 filed, PR URL. Do not merge here — that's a separate step
 (`/maxine-agents:ship-card`'s merge, or this repo's own convention).
 
-**Periodic deeper review:** dev-loop ships this mechanism now —
+**Periodic deeper review:** maxine-agents ships this mechanism now —
 `"${CLAUDE_PLUGIN_ROOT}/scripts/cadence-due.sh" check archReview` exit 0
 means the adversarial architecture pass is due: claim the firing
 (`cadence-due.sh claim archReview`; exit 10 = another session already

@@ -2,7 +2,7 @@
 # lib/pull-mode.sh -- pull-mode precedence resolver. SOURCED, not executed: do not add `set -e`/`set -u` here
 # -- it would leak into the caller's shell (same convention as lib/config.sh / lib/jurisdiction.sh). bash-3.2
 # safe: no declare -A, no mapfile, no ${var^^}, no process substitution.
-# Single-copy (dev-loop only): unlike lib/config.sh / lib/devloop-json.awk / lib/deps.sh, NOT vendored into
+# Single-copy (maxine-agents only): unlike lib/config.sh / lib/devloop-json.awk / lib/deps.sh, NOT vendored into
 # swift-gates/swift-craft (tests/check-config-lib-sync.sh's scope is unchanged); a Stop-hook-only concern.
 # The ONE place the toggle's precedence is decided: hooks/check-still-actionable.sh (the read side) and
 # scripts/pull-mode.sh (the write side) source this file so the two cannot drift apart.

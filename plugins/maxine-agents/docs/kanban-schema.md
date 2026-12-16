@@ -1,4 +1,4 @@
-# Kanban schema — the dev-loop kanban/claims plane
+# Kanban schema — the maxine-agents kanban/claims plane
 
 The card schema, state model, and label vocabulary for `plugins/maxine-agents/scripts/`'s
 kanban + claims plane (LOOP4). Repo-specific content (capability-tier
@@ -398,7 +398,7 @@ repo-level counterpart is `minPluginVersion` in `.claude/maxine-agents.json`
 `model:` (`haiku|sonnet|opus|<topTier>`) is read by a card but **not
 resolved** by this plane — model routing (the `topTier` config knob,
 `route_model`-style complexity assessment, the orchestrator-routing
-reminder on claim) is `dev-loop`'s model-routing surface, a separate card's
+reminder on claim) is `maxine-agents`'s model-routing surface, a separate card's
 scope. This plane only stores/mirrors the field.
 
 `kind:` records where the work went. `card_kind <id>` (`kanban-lib.sh`) prints the recorded kind bare: the

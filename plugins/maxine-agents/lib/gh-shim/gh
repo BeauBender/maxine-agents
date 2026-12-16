@@ -1,6 +1,6 @@
 #!/bin/bash
 # devloop-gh-translator
-# lib/gh-shim/gh -- the dev-loop's `gh` REST front-end. Hosts that refuse every GitHub GraphQL call (Claude Code
+# lib/gh-shim/gh -- the maxine-agents' `gh` REST front-end. Hosts that refuse every GitHub GraphQL call (Claude Code
 # cloud sessions) kill `gh issue|pr|label|repo ...`; this file stands in for `gh` on PATH (lib/config.sh puts
 # lib/gh-shim first when the transport is `rest`; scripts/gh-transport.sh decides) and translates that surface
 # into REST calls through the REAL gh. bash 3.2, no process substitution, no system jq (jq runs in `gh api --jq`).

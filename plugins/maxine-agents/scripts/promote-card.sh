@@ -1,6 +1,6 @@
 #!/bin/bash
 # scripts/promote-card.sh -- promote a consumer repo's local candidate:plugin-labeled Issue into a real card on the
-# plugin (target) repo, with provenance + a cross-repo dedup guard (docs/plans/dev-loop-plugin.md, "3. Promotion").
+# plugin (target) repo, with provenance + a cross-repo dedup guard.
 # Usage: promote-card.sh <LOCAL-ID> [--file <generalized.md>] [--to owner/repo] [--force]
 #   LOCAL-ID the consumer's own card id (its Issue's id:<LOCAL-ID> label); must carry candidate:plugin unless --force.
 #   --file   the GENERALIZED card body (omitted => a verbatim copy of the Issue body).  --to  the target owner/repo, overriding promotion.repo; neither set => stop.

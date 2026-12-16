@@ -2,7 +2,7 @@
 # lib/plugin-version.sh -- installed plugin version + minimum-version checks. SOURCED, not executed: do not
 # add `set -e`/`set -u` here -- it would leak into the caller's shell. bash-3.2 safe: no declare -A, no
 # mapfile, no ${var^^}, no process substitution. Needs lib/config.sh (sourced below when its functions are
-# not already defined). dev-loop only (not vendored).
+# not already defined). maxine-agents only (not vendored).
 # A card (front-matter `minPlugin:` / Issues label `min:<spec>`) or a repo (`minPluginVersion` in
 # .claude/maxine-agents.json) can name the minimum plugin version it needs. A running session does not pick up an
 # update by itself: `claude plugin update <plugin>@<marketplace>` fetches it and `/reload-plugins` loads it.

@@ -56,7 +56,7 @@ Nothing per-review goes before the preamble. `/maxine-agents:review` step 3 has 
 A repo's own specialized reviewer (an error-handling-heavy diff to a silent-failure-focused reviewer, a
 test-heavy diff to a test-coverage-focused reviewer) runs in addition to the panel, never instead of it.
 For a diff that crosses a module boundary or touches a composition root or shared abstraction, run the
-structural reviewer dev-loop ships — `/maxine-agents:arch-review` scoped to that concern (or a repo's own
+structural reviewer maxine-agents ships — `/maxine-agents:arch-review` scoped to that concern (or a repo's own
 structural reviewer where one exists) — it judges structural fit, which a defect-focused reviewer does
 not; the full windowed pass also fires on its own cadence (`cadence.archReview.*`, see the cadence checks
 in `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/pull-and-cadence.md`). The specialized reviewers augment your
