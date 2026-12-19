@@ -1,16 +1,15 @@
 # shellcheck shell=bash
-# lib/pull-mode.sh -- pull-mode precedence resolver. SOURCED, not executed: do not add `set -e`/`set -u` here
-# -- it would leak into the caller's shell (same convention as lib/config.sh / lib/jurisdiction.sh). bash-3.2
-# safe: no declare -A, no mapfile, no ${var^^}, no process substitution.
-# Single-copy (maxine-agents only): unlike lib/config.sh / lib/devloop-json.awk / lib/deps.sh, NOT vendored into
-# swift-gates/swift-craft (tests/check-config-lib-sync.sh's scope is unchanged); a Stop-hook-only concern.
+# lib/pull-mode.sh -- pull-mode precedence resolver. SOURCED, not executed: no `set -e`/`set -u` here (they would leak
+# into the caller's shell). bash-3.2 safe. Single-copy: maxine-agents only, not vendored into swift-gates/swift-craft.
 # The ONE place the toggle's precedence is decided: hooks/check-still-actionable.sh (the read side) and
 # scripts/pull-mode.sh (the write side) source this file so the two cannot drift apart.
 # Precedence: <repo_root>/.claude/.pull-mode (gitignored per-machine state file, first line, whitespace-
 # stripped) -> pullMode.default (defaults.json ships "off") -> the literal "off" floor. A state file that
 # EXISTS but strips to empty lands on the "off" floor, not on the config default.
-# Public API (contracts above each definition): devloop_pull_mode_state_file, devloop_pull_mode_effective,
-# devloop_pull_mode_merge.
+# An on also arms a marker under .git (devloop_pull_mode_marker): while it exists, an off that carries no proof line
+# (`by: owner` or `by: drained`, written only by scripts/pull-mode.sh) is not trusted by any reader here.
+# Public API (contracts above each): devloop_pull_mode_state_file, devloop_pull_mode_marker, devloop_pull_mode_effective,
+# devloop_pull_mode_merge, devloop_pull_mode_scope_valid, devloop_pull_mode_run_scope, devloop_pull_mode_in_scope.
 
 if [ -n "${__MAXINE_AGENTS_PULL_MODE_SH_SOURCED:-}" ]; then return 0 2>/dev/null || true; fi
 __MAXINE_AGENTS_PULL_MODE_SH_SOURCED=1
@@ -30,19 +29,43 @@ devloop_pull_mode_state_file() {
     printf '%s/.claude/.pull-mode\n' "$root"
 }
 
+# devloop_pull_mode_marker [<repo_root>] -- echo the armed marker's path, <repo_root>/.git/maxine-agents/pull-mode-armed.
+# Under .git, so no branch can plant or track it. Non-zero rc and no output when <repo_root>/.git is not a directory.
+devloop_pull_mode_marker() {
+    local root="${1:-}"
+    [ -n "$root" ] || root=$(_devloop_repo_root 2>/dev/null)
+    [ -n "$root" ] && [ -d "$root/.git" ] || return 1
+    printf '%s/.git/maxine-agents/pull-mode-armed\n' "$root"
+}
+
+# _devloop_pm_unproven <state file> <marker> -- rc 0 iff the marker exists and the state file is missing, or its first
+# line is not on and none of its lines 2-4 is `by: owner` or `by: drained`
+_devloop_pm_unproven() {
+    [ -f "$2" ] || return 1
+    [ -f "$1" ] || return 0
+    [ "$(head -1 "$1" 2>/dev/null | tr -d '[:space:]')" != on ] || return 1
+    ! sed -n '2,4p' "$1" 2>/dev/null | grep -qxE 'by: (owner|drained)'
+}
+
 # devloop_pull_mode_effective [<repo_root>] -- echo "<mode> <source>" (one line; both single tokens). mode is whatever the winning
-# source says, not validated (callers branch on = "on"); source is state-file, config-default, or built-in (the "off" floor).
-# Always echoes and returns 0; an unresolvable repo_root reports "off built-in". A session-scoped "on" (a `scope: session`
-# line, written by `pull-mode.sh on --session`) is "on" only for the session id the file records and "off state-file" for
-# any other session, or when this process has no explicit session id (fail toward not nudging).
+# source says, not validated (callers branch on = "on"); source is state-file, config-default, built-in (the "off" floor), or
+# unproven-off (an off with no proof line over an armed on: the marker's on stands). Always echoes and returns 0; an
+# unresolvable repo_root reports "off built-in". A session-scoped "on" (a `scope: session` line, written by `pull-mode.sh on
+# --session`, in the state file or the marker) is "on" only for the session id it records; for any other session, or when
+# this process has no explicit session id, the state file decides with the on read as off (fail toward not nudging).
 devloop_pull_mode_effective() {
-    local root="${1:-}" f pm
+    local root="${1:-}" f pm m
     [ -n "$root" ] || root=$(_devloop_repo_root 2>/dev/null)
     if [ -z "$root" ]; then
         printf 'off built-in\n'
         return 0
     fi
     f="$root/.claude/.pull-mode"
+    m=$(devloop_pull_mode_marker "$root") || m=""
+    if [ -n "$m" ] && _devloop_pm_unproven "$f" "$m" && ! _devloop_pm_scoped_elsewhere "$m"; then
+        printf 'on unproven-off\n'
+        return 0
+    fi
     if [ -f "$f" ]; then
         pm=$(head -1 "$f" 2>/dev/null | tr -d '[:space:]')
         if [ -n "$pm" ]; then
@@ -98,6 +121,49 @@ _devloop_pm_scoped_elsewhere() {
     [ "$(devloop_session_id)" != "$owner" ]
 }
 
+# devloop_pull_mode_scope_valid <items> -- rc 0 iff <items> holds at least one whitespace-separated item and each is a card
+# id ([A-Z][A-Z0-9]*-?[0-9]+) or epic:<name> (name: [A-Za-z0-9._-]+). The grammar of a run scope (`run-scope:` line).
+devloop_pull_mode_scope_valid() {
+    [ -n "$(printf '%s' "$1" | tr -d ' \t\n')" ] || return 1
+    ! printf '%s\n' "$1" | tr ' \t' '\n\n' | grep -v '^$' \
+        | LC_ALL=C grep -Evxq '[A-Z][A-Z0-9]*-?[0-9]+|epic:[A-Za-z0-9._-]+'
+}
+
+# devloop_pull_mode_run_scope [<repo_root>] -- echo the run scope of the effective on (the `run-scope: <items>` line that
+# `pull-mode.sh on --session --scope` writes after lines 2-4 of the state file and the armed marker), one space-separated
+# line. Empty when the effective mode is not on, the on carries no such line, or the line fails
+# devloop_pull_mode_scope_valid: every ready card then counts.
+devloop_pull_mode_run_scope() {
+    local root="${1:-}" f items
+    [ -n "$root" ] || root=$(_devloop_repo_root 2>/dev/null)
+    [ -n "$root" ] || return 0
+    case "$(devloop_pull_mode_effective "$root")" in
+        ("on state-file") f="$root/.claude/.pull-mode" ;;
+        ("on unproven-off") f=$(devloop_pull_mode_marker "$root") || return 0 ;;
+        (*) return 0 ;;
+    esac
+    items=$(sed -n 's/^run-scope: //p' "$f" 2>/dev/null | head -n 1)
+    devloop_pull_mode_scope_valid "$items" || return 0
+    printf '%s\n' "$items" | tr -s ' \t' '  ' | sed 's/^ //; s/ $//'
+}
+
+# devloop_pull_mode_in_scope <scope> <ids> [<card lines>] -- echo the <ids> (space- or newline-separated) that are in
+# <scope>, space-separated, in order: an id the scope lists, or one whose epic, from the `<id> <epic|-> ...` card lines
+# (`swarm-scheduler.sh cards`), the scope names as epic:<epic>. An empty scope keeps every id.
+devloop_pull_mode_in_scope() {
+    printf '%s\n' "${3:-}" | LC_ALL=C awk -v scope=" $1 " -v ids="$(printf '%s' "$2" | tr '\n\t' '  ')" '
+        { if ($1 != "") ep[$1] = $2 }
+        END {
+            n = split(ids, a, /[ \t\n]+/); out = ""
+            for (i = 1; i <= n; i++) {
+                if (a[i] == "") continue
+                if (scope == "  " || index(scope, " " a[i] " ") || ((a[i] in ep) && ep[a[i]] != "-" && index(scope, " epic:" ep[a[i]] " ")))
+                    out = out (out == "" ? "" : " ") a[i]
+            }
+            print out
+        }'
+}
+
 # _devloop_pm_token <text> -- "on" for exactly on, else "off" (callers branch on = "on").
 _devloop_pm_token() { if [ "$1" = "on" ]; then printf 'on'; else printf 'off'; fi; }
 
@@ -105,10 +171,11 @@ _devloop_pm_token() { if [ "$1" = "on" ]; then printf 'on'; else printf 'off'; f
 # DL_RISK_FROM_COMMITTED=1). The state file is read only in the MAIN worktree from a fresh root, and trusted only when nothing a
 # checked-out branch controls could have put it there (_devloop_pm_state_trusted); with no state file pullMode.default is read
 # STRICT from the default branch's committed config. Echoes "<modes> <source>": <modes> is "on", "off", or "off,on" when the
-# state file is present but untrusted (not read; the caller judges by the STRICTER cap); source is state-file, config-default,
-# built-in or untrusted-state-file. rc 2, no output: the committed pullMode.default could not be read.
+# state file is present but untrusted (not read; the caller judges by the STRICTER cap) or is an off with no proof over an
+# armed on; source is state-file, config-default, built-in, untrusted-state-file or unproven-off. rc 2, no output: the
+# committed pullMode.default could not be read.
 devloop_pull_mode_merge() {
-    local gc root f pm dm rc
+    local gc root f pm dm rc m
     if ! command -v devloop_committed_config_strict >/dev/null 2>&1; then
         # shellcheck source=/dev/null
         . "$_pm_lib_dir/committed-config.sh"
@@ -122,6 +189,11 @@ devloop_pull_mode_merge() {
         return 0
     fi
     f="$root/.claude/.pull-mode"
+    m=$(devloop_pull_mode_marker "$root") || m=""
+    if [ -n "$m" ] && _devloop_pm_unproven "$f" "$m"; then
+        printf 'off,on unproven-off\n'
+        return 0
+    fi
     if [ ! -e "$f" ] && [ ! -L "$f" ]; then
         dm=$(devloop_committed_config_strict pullMode.default ""); rc=$?
         [ "$rc" -ne 2 ] || return 2

@@ -364,9 +364,14 @@ _issues_fetch() {
 }
 
 # _issues_label_value <csv> <key> -- every value of `<key>:<value>` labels
-# in a comma-separated label list, one per line.
+# in a comma-separated label list, one per line. Builtins only: the ready scan calls it several times per card.
 _issues_label_value() {
-    printf '%s\n' "$1" | tr ',' '\n' | sed -n "s/^${2}://p"
+    local rest="$1," item
+    while [ -n "$rest" ]; do
+        item=${rest%%,*}
+        rest=${rest#*,}
+        case "$item" in "$2":*) printf '%s\n' "${item#"$2":}" ;; esac
+    done
 }
 
 # _issues_all_card_ids -- every id:<ID> label value across the WHOLE tracker,
@@ -443,10 +448,15 @@ issues_card_min_lines() {
 issues_list_ready() {
     local snapshot done_ids labels id spec lbl verdict backlog_out reqs_out
     snapshot=$(_issues_fetch) || return 1
-    done_ids=$(printf '%s\n' "$snapshot" | sed -n $'s/^done\t//p' \
-        | while IFS= read -r labels; do _issues_label_value "$labels" id | head -1; done)
+    # each done card's first id: value, in one process
+    done_ids=$(printf '%s\n' "$snapshot" | awk 'index($0, "done\t") == 1 {
+        n = split(substr($0, 6), l, ",")
+        for (i = 1; i <= n; i++) if (index(l[i], "id:") == 1) { print substr(l[i], 4); break }
+    }')
     backlog_out=$(printf '%s\n' "$snapshot" | sed -n $'s/^backlog\t//p')
     {
+        # in this pipeline's subshell, so the table ends with the scan
+        _kanban_ref_table_load
         while IFS= read -r labels; do
             [ -n "$labels" ] || continue
             verdict=$(issues_card_ready_verdict "$labels" "$done_ids")

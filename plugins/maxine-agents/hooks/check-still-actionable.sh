@@ -14,16 +14,18 @@ set -uo pipefail
 # Continuation-nudge half, pull-mode gated (off by default). Precedence: .claude/.pull-mode (gitignored
 # per-machine state file, first line) -> pullMode.default config (default "off") -> "off".
 #   - off: safety-half state is still reported (stderr), but the hook NEVER blocks Stop or nudges.
-#   - on: if there is uncommitted work OR any probe produced an advisory line, BLOCK the stop (exit 2) with
-#     a continuation nudge; otherwise exit 0. A clean tree with no stalled lane is honoured at the
-#     concurrency cap (backpressure + probes.apiThrottleCap live spawns) or on a declared live wait in
-#     pullMode.waitSentinel; see the stop-reason block below.
+#   - on: if there is uncommitted work OR any probe produced an advisory line OR a card in the run scope that
+#     swarm-scheduler.sh next would spawn, BLOCK the stop (exit 2) with a continuation nudge; otherwise exit 0.
+#     A clean tree with no stalled lane is honoured at the concurrency cap (backpressure + probes.apiThrottleCap
+#     live spawns) or on a declared live wait in pullMode.waitSentinel; see the stop-reason block below.
+#     A stop whose only reason is a ready card is refused the first time even with a live wait; the idle
+#     re-stop after it is allowed, because the wait is a wake source.
 # Worktree branches holding commits that are not on the remote are listed on every Stop ("unpushed:
 # <branch> +N"). In pull-mode=on they count like uncommitted work: the stop is refused (same
 # pullMode.maxRefusalsPerTurn cap, never an idle re-stop) until `branch-push.sh final --worktrees`
 # published them or the owner lists them in branchPush.localOnly. Pull-mode off: the lines only.
-# Held claims are visibility only: uncommitted work and probe output are the two signals that can force a
-# continuation in pull-mode=on.
+# Held claims are visibility only: uncommitted work, unpushed branches, probe output and a ready card are the
+# signals that can force a continuation in pull-mode=on.
 
 _csa_dir=$(cd "$(dirname "$0")" && pwd)
 # printed recovery commands name this absolute root: ${CLAUDE_PLUGIN_ROOT} is unset in the Bash tool that runs them
@@ -42,6 +44,8 @@ _csa_root=$(cd "$_csa_dir/.." && pwd)
 . "$_csa_dir/../lib/claims-summary.sh"
 # shellcheck source=/dev/null
 . "$_csa_dir/../lib/plugin-version.sh"   # the repo minimum is repeated while unmet
+# shellcheck source=/dev/null
+. "$_csa_dir/../lib/owner-rows.sh"
 
 devloop_enabled || exit 0
 devloop_heartbeat "check-still-actionable.sh"
@@ -255,10 +259,24 @@ _csa_min_lines=$(devloop_repo_min_unmet 2>/dev/null) || _csa_min_lines=""
 # never drift apart. See that file for the exact precedence contract.
 _csa_pm=$(devloop_pull_mode_effective "$repo_root")
 pull_mode="${_csa_pm%% *}"
+# An off with no proof line over an armed on reads as on (lib/pull-mode.sh): said in the report, recorded once per Stop.
+_csa_unproven=0
+if [ "${_csa_pm#* }" = unproven-off ]; then
+    _csa_unproven=1
+    if [ -f "$_csa_dir/../scripts/loop-telemetry.sh" ]; then
+        # shellcheck source=/dev/null
+        ( . "$_csa_dir/../scripts/loop-telemetry.sh" && emit pull_mode_unproven_off ) >/dev/null 2>&1 || true
+    fi
+fi
 
+_csa_rd_done=0; _csa_ready_ids=""; _csa_hold=""; _csa_ready_note="" # set by _csa_ready_read
 report_state() {
     {
         echo "[check-still-actionable] state (pull-mode=$pull_mode):"
+        if [ "$_csa_unproven" -eq 1 ]; then
+            echo "  - an off without proof was ignored: the state file says off with no by: owner or by: drained line, over an armed on."
+            echo "    To stop, the owner types /maxine-agents:pull off, or run \"$_csa_root/scripts/pull-mode.sh\" off once the loop is drained."
+        fi
         if [ "$has_uncommitted" -eq 1 ]; then
             echo "  - uncommitted work in $repo_root:"
             printf '%s\n' "$uncommitted" | sed 's/^/      /'
@@ -297,35 +315,16 @@ report_state() {
             echo "  - plugin below this repo's minimum (update before pulling; PR create/merge are blocked until then):"
             printf '%s\n' "$_csa_min_lines" | sed '/^$/d; s/^/      /'
         fi
+        [ -z "$_csa_hold" ] || echo "  - the scheduler holds: ${_csa_hold#\# hold: } (no card can start now)"
+        [ -z "$_csa_ready_note" ] || echo "  - $_csa_ready_note"
     } >&2
 }
 
 # --- the owner rejected a tool call or interrupted ----------------------------
 # Runs before the unwatched-spawn refusal (stops are honoured there too), only when pull mode
-# is on or that refusal would fire.
-# Honoured until the owner's next message; only top-level fields of parsed main-thread rows count.
-# Fields (887 transcripts): toolDenialKind "user-rejected" + toolUseResult (5 rows, all subagent; main
-# thread per client code); interruptedMessageId (2). Owner: origin.kind human (105 + 24 attachments), or
-# an origin-less string row (a slash command, 26). UNSUPPORTED: an interrupt with no message id, a rejection
-# with a typed reason. No jq, a bad row, or no owner message in the last 16 MB: no owner stop is detected.
-_csa_owner_stop() {
-    [ -f "$_csa_transcript" ] && [ -r "$_csa_transcript" ] || return 1
-    local cut=""
-    [ "$(wc -c < "$_csa_transcript")" -le 16777216 ] || cut=1d # the first row of the tail is cut
-# devloop-jq-fastpath: BEGIN -- accelerator-tier: transcript JSONL, not config; without jq, as before
-    command -v jq >/dev/null 2>&1 || return 1
-    tail -c 16777216 "$_csa_transcript" | LC_ALL=C sed "$cut" | jq -nRe '
-        reduce (inputs | fromjson) as $r (null; . as $was | $r |
-            if .isSidechain == true then $was
-            elif .type == "user" and ((.interruptedMessageId | type) == "string"
-                or (.toolDenialKind == "user-rejected" and .toolUseResult == "User rejected tool use"))
-            then (if $was then "stop" else null end)
-            elif (.type == "user" and (.origin.kind == "human" or (.origin == null and .isMeta != true
-                    and .isCompactSummary != true and (.message.content | type) == "string")))
-                or (.type == "attachment" and .attachment.origin.kind == "human")
-            then "owner" else $was end) | . == "stop"' >/dev/null 2>&1
-# devloop-jq-fastpath: END
-}
+# is on or that refusal would fire. Honoured until the owner's next message; the row reader and
+# its supported shapes live in lib/owner-rows.sh.
+_csa_owner_stop() { devloop_owner_stop "$_csa_transcript"; }
 if { [ "$pull_mode" = "on" ] || [ -n "$_csa_wd_lines" ]; } && _csa_owner_stop; then
     report_state
     echo "[check-still-actionable] stop honoured: the owner rejected a tool call or interrupted; wait for the owner's next message" >&2
@@ -487,25 +486,88 @@ if [ "$has_uncommitted" -eq 0 ] && [ "$_csa_lane_stalled" -eq 0 ] && [ "$has_unp
     fi
 fi
 
+# --- startable work: the cards swarm-scheduler.sh next would spawn ---------------
+# Read at most once per Stop, and only where it is used: when nothing above refuses the stop (then an in-scope
+# `spawn` line refuses it, as an advisory line would), for the refusal nudge (a `# hold:` line means no card
+# can start, so the nudge names lane work instead), and for the refusal cap's message. A run scope
+# (devloop_pull_mode_run_scope) goes to the scheduler as `next --only`, so a card outside it neither spawns nor
+# takes a slot. One 20 s box holds the scheduler and the ready list's own exit (next exits 0 when that read fails;
+# read alongside it, and left to the box's group kill at a hold). A timeout or a failed read gives no ready signal
+# and one report line, so it never refuses a stop by itself; a hold wins over any spawn line.
+_csa_ready_box() { # <scripts dir> <run scope> -- the fixed reads above, in one bounded process
+    devloop_bounded 20 /bin/bash -c '
+        "$1/claim-card.sh" ready >/dev/null 2>&1 </dev/null &
+        r=$!
+        if [ -n "$2" ]; then o=$("$1/swarm-scheduler.sh" next --only "$2" 2>/dev/null) || exit 3
+        else o=$("$1/swarm-scheduler.sh" next 2>/dev/null) || exit 3; fi
+        printf "%s\n" "$o"
+        printf "%s\n" "$o" | grep -q "^# hold:" && exit 0
+        wait "$r" || exit 4' _ "$1" "$2" </dev/null 2>/dev/null
+}
+_csa_ready_read() {
+    local out rc=0 scope
+    [ "$_csa_rd_done" -eq 0 ] || return 0
+    _csa_rd_done=1
+    [ -f "$_csa_dir/../scripts/swarm-scheduler.sh" ] || return 0
+    command -v devloop_bounded >/dev/null 2>&1 || . "$_csa_dir/../lib/bounded.sh"
+    scope=$(devloop_pull_mode_run_scope "$repo_root" 2>/dev/null) || scope=""
+    out=$(_csa_ready_box "$_csa_dir/../scripts" "$scope") || rc=$?
+    case "$rc" in
+        0) ;;
+        124) _csa_ready_note="the ready list could not be read (swarm-scheduler.sh next and claim-card.sh ready took over 20s): no card counted" ;;
+        3) _csa_ready_note="the ready list could not be read (swarm-scheduler.sh next failed): no card counted" ;;
+        4) _csa_ready_note="the ready list could not be read (claim-card.sh ready failed): no card counted" ;;
+        *) _csa_ready_note="the ready list could not be read (exit $rc): no card counted" ;;
+    esac
+    [ "$rc" -eq 0 ] || return 0
+    printf '%s\n' "$out" | grep -q '^# scope:' \
+        && _csa_ready_note="the card epics could not be read (swarm-scheduler.sh next --only): only the ids the run scope lists count"
+    _csa_hold=$(printf '%s\n' "$out" | grep '^# hold:' | head -n 1)
+    [ -z "$_csa_hold" ] || return 0
+    _csa_ready_ids=$(printf '%s\n' "$out" | sed -n 's/^spawn \([^ ]*\).*/\1/p' | tr '\n' ' ' | sed 's/ $//')
+}
+_csa_lane_work() { # the lanes and queued merges waiting on the orchestrator, one line each
+    local l c s
+    "$_csa_dir/../scripts/swarm-lane.sh" list 2>/dev/null </dev/null | while IFS= read -r l; do
+        c=$(printf '%s' "$l" | LC_ALL=C sed -n 's/.*"card":"\([^"]*\)".*/\1/p')
+        s=$(printf '%s' "$l" | LC_ALL=C sed -n 's/.*"state":"\([^"]*\)".*/\1/p')
+        case "$s" in
+            (reviewing|queued|rework|conflict|ci-wait|human-gate) [ -z "$s" ] || [ -z "$c" ] || printf 'lane %s (%s)\n' "$c" "$s" ;;
+        esac
+    done
+    command -v devloop_bounded >/dev/null 2>&1 || . "$_csa_dir/../lib/bounded.sh"
+    devloop_bounded 10 "$_csa_dir/../scripts/merge-queue.sh" status 2>/dev/null </dev/null | sed -n 's/^  \(.*\)/merge queue: \1/p'
+}
+has_ready=0
+if [ "$has_uncommitted" -eq 0 ] && [ "$has_advisory" -eq 0 ] && [ "$has_unpushed" -eq 0 ]; then
+    _csa_ready_read
+    [ -z "$_csa_ready_ids" ] || has_ready=1
+fi
+
 # --- bound the refusals of one turn -----------------------------------------
 # Pull-mode refuses a stop while work is ready. Unbounded, that traps a model
 # that has nothing to do (dozens of refusals, each reprinting the nudge) or one
 # that makes a single tool call per round (refused forever). Two rules, only on
-# the paths that would REFUSE (uncommitted work or an advisory line), and only
-# ever turning a refusal into an allow:
+# the paths that would REFUSE (uncommitted work, an advisory line, an unpushed
+# branch or a ready card), and only ever turning a refusal into an allow:
 #  IDLE re-stop: the payload's stop_hook_active is true (this stop follows a
 #    Stop-hook refusal in the same turn) AND the transcript shows no tool_use
-#    after the last refusal feedback record -> one short line, stop allowed.
-#    Background agents and a declared wait are how an idle session is
-#    woken. stop_hook_active=true alone never lets a stop through: a productive
+#    after the last refusal feedback record. Allowed (one short line) only when
+#    something will wake the session (_csa_wake_source): a live spawn of this
+#    session, a background task it started that has not ended, or a live
+#    declared wait. With nothing to wake it the stop is refused and counted,
+#    unless the cap below cannot end the turn (it is 0, or the count cannot be
+#    saved): then it is allowed, so a session is never refused without bound.
+#    stop_hook_active=true alone never lets a stop through: a productive
 #    re-stop (a tool call since the refusal) is refused. Uncommitted
 #    work is never an idle re-stop.
 #  CAP: pullMode.maxRefusalsPerTurn (default 30; 0 disables) refusals in one
-#    turn -> that stop is allowed, with a line saying so. Refusals are counted
-#    in .claude/.stop-refusals.log ("<session> <n>", one line, per machine,
-#    gitignored like the other state files); a stop whose stop_hook_active is
-#    not true begins a new turn and restarts the count. An allowed stop
-#    zeroes it.
+#    turn -> that stop is allowed, with one line listing the work left behind
+#    and one stop_refusal_cap telemetry event naming it. Refusals are counted
+#    in .claude/.stop-refusals.log ("<session> <n>", one line per session, at
+#    most 50, per machine, gitignored like the other state files), rewritten
+#    through a temp file under .git and mv; a stop whose stop_hook_active is not true
+#    begins a new turn and restarts the count. An allowed stop zeroes it.
 # The refusal feedback record is found by the first line the refusal prints
 # (_csa_refusal_tag), whole-file and fixed-string; a "stop honoured" line that
 # shares the prefix is not a refusal. A missing, unreadable or marker-less
@@ -517,15 +579,30 @@ _csa_max=$(devloop_config pullMode.maxRefusalsPerTurn 30 2>/dev/null || true)
 case "$_csa_max" in ''|*[!0-9]*) _csa_max=30 ;; esac
 _csa_nref=0
 if [ "$_csa_hook_active" = "true" ] && [ -f "$_csa_refusal_log" ] && [ ! -L "$_csa_refusal_log" ]; then
-    _csa_ref_line=$(head -n 1 "$_csa_refusal_log" 2>/dev/null || true)
-    if [ "${_csa_ref_line%% *}" = "${_csa_sess:--}" ]; then
-        _csa_nref="${_csa_ref_line#* }"
-        case "$_csa_nref" in ''|*[!0-9]*) _csa_nref=0 ;; esac
-    fi
+    _csa_nref=$(LC_ALL=C awk -v s="${_csa_sess:--}" '$1 == s { n = $2 } END { print n }' "$_csa_refusal_log" 2>/dev/null || true)
+    case "$_csa_nref" in ''|*[!0-9]*) _csa_nref=0 ;; esac
 fi
-_csa_refusals_write() { # <n> -- best effort; never fails the hook
-    [ -d "$repo_root/.claude" ] || return 0
-    printf '%s %s\n' "${_csa_sess:--}" "$1" > "$_csa_refusal_log" 2>/dev/null || true
+_csa_refusals_lines() { # <n> -- the other sessions' lines (the newest 49) and this session's
+    if [ -f "$_csa_refusal_log" ]; then LC_ALL=C awk -v s="${_csa_sess:--}" '$1 != s' "$_csa_refusal_log" | tail -n 49; fi
+    printf '%s %s\n' "${_csa_sess:--}" "$1"
+}
+_csa_refusals_write() { # <n> -- this session's line; rc 1 when the count cannot be saved (a link, a non-file, unwritable).
+    # The temp file lives under .git/maxine-agents (same filesystem, so the mv is atomic, and never in the tree); with
+    # no .git directory the log is rewritten in place.
+    local t d="$repo_root/.git/maxine-agents" lines
+    [ -d "$repo_root/.claude" ] && [ ! -L "$_csa_refusal_log" ] || return 1
+    [ ! -e "$_csa_refusal_log" ] || { [ -f "$_csa_refusal_log" ] && [ -r "$_csa_refusal_log" ] && [ -w "$_csa_refusal_log" ]; } || return 1
+    if [ ! -d "$repo_root/.git" ] || [ -L "$repo_root/.git" ]; then
+        lines=$(_csa_refusals_lines "$1") || return 1
+        { printf '%s\n' "$lines" > "$_csa_refusal_log"; } 2>/dev/null
+        return
+    fi
+    mkdir -p "$d" 2>/dev/null && t=$(mktemp "$d/stop-refusals.XXXXXX" 2>/dev/null) || return 1
+    if _csa_refusals_lines "$1" > "$t" 2>/dev/null && [ ! -L "$_csa_refusal_log" ] && mv -f "$t" "$_csa_refusal_log" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$t" 2>/dev/null
+    return 1
 }
 _csa_refusal_cap_hit() { # 0 when this turn has used up its refusals
     [ "$_csa_max" -ge 1 ] && [ "$_csa_nref" -ge "$_csa_max" ]
@@ -540,18 +617,54 @@ _csa_idle_restop() { # 0 when this stop is an idle re-stop (see above)
     case "$last" in ''|*[!0-9]*) return 1 ;; esac
     awk -v s="$last" 'NR > s && /"type" *: *"tool_use"/ { f = 1; exit } END { exit f ? 1 : 0 }' "$_csa_transcript" 2>/dev/null
 }
-if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_unpushed" -eq 1 ]; then
+_csa_wake=""
+_csa_wake_source() { # 0 when something will wake an idle session; _csa_wake names it
+    local ids
+    ids=$(_csa_live_spawns | tr '\n' ' ' | sed 's/ $//')
+    if [ -n "$ids" ]; then _csa_wake="a live spawn of this session ($ids)"; return 0; fi
+    if devloop_background_job_running "$_csa_transcript"; then _csa_wake="a background task of this session that has not ended"; return 0; fi
+    if _csa_declared_wait; then _csa_wake="$_csa_wait_reason"; return 0; fi
+    return 1
+}
+_csa_idle_refused=0
+if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_unpushed" -eq 1 ] || [ "$has_ready" -eq 1 ]; then
     if _csa_refusal_cap_hit; then
         _csa_refusals_write 0
-        echo "[check-still-actionable] stop allowed: pullMode.maxRefusalsPerTurn=$_csa_max reached ($_csa_nref refusals this turn); work may still be ready" >&2
+        _csa_ready_read
+        _csa_lw=$(_csa_lane_work)
+        report_state
+        # every reason this turn's refusals had, one item each
+        _csa_left=$( {
+            [ "$has_uncommitted" -eq 0 ] || echo "uncommitted work ($(printf '%s\n' "$uncommitted" | grep -c .) path(s))"
+            printf '%s\n' "$_csa_unpushed_lines"
+            [ "$has_advisory" -eq 0 ] || printf '%s\n' "$advisory_lines" | sed 's/^[[:space:]]*/advisory: /'
+            [ -z "$_csa_ready_ids" ] || echo "ready: $_csa_ready_ids"
+            printf '%s\n' "$_csa_lw"
+        } | grep -v '^[[:space:]]*$' | grep -v '^advisory: $' | tr '\n' ';' | sed 's/;$//; s/;/; /g')
+        if [ -f "$_csa_dir/../scripts/loop-telemetry.sh" ]; then
+            # shellcheck source=/dev/null
+            ( . "$_csa_dir/../scripts/loop-telemetry.sh" && emit stop_refusal_cap "refusals=$_csa_nref" \
+                "cards=$(printf '%s' "$_csa_ready_ids" | tr ' ' ',')" \
+                "lanes=$(printf '%s\n' "$_csa_lw" | sed -n 's/^lane \([^ ]*\) .*/\1/p; s/^merge queue: \([^ ]*\).*/\1/p' | tr '\n' ',' | sed 's/,$//')" \
+            ) >/dev/null 2>&1 || true
+        fi
+        echo "[check-still-actionable] stop allowed: pullMode.maxRefusalsPerTurn=$_csa_max reached ($_csa_nref refusals this turn); work left behind: ${_csa_left:-see the state above}${_csa_ready_note:+ ($_csa_ready_note)}" >&2
         exit 0
     fi
     if _csa_idle_restop; then
-        _csa_refusals_write 0
-        echo "[check-still-actionable] stop allowed: idle re-stop (no tool call since the last refusal); background agents or a declared wait wake the session" >&2
-        exit 0
+        if _csa_wake_source; then
+            _csa_refusals_write 0
+            echo "[check-still-actionable] stop allowed: idle re-stop (no tool call since the last refusal); $_csa_wake wakes the session" >&2
+            exit 0
+        fi
+        if [ "$_csa_max" -eq 0 ] || ! _csa_refusals_write $((_csa_nref + 1)); then
+            echo "[check-still-actionable] stop allowed: idle re-stop with nothing to wake the session, but the refusal cap cannot end this turn (pullMode.maxRefusalsPerTurn=$_csa_max, or .claude/.stop-refusals.log cannot be written)" >&2
+            exit 0
+        fi
+        _csa_idle_refused=1
+    else
+        _csa_refusals_write $((_csa_nref + 1))
     fi
-    _csa_refusals_write $((_csa_nref + 1))
 fi
 
 # pull-mode=on: block the stop when there's something actionable.
@@ -563,10 +676,30 @@ if { [ "$has_uncommitted" -eq 1 ] || [ "$has_unpushed" -eq 1 ]; } && [ "$_csa_at
     } >&2
     exit 2
 fi
-if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ]; then
+if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_ready" -eq 1 ]; then
+    _csa_ready_read
     report_state
     {
         echo "[check-still-actionable] pull-mode is ON and there is still actionable work."
+        [ -z "$_csa_ready_ids" ] || echo "Ready to start now (swarm-scheduler.sh next): $_csa_ready_ids"
+        if [ "$_csa_idle_refused" -eq 1 ]; then
+            echo "This idle re-stop is refused: nothing will wake this session (no live spawn of it, no background task"
+            echo "it started that is still running, no live declared wait). Do the work, or start what you wait on in the background."
+        fi
+    } >&2
+    if [ -n "$_csa_hold" ]; then
+        _csa_lw=$(_csa_lane_work)
+        {
+            echo "The scheduler holds (${_csa_hold#\# hold: }): do NOT pull a card now. Work what waits on the orchestrator instead:"
+            if [ -n "$_csa_lw" ]; then printf '%s\n' "$_csa_lw" | sed 's/^/  - /'
+            else echo "  - nothing listed: finish the work above (commit, publish), then stop."; fi
+            if [ "$has_unpushed" -eq 1 ]; then
+                echo "  - publish the unpushed branches listed above: \"$_csa_root/scripts/branch-push.sh\" final --worktrees"
+            fi
+        } >&2
+        exit 2
+    fi
+    {
         echo "You are the orchestrator on the top tier — RANK and PULL, do NOT ask:"
         echo "  - Do NOT ask the user which card, do NOT present a ranking as a choice,"
         echo "    do NOT offer 'X or Y'. Prioritizing the next card is YOUR call."

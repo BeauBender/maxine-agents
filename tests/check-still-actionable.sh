@@ -555,6 +555,218 @@ runhook "$bpw"
 has "unpushed branch: the block names the publish command" 'branch-push.sh" final --worktrees'
 runnable "branch-push publish command names an absolute, existing path with no \$" branch-push.sh
 
+# ===========================================================================
+# An off written by hand over an armed on: the Stop is still judged as pull mode on, the hook says
+# why and records it once, and the owner's interrupt and the refusal cap still end the turn.
+# ===========================================================================
+uo="${tmp:?}/unproven-off"
+make_fixture_repo "$uo" '{"enabled": true, "pullMode": {"maxRefusalsPerTurn": 2}}'
+git -C "$uo" commit -q -m config
+echo dirty > "$uo/dirty.txt"
+(cd "$uo" && CLAUDE_CODE_SESSION_ID=sess-A "$plugin_root/scripts/pull-mode.sh" on --session >/dev/null 2>&1)
+printf 'off\n' > "$uo/.claude/.pull-mode"
+uo_tx="$tmp/unproven-off.jsonl"
+printf '%s\n' '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"go"}}' > "$uo_tx"
+runhook_uo() { # <stop_hook_active> -- the hook as sess-A; sets out rc
+    out=$(printf '{"session_id":"sess-A","transcript_path":"%s","stop_hook_active":%s}' "$uo_tx" "$1" \
+        | (cd "$uo" && CLAUDE_CODE_SESSION_ID=sess-A LOOP_TELEMETRY_LOG="$tmp/uo-telemetry.jsonl" "$hook") 2>&1)
+    rc=$?
+}
+runhook_uo false
+rcis "a bare off written by hand over an armed on: the Stop is still refused (exit 2)" 2
+has "the refusal is the pull-mode-on one" "pull-mode is ON"
+has "the hook says the off without proof was ignored" "without proof"
+has "the hook says how to stop properly" "/maxine-agents:pull off"
+[ "$(grep -c '"event":"pull_mode_unproven_off"' "$tmp/uo-telemetry.jsonl" 2>/dev/null)" = 1 ]
+report "the ignored off is recorded as one telemetry event" $?
+rm -f "${uo:?}/.claude/.pull-mode"
+runhook_uo false
+rcis "a deleted state file over an armed on: the Stop is still refused" 2
+printf 'off\n' > "$uo/.claude/.pull-mode"
+runhook_uo true; runhook_uo true
+rcis "pullMode.maxRefusalsPerTurn still breaks a loop of refusals under an ignored off" 0
+has "the cap line names pullMode.maxRefusalsPerTurn" "maxRefusalsPerTurn"
+printf '%s\n' '{"type":"user","isSidechain":false,"interruptedMessageId":"msg_x","message":{"content":[{"type":"text","text":"x"}]}}' >> "$uo_tx"
+runhook_uo false
+rcis "an owner interrupt still ends the turn under an ignored off" 0
+has "the owner stop is honoured" "stop honoured: the owner rejected a tool call or interrupted"
+printf 'off\n' > "$uo/.claude/.pull-mode"; rm -f "${uo:?}/.git/maxine-agents/pull-mode-armed"
+printf '%s\n' '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"go"}}' > "$uo_tx"
+runhook_uo false
+rcis "a bare off with no armed on (an old file) is still off" 0
+hasnt "no ignored-off line without an armed on" "without proof"
+
+# ===========================================================================
+# Startable work: with pull mode on, a card swarm-scheduler.sh next would spawn refuses a clean stop.
+# A hold, a failing or slow read, and a card outside the run scope do not. The scheduler, lane, queue and
+# claim readers are fakes in a copy of the plugin (FAKE_DIR/<script>.<verb>.out, .rc and .sleep; each call's
+# arguments land in <script>.<verb>.args). A second copy keeps the real scheduler over the fake ready list, for
+# the rows where the run scope must act before its budget and conflict checks.
+# ===========================================================================
+rp="${tmp:?}/rplug"; cp -R "$plugin_root" "$rp"
+rfake="${tmp:?}/rfakes"
+for s in swarm-scheduler swarm-lane merge-queue claim-card; do
+    printf '%s\n' '#!/bin/bash' 'n=$(basename "$0" .sh).${1:-}' 'printf "%s\n" "$*" >> "$FAKE_DIR/$n.args"' \
+        '[ ! -f "$FAKE_DIR/$n.sleep" ] || sleep "$(cat "$FAKE_DIR/$n.sleep")"' \
+        '[ ! -f "$FAKE_DIR/$n.out" ] || cat "$FAKE_DIR/$n.out"' \
+        'exit "$(cat "$FAKE_DIR/$n.rc" 2>/dev/null || echo 0)"' > "$rp/scripts/$s.sh"
+done
+rhook="$rp/hooks/check-still-actionable.sh"
+rq="${tmp:?}/rplug-sched"; cp -R "$rp" "$rq"; cp "$plugin_root/scripts/swarm-scheduler.sh" "$rq/scripts/swarm-scheduler.sh"
+rw="${tmp:?}/ready"
+make_fixture_repo "$rw" '{"enabled": true, "kanban": {"source": "files"}, "pullMode": {"default": "on", "maxRefusalsPerTurn": 3}}'
+printf '%s\n' ".claude/.iteration-blocked" ".claude/.pull-mode" >> "$rw/.gitignore"
+mkdir -p "$rw/kanban/backlog"
+for c in "LOOP7 ga src/a.sh" "LOOP8 other src/b.sh"; do
+    set -- $c
+    printf '%s\n' --- "id: $1" "epic: $2" "depends_on: []" 'gate: ""' "requires: []" --- "# $1" "" "## Exact files to touch" "- $3" \
+        > "$rw/kanban/backlog/$1-x.md"
+done
+git -C "$rw" add -A >/dev/null 2>&1; git -C "$rw" commit -q -m config
+rtx="$tmp/ready.jsonl"
+r_fb='{"type":"user","message":{"role":"user","content":"Stop hook feedback:\n[check-still-actionable] pull-mode is ON and there is still actionable work."}}'
+r_txt='{"type":"assistant","message":{"content":[{"type":"text","text":"waiting"}]}}'
+r_tool='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}'
+rfakes() { # every reader empty, no state file, no armed marker, no refusal count, an empty transcript
+    rm -rf "${rfake:?}"; mkdir -p "${rfake:?}"; : > "$rtx"
+    rm -f "${rw:?}/.claude/.pull-mode" "${rw:?}/.git/maxine-agents/pull-mode-armed" "${rw:?}/.claude/.stop-refusals.log"
+}
+rnext() { printf '%s\n' "$@" '# cap=3 active=0 throttle=0 load=ok picked=1 live=0' > "$rfake/swarm-scheduler.next.out"; }
+rowner="$tmp/ready-owner.jsonl" # the owner's message a scope is bound to
+printf '%s\n' '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"uuid":"u-r1","message":{"role":"user","content":"pull"}}' > "$rowner"
+rscope() { (cd "$rw" && MAXINE_AGENTS_TRANSCRIPT="$rowner" CLAUDE_CODE_SESSION_ID=sessR "$rp/scripts/pull-mode.sh" on --session --scope "$1" >/dev/null 2>&1); }
+rstop() { # <stop_hook_active> -- the hook as sessR; sets out rc
+    out=$(printf '{"session_id":"sessR","transcript_path":"%s","stop_hook_active":%s}' "$rtx" "$1" \
+        | (cd "$rw" && FAKE_DIR="$rfake" CLAUDE_CODE_SESSION_ID=sessR LOOP_TELEMETRY_LOG="$tmp/ready-telemetry.jsonl" "$rhook") 2>&1)
+    rc=$?
+}
+
+rfakes; rnext; rstop false
+rcis "ready: nothing the scheduler would spawn -> a clean stop is allowed" 0
+rfakes; rnext "spawn LOOP7" "spawn LOOP8"; rstop false
+rcis "ready: a card the scheduler would spawn refuses a clean stop" 2
+has "ready: the refusal names the cards" "Ready to start now (swarm-scheduler.sh next): LOOP7 LOOP8"
+has "ready: ... with the pull instruction" "RANK and PULL"
+
+# the run scope goes to the real scheduler as next --only, ahead of its budget and conflict checks
+rqstop() { # <stop_hook_active> -- the hook from the copy with the real scheduler, at cap 1; sets out rc
+    out=$(printf '{"session_id":"sessR","transcript_path":"%s","stop_hook_active":%s}' "$rtx" "$1" \
+        | (cd "$rw" && FAKE_DIR="$rfake" CLAUDE_CODE_SESSION_ID=sessR MAXINE_AGENTS_SWARM_MAXAGENTS=1 \
+            LOOP_TELEMETRY_LOG="$tmp/ready-telemetry.jsonl" "$rq/hooks/check-still-actionable.sh") 2>&1)
+    rc=$?
+}
+rfakes; printf '%s\n' LOOP7 LOOP8 > "$rfake/claim-card.ready.out"; rscope "LOOP8"; rqstop false
+rcis "scope: ready LOOP7 LOOP8 at cap 1, scope LOOP8 -> refused" 2
+has "scope: ... naming the card in scope the out-of-scope one would have crowded out" "swarm-scheduler.sh next): LOOP8"
+hasnt "scope: ... and not the one outside it" "next): LOOP7"
+rfakes; printf '%s\n' LOOP7 > "$rfake/claim-card.ready.out"; rscope "LOOP8"; rqstop false
+rcis "scope: a ready card outside an id scope does not refuse" 0
+rfakes; printf '%s\n' LOOP8 > "$rfake/claim-card.ready.out"; rscope "epic:ga"; rqstop false
+rcis "scope: a ready card of another epic does not refuse an epic scope" 0
+rfakes; printf '%s\n' LOOP8 LOOP7 > "$rfake/claim-card.ready.out"; rscope "epic:ga"; rqstop false
+rcis "scope: a ready card of the scoped epic refuses, ranked below another epic's card at cap 1" 2
+has "scope: ... and is named" "next): LOOP7"
+rfakes; printf '%s\n' LOOP7 LOOP8 > "$rfake/claim-card.ready.out"; rqstop false
+rcis "scope: an unscoped on (config default) refuses for the first ready card" 2
+has "scope: ... and names it" "next): LOOP7"
+# the hook hands the scope over and believes the scheduler's answer
+rfakes; rscope "LOOP8 epic:ga"; rnext "spawn LOOP8"; rstop false
+grep -qx -- 'next --only LOOP8 epic:ga' "$rfake/swarm-scheduler.next.args" 2>/dev/null; report "scope: the hook calls next --only with the run scope" $?
+rfakes; rnext "spawn LOOP7"; rstop false
+grep -qx -- 'next' "$rfake/swarm-scheduler.next.args" 2>/dev/null; report "scope: an unscoped on calls next with no --only" $?
+rfakes; rscope "LOOP7 epic:ga"; rnext "# scope: the card epics could not be read; only the ids --only lists count"; rstop false
+rcis "scope: card epics that cannot be read do not refuse by themselves" 0
+has "scope: ... and the report says so" "card epics could not be read"
+rfakes; rscope "LOOP7 epic:ga"; rnext "# scope: the card epics could not be read; only the ids --only lists count" "spawn LOOP7"; rstop false
+rcis "scope: an id the scope lists still refuses when the epics cannot be read" 2
+
+# holds: the session cannot start a card. The ready list holds cards and a spawn line sits beside the hold, so a
+# hook that ignored the hold would refuse.
+rhold() { # <hold line> <audit line>
+    printf '%s\n' LOOP7 LOOP8 > "$rfake/claim-card.ready.out"
+    printf '%s\n' "$1" "spawn LOOP7" "$2" > "$rfake/swarm-scheduler.next.out"
+}
+rfakes; rhold '# hold: at-cap' '# cap=3 active=3 throttle=0 load=ok picked=0 live=0'; rstop false
+rcis "hold: at-cap does not refuse a clean stop, with cards ready" 0
+has "hold: ... and the report names the hold" "the scheduler holds: at-cap"
+rfakes; rhold '# hold: load (1m loadavg over ncpu*2)' '# cap=3 active=0 throttle=0 load=high picked=0 live=0'; rstop false
+rcis "hold: load does not refuse a clean stop, with cards ready" 0
+rfakes; printf '%s\n' '# hold: at-cap' '# cap=3 active=3 throttle=0 load=ok picked=0 live=0' > "$rfake/swarm-scheduler.next.out"
+printf '%s\n' '{"card":"LOOP9","state":"reviewing"}' '{"card":"LOOP10","state":"implementing"}' '{"card":"LOOP11","state":"ci-wait"}' > "$rfake/swarm-lane.list.out"
+printf '%s\n' 'queue (head first):' '  LOOP12 swarm/LOOP12' 'lock: free' > "$rfake/merge-queue.status.out"
+echo dirty > "$rw/dirty.txt"; rstop false; rm -f "${rw:?}/dirty.txt"
+rcis "hold: at the cap with uncommitted work -> refused" 2
+has "hold: ... the nudge says not to pull a card" "do NOT pull a card now"
+has "hold: ... and names a lane that waits on the orchestrator" "lane LOOP9 (reviewing)"
+has "hold: ... and a lane waiting on CI" "lane LOOP11 (ci-wait)"
+hasnt "hold: ... but not a lane an implementer is still working" "LOOP10"
+has "hold: ... and the queued merge" "merge queue: LOOP12 swarm/LOOP12"
+hasnt "hold: ... instead of the pull instruction" "RANK and PULL"
+
+# a failing, slow or unreadable ready list never refuses by itself, and says so
+rfakes; rnext "spawn LOOP7"; echo 3 > "$rfake/swarm-scheduler.next.rc"; rstop false
+rcis "read: a scheduler that fails does not refuse" 0
+has "read: ... and the report says the ready list could not be read" "the ready list could not be read (swarm-scheduler.sh next failed)"
+rfakes; rnext "spawn LOOP7"; echo 1 > "$rfake/claim-card.ready.rc"; rstop false
+rcis "read: a ready list that fails (next still exits 0) does not refuse" 0
+has "read: ... and says so" "the ready list could not be read (claim-card.sh ready failed)"
+rfakes; rnext "spawn LOOP7"; echo 60 > "$rfake/swarm-scheduler.next.sleep"
+t0=$(date +%s); rstop false; t1=$(date +%s)
+rcis "read: a scheduler past the 20 s bound does not refuse" 0
+has "read: ... and says it took too long" "took over 20s"
+report "read: the whole Stop hook with a hung scheduler ends in $((t1 - t0)) s, well under its 120 s hook timeout" "$([ $((t1 - t0)) -lt 40 ] && echo 0 || echo 1)"
+
+# the refusal cap lists the work left behind and records it
+rfakes; rnext "spawn LOOP7"; printf '%s\n' '{"card":"LOOP9","state":"reviewing"}' > "$rfake/swarm-lane.list.out"
+printf '%s\n' "$r_fb" "$r_tool" > "$rtx"; : > "$tmp/ready-telemetry.jsonl"
+rstop false; rstop true; rstop true
+rcis "cap: the third refusal of the turn (maxRefusalsPerTurn=3)" 2
+rstop true
+rcis "cap: the fourth stop is let through" 0
+has "cap: the line lists the ready cards and the lanes left behind" "work left behind: ready: LOOP7; lane LOOP9 (reviewing)"
+[ "$(grep '"event":"stop_refusal_cap"' "$tmp/ready-telemetry.jsonl" | grep '"cards":"LOOP7"' | grep -c '"lanes":"LOOP9"')" = 1 ]; rc=$?
+report "cap: one stop_refusal_cap event records the card ids ($(cat "$tmp/ready-telemetry.jsonl"))" "$rc"
+rfakes; rnext; printf '%s\n' "$r_fb" "$r_tool" > "$rtx"; echo dirty > "$rw/dirty.txt"
+rstop false; rstop true; rstop true; rstop true; rm -f "${rw:?}/dirty.txt"
+rcis "cap: reached with only uncommitted work -> the stop is let through" 0
+has "cap: ... the state is printed first" "uncommitted work in "
+has "cap: ... and the note names the uncommitted work" "work left behind: uncommitted work (1 path(s))"
+hasnt "cap: ... never 'none found' for a refused stop" "none found"
+
+# an idle re-stop on a ready card: refused with nothing to wake the session, allowed with a live wait or spawn
+rfakes; rnext "spawn LOOP7"; printf '%s\n' "$r_fb" "$r_txt" > "$rtx"; rstop true
+rcis "idle: a ready card and nothing to wake the session -> refused" 2
+has "idle: ... saying nothing will wake it" "nothing will wake this session"
+rfakes; rnext "spawn LOOP7"
+printf '%s\n' "waiting-on: pid:$$" "deadline: 2099-01-01T00:00:00Z" > "$rw/.claude/.iteration-blocked"; rstop false
+rm -f "${rw:?}/.claude/.iteration-blocked"
+rcis "wait: a ready card refuses the first stop even with a live declared wait" 2
+has "wait: ... naming the card" "next): LOOP7"
+rfakes; rnext "spawn LOOP7"; printf '%s\n' "$r_fb" "$r_txt" > "$rtx"
+printf '%s\n' "waiting-on: pid:$$" "deadline: 2099-01-01T00:00:00Z" > "$rw/.claude/.iteration-blocked"; rstop true
+rm -f "${rw:?}/.claude/.iteration-blocked"
+rcis "idle: a live declared wait wakes the session -> allowed" 0
+has "idle: ... naming the wait" "a declared wait"
+rfakes; rnext "spawn LOOP7"; printf '%s\n' "$r_fb" "$r_txt" > "$rtx"
+mkdir -p "$rw/.git/maxine-agents/agents"
+for f in .watchdog.pid .watchdog.sessR.pid; do printf '%s\n' "$$" > "$rw/.git/maxine-agents/agents/$f"; done
+git -C "$rw" worktree add -q "$tmp/rwt/agent-rx" -b worktree-agent-rx >/dev/null 2>&1
+for a in "register rx --session sessR" "probe rx"; do (cd "$rw" && "$rp/scripts/agent-watchdog.sh" $a >/dev/null 2>&1); done
+rstop true
+rcis "idle: a live spawn of this session wakes it -> allowed" 0
+has "idle: ... naming the spawn" "a live spawn of this session (rx)"
+git -C "$rw" worktree remove --force "$tmp/rwt/agent-rx"; rm -rf "${rw:?}/.git/maxine-agents/agents"
+
+# the owner's interrupt still ends the turn, ready card or not
+if command -v jq >/dev/null 2>&1; then
+    rfakes; rnext "spawn LOOP7"
+    printf '%s\n' '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"go"}}' \
+        '{"type":"user","isSidechain":false,"interruptedMessageId":"msg_x","message":{"content":[{"type":"text","text":"x"}]}}' > "$rtx"
+    rstop false
+    rcis "owner: an interrupt ends the turn with a card ready" 0
+    has "owner: ... honoured as the owner's stop" "stop honoured: the owner rejected a tool call or interrupted"
+fi
+
 if [ "$fail" -eq 0 ]; then
     echo "check-still-actionable: ok"
     exit 0

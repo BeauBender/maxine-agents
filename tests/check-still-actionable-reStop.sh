@@ -13,11 +13,15 @@
 #         search for the hook's own refusal line) -> one short line, stop
 #         allowed. A tool_use since the refusal keeps today's refusal.
 #   CAP   pullMode.maxRefusalsPerTurn (default 30): a turn's refusals are
-#         counted in .claude/.stop-refusals.log; at the cap the stop is allowed
-#         with a line saying so. stop_hook_active=false (a new turn) resets it.
+#         counted in .claude/.stop-refusals.log, one line per session (at most
+#         50); at the cap the stop is allowed with a line saying so.
+#         stop_hook_active=false (a new turn) resets it.
 # An unreadable, missing or marker-less transcript keeps today's behaviour
 # (refuse). Uncommitted work is never an idle re-stop (refused as before, the
-# cap still bounds it).
+# cap still bounds it). An idle re-stop is allowed only when something will wake
+# the session: here a background task it started that has not ended (a finished
+# or stopped one does not count), or, with no wake source, when the cap cannot
+# end the turn (it is 0, or the count cannot be saved).
 #
 # Each rule is a function in the hook; every case is run against the real hook
 # (must pass) and against a copy with that one rule neutralized (must FAIL),
@@ -59,6 +63,12 @@ RES='{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t
 # prose that merely quotes a tool_use block (escaped quotes) is not a call
 QUOTED='{"type":"assistant","message":{"content":[{"type":"text","text":"the record {\"type\":\"tool_use\"} is what I would look for"}]}}'
 HONOURED='{"type":"attachment","attachment":{"content":"[check-still-actionable] pull-mode is ON; stop honoured: a declared wait"}}'
+# a background command this session started (the result names its task id), its end, and a TaskStop of it
+BG='{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"Command running in background with ID: bjob1"}]},"toolUseResult":{"stdout":"","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bjob1"}}'
+BGDONE='{"type":"user","isSidechain":false,"origin":{"kind":"task-notification","producer":"session-task"},"message":{"role":"user","content":"<task-notification>\n<task-id>bjob1</task-id>\n<status>completed</status>\n</task-notification>"}}'
+BGSTOP='{"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","id":"toolu_10","name":"TaskStop","input":{"task_id":"bjob1"}}]}}'
+AGENT='{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_8","content":"launched"}]},"toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"aag1"}}'
+AGDONE='{"type":"attachment","isSidechain":false,"attachment":{"type":"queued_command","commandMode":"task-notification","origin":{"kind":"task-notification"},"prompt":"<task-notification>\n<task-id>aag1</task-id>\n<status>completed</status>\n</task-notification>"}}'
 
 # tr <file> <record>... -- write a transcript
 tr_write() { local f="$1"; shift; printf '%s\n' "$@" > "$f"; }
@@ -117,42 +127,86 @@ rc_is() { [ "$rc" -eq "$2" ]; expect "$1 (rc=$rc, want $2)" $?; }
 # Cases. Each takes the hook to run and returns 0 when its rule held.
 # ===========================================================================
 
-case_idle() { # IDLE: no tool_use after the last refusal -> one line, allowed
+case_idle() { # IDLE with a wake source (an unfinished background task): no tool_use after the last refusal -> one line, allowed
     local h="$1" d t; cf=0
     d=$(mkrepo); t="$tmp/idle.jsonl"
-    tr_write "$t" "$FB" "$TXT"
+    tr_write "$t" "$BG" "$FB" "$TXT"
     stop "$h" "$d" "$(payload true "$t")"
-    rc_is "idle re-stop is let through" 0
+    rc_is "idle re-stop with a running background task is let through" 0
     [ "$(nlines "$out")" -le 1 ]; r=$?; expect "at most one output line (got $(nlines "$out"))" $r
     [ "${#out}" -le 240 ]; expect "the line is short (${#out} chars)" $?
     printf '%s' "$out" | grep -qi 'idle'; expect "the line says it was an idle re-stop" $?
+    printf '%s' "$out" | grep -qF 'background task'; expect "the line names the wake source" $?
     # a tool_use BEFORE the last refusal does not count: search is whole-file, last record wins
-    tr_write "$t" "$FB" "$TOOL" "$RES" "$FB" "$TXT" "$TXT"
+    tr_write "$t" "$BG" "$FB" "$TOOL" "$RES" "$FB" "$TXT" "$TXT"
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "a tool_use before the LAST refusal does not make the re-stop productive" 0
     # an escaped (quoted) tool_use in prose is not a call
-    tr_write "$t" "$FB" "$QUOTED"
+    tr_write "$t" "$BG" "$FB" "$QUOTED"
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "a quoted tool_use string in prose is not a call" 0
     # an earlier honoured-stop line is not a refusal record: the real refusal is the last one
-    tr_write "$t" "$FB" "$TOOL" "$HONOURED" "$TXT"
+    tr_write "$t" "$BG" "$FB" "$TOOL" "$HONOURED" "$TXT"
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "a stop-honoured record does not reset the idle window (tool_use came after the real refusal -> refused)" 2
+    # an async subagent whose notification has not come is a wake source too
+    tr_write "$t" "$AGENT" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "idle re-stop with an async subagent still running is let through" 0
+    return "$cf"
+}
+
+case_idle_nowake() { # IDLE with nothing to wake the session -> refused and counted
+    local h="$1" d t; cf=0
+    d=$(mkrepo); t="$tmp/nowake.jsonl"
+    tr_write "$t" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "idle re-stop with no wake source is refused" 2
+    printf '%s' "$out" | grep -qF 'nothing will wake this session'; expect "the refusal says nothing will wake the session" $?
+    [ "$(cat "$d/.claude/.stop-refusals.log" 2>/dev/null)" = "$SESS 1" ]; r=$?; expect "the refusal is counted ($(cat "$d/.claude/.stop-refusals.log" 2>/dev/null))" $r
+    tr_write "$t" "$BG" "$BGDONE" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "a background task that finished is not a wake source" 2
+    tr_write "$t" "$BG" "$BGSTOP" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "a background task stopped with TaskStop is not a wake source" 2
+    tr_write "$t" "$AGENT" "$AGDONE" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "an async subagent whose notification arrived is not a wake source" 2
+    tr_write "$t" "$(printf '%s' "$BG" | sed 's/"isSidechain":false/"isSidechain":true/')" "$FB" "$TXT"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "a subagent's own background task is not this session's" 2
+    return "$cf"
+}
+
+case_idle_exception() { # the recorded exception: no wake source, but the cap cannot end the turn -> allowed
+    local h="$1" d t; cf=0
+    t="$tmp/exc.jsonl"; tr_write "$t" "$FB" "$TXT"
+    d=$(mkrepo '{"enabled": true, "pullMode": {"default": "on", "maxRefusalsPerTurn": 0}, "probes": {"stillActionable": ["echo ready-card-exists"]}}')
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "cap 0: an idle re-stop with no wake source is let through" 0
+    printf '%s' "$out" | grep -qF 'cannot end this turn'; expect "the line says why" $?
+    d=$(mkrepo)
+    rm -f "${d:?}/.claude/.stop-refusals.log"; mkdir -p "$d/.claude/.stop-refusals.log"
+    stop "$h" "$d" "$(payload true "$t")"
+    rc_is "a refusal count that cannot be saved: an idle re-stop with no wake source is let through" 0
+    printf '%s' "$out" | grep -qF 'cannot end this turn'; expect "the line says why" $?
+    rmdir "$d/.claude/.stop-refusals.log"
     return "$cf"
 }
 
 case_productive() { # a tool call since the last refusal -> refused as today
     local h="$1" d t; cf=0
     d=$(mkrepo); t="$tmp/prod.jsonl"
-    tr_write "$t" "$FB" "$TXT" "$TOOL" "$RES" "$TXT"
+    tr_write "$t" "$BG" "$FB" "$TXT" "$TOOL" "$RES" "$TXT"
     stop "$h" "$d" "$(payload true "$t")"
-    rc_is "productive re-stop is refused" 2
+    rc_is "productive re-stop is refused, even with a background task running" 2
     printf '%s' "$out" | grep -qF 'still actionable work'; expect "the full nudge is printed" $?
-    tr_write "$t" "$FB" "$TOOL" "$RES" "$FB" "$TOOL"
+    tr_write "$t" "$BG" "$FB" "$TOOL" "$RES" "$FB" "$TOOL"
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "a tool_use after the last of several refusals is refused" 2
     # the first stop of a turn (stop_hook_active false / absent) is never idle
-    tr_write "$t" "$FB" "$TXT"
+    tr_write "$t" "$BG" "$FB" "$TXT"
     stop "$h" "$d" "$(payload false "$t")"
     rc_is "stop_hook_active=false is refused whatever the transcript" 2
     stop "$h" "$d" "$(payload none "$t")"
@@ -168,7 +222,7 @@ case_unreadable() { # missing / unreadable / marker-less transcript -> today's b
     stop "$h" "$d" "$(payload true none)"
     rc_is "no transcript_path keeps the refusal" 2
     t="$tmp/nomarker.jsonl"
-    tr_write "$t" "$TXT" "$TOOL" "$TXT"
+    tr_write "$t" "$BG" "$TXT" "$TOOL" "$TXT"
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "a transcript with no refusal record keeps the refusal" 2
     t="$tmp/empty.jsonl"; : > "$t"
@@ -210,7 +264,11 @@ case_cap() { # CAP: pullMode.maxRefusalsPerTurn
     stop "$h" "$d" "$(payload true "$t")";  rc_is "cap=3: refusal 3" 2
     stop "$h" "$d" "$(payload true "$t")"
     rc_is "cap=3: the 4th stop of the turn is let through" 0
-    [ "$(nlines "$out")" -le 1 ]; r=$?; expect "cap line is a single line (got $(nlines "$out"))" $r
+    [ "$(printf '%s\n' "$out" | grep -c 'stop allowed: pullMode.maxRefusalsPerTurn')" = 1 ] \
+        && printf '%s\n' "$out" | tail -n 1 | grep -qF 'stop allowed: pullMode.maxRefusalsPerTurn'; r=$?
+    expect "the cap note is one line, after the state report" $r
+    printf '%s' "$out" | grep -qF 'state (pull-mode=on)'; expect "the state is printed before the cap note" $?
+    printf '%s' "$out" | grep -qF 'work left behind: advisory: ready-card-exists'; expect "the cap note names the advisory line" $?
     printf '%s' "$out" | grep -qF 'maxRefusalsPerTurn'; expect "the line names pullMode.maxRefusalsPerTurn" $?
     printf '%s' "$out" | grep -qF '3'; expect "the line names the cap" $?
     # a new turn (stop_hook_active=false) starts counting again
@@ -249,8 +307,73 @@ case_cap_default() { # CAP default 30; a non-numeric value falls back to it
     return "$cf"
 }
 
+case_sessions() { # one count per session: interleaved idle refusals of two sessions each still reach the cap
+    local h="$1" d t s i saved; cf=0
+    d=$(mkrepo '{"enabled": true, "pullMode": {"default": "on", "maxRefusalsPerTurn": 3}, "probes": {"stillActionable": ["echo ready-card-exists"]}}')
+    t="$tmp/sess.jsonl"; tr_write "$t" "$FB" "$TXT"
+    rm -f "${d:?}/.claude/.stop-refusals.log"
+    saved="$SESS"
+    for i in 1 2 3; do
+        for s in sessA sessB; do
+            SESS="$s"; stop "$h" "$d" "$(payload true "$t")"; rc_is "$s: idle refusal $i of 3, interleaved with the other session" 2
+        done
+    done
+    for s in sessA sessB; do
+        SESS="$s"; stop "$h" "$d" "$(payload true "$t")"; rc_is "$s: the 4th stop reaches the cap" 0
+        printf '%s' "$out" | grep -qF 'maxRefusalsPerTurn=3'; expect "$s: the line names the cap" $?
+    done
+    SESS="$saved"
+    [ "$(grep -c . "$d/.claude/.stop-refusals.log")" = 2 ]; r=$?; expect "one line per session ($(tr '\n' '|' < "$d/.claude/.stop-refusals.log"))" $r
+    # at most 50 lines: the oldest other sessions drop first, this session's line is kept
+    i=1; : > "$d/.claude/.stop-refusals.log"
+    while [ "$i" -le 60 ]; do printf 'old%s 1\n' "$i" >> "$d/.claude/.stop-refusals.log"; i=$((i + 1)); done
+    stop "$h" "$d" "$(payload true "$t")"; rc_is "a 60-line log: this session's idle refusal is still counted" 2
+    [ "$(grep -c . "$d/.claude/.stop-refusals.log")" = 50 ]; r=$?; expect "the log keeps 50 lines ($(grep -c . "$d/.claude/.stop-refusals.log"))" $r
+    grep -qx "$SESS 1" "$d/.claude/.stop-refusals.log" && grep -qx 'old60 1' "$d/.claude/.stop-refusals.log" \
+        && ! grep -qx 'old11 1' "$d/.claude/.stop-refusals.log"; expect "the oldest lines are the ones dropped" $?
+    [ -z "$(find "$d/.claude" -maxdepth 1 -name '.stop-refusals.log.*')" ] && [ -z "$(find "$d/.git/maxine-agents" -maxdepth 1 -name 'stop-refusals.*' 2>/dev/null)" ]
+    expect "no temp file is left behind, in the tree or under .git" $?
+    ! git -C "$d" status --porcelain -uall | grep -v '^.. \.claude/\.stop-refusals\.log$' | grep -q 'stop-refusals'; r=$?
+    expect "the only stop-refusals file in the tree is the log itself ($(git -C "$d" status --porcelain -uall | grep stop-refusals | tr '\n' '|'))" $r
+    # where the temp file is made: a logging mv first on PATH records the source of the mv onto the log
+    mkdir -p "$tmp/mvlog-bin"; : > "$tmp/mvlog.txt"
+    printf '#!/bin/bash\nprintf "%%s|" "$@" >> "%s"; printf "\\n" >> "%s"\nexec /bin/mv "$@"\n' "$tmp/mvlog.txt" "$tmp/mvlog.txt" > "$tmp/mvlog-bin/mv"
+    chmod +x "$tmp/mvlog-bin/mv"
+    rm -f "${d:?}/.claude/.stop-refusals.log"
+    out=$(printf '%s' "$(payload true "$t")" | (cd "$d" && PATH="$tmp/mvlog-bin:$PATH" "$h") 2>&1); rc=$?
+    rc_is "with a logging mv on PATH: one idle refusal is counted" 2
+    [ "$(cat "$d/.claude/.stop-refusals.log" 2>/dev/null)" = "$SESS 1" ]; r=$?; expect "... as this session's line ($(tr '\n' '|' < "$d/.claude/.stop-refusals.log" 2>/dev/null))" $r
+    s=$(grep -F "|$d/.claude/.stop-refusals.log|" "$tmp/mvlog.txt" | head -1)
+    case "$s" in "-f|$d/.git/maxine-agents/stop-refusals."??????"|$d/.claude/.stop-refusals.log|") r=0 ;; *) r=1 ;; esac
+    expect "the mv onto the log moves a temp file from .git/maxine-agents/stop-refusals.* (logged: ${s:-no mv onto the log})" $r
+    # with no .git directory at the repo root the log is rewritten in place
+    git -C "$d" worktree add -q --detach "$tmp/sess-wt" >/dev/null 2>&1
+    mkdir -p "$tmp/sess-wt/.claude"; printf 'otherwt 2\n' > "$tmp/sess-wt/.claude/.stop-refusals.log"
+    out=$(printf '%s' "$(payload true "$t")" | (cd "$tmp/sess-wt" && _MAXINE_AGENTS_ROOT_CACHE="$tmp/sess-wt" "$h") 2>&1); rc=$?
+    rc_is "a root whose .git is a file: the idle refusal is still counted" 2
+    [ "$(cat "$tmp/sess-wt/.claude/.stop-refusals.log")" = "$(printf 'otherwt 2\n%s 1' "$SESS")" ]; r=$?
+    expect "... in place, keeping the other session's line ($(tr '\n' '|' < "$tmp/sess-wt/.claude/.stop-refusals.log"))" $r
+    git -C "$d" worktree remove --force "$tmp/sess-wt" >/dev/null 2>&1
+    # a symlinked or unwritable log is a count that cannot be saved
+    rm -f "${d:?}/.claude/.stop-refusals.log"; printf '%s 0\n' "$SESS" > "$tmp/elsewhere.log"
+    ln -s "$tmp/elsewhere.log" "$d/.claude/.stop-refusals.log"
+    stop "$h" "$d" "$(payload true "$t")"; rc_is "a symlinked log: an idle re-stop with no wake source is let through" 0
+    printf '%s' "$out" | grep -qF 'cannot end this turn'; expect "the line says why" $?
+    [ "$(cat "$tmp/elsewhere.log")" = "$SESS 0" ]; expect "the link's target is not written" $?
+    rm -f "${d:?}/.claude/.stop-refusals.log"; printf '%s 0\n' "$SESS" > "$d/.claude/.stop-refusals.log"
+    chmod 444 "$d/.claude/.stop-refusals.log"
+    if [ -w "$d/.claude/.stop-refusals.log" ]; then
+        echo "note - running as a user that can write a 0444 file; skipping the unwritable-log row"
+    else
+        stop "$h" "$d" "$(payload true "$t")"; rc_is "an unwritable log: an idle re-stop with no wake source is let through" 0
+        [ "$(cat "$d/.claude/.stop-refusals.log")" = "$SESS 0" ]; expect "the unwritable log is left as it was" $?
+    fi
+    chmod 644 "$d/.claude/.stop-refusals.log"
+    return "$cf"
+}
+
 # --- the real hook: every case must pass -------------------------------------
-for c in idle productive unreadable uncommitted cap cap_default; do
+for c in idle idle_nowake idle_exception productive unreadable uncommitted cap cap_default sessions; do
     "case_$c" "$REAL_HOOK"; report "$c: real hook" $?
 done
 
@@ -271,6 +394,8 @@ probe capd-off cap_default _csa_refusal_cap_hit 1 "cap rule removed (default/fal
 probe idle-always productive _csa_idle_restop 0 "every re-stop treated as idle"
 probe idle-always2 unreadable _csa_idle_restop 0 "every re-stop treated as idle (unreadable transcript)"
 probe idle-always3 uncommitted _csa_idle_restop 0 "every re-stop treated as idle (uncommitted work)"
+probe wake-off idle _csa_wake_source 1 "wake-source rule removed (nothing ever wakes)"
+probe wake-always idle_nowake _csa_wake_source 0 "every idle re-stop treated as woken"
 
 if [ "$fail" -ne 0 ]; then
     echo "check-still-actionable-reStop: $fail failure(s)" >&2

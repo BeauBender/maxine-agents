@@ -31,6 +31,8 @@ _kanban_lib_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 unset _KANBAN_SKIP_MIN
 # The default-branch memo is this process's own answer; one inherited from the environment is dropped, not trusted.
 unset _KANBAN_DEFAULT_BRANCH
+# The ref table is read by this process (_kanban_ref_table_load); one inherited from the environment could forge "unclaimed".
+unset _KANBAN_REF_TABLE _KANBAN_REF_TABLE_SET
 
 # _kanban_repo_root -- the kanban plane's root (worktree-correct). Honors an
 # explicit KANBAN_ROOT override (kanban.sh sets this to the cwd's worktree
@@ -88,6 +90,30 @@ _kanban_default_branch() {
 # alarm does (perl ships with macOS).
 _kanban_git_tb() {
     perl -e 'alarm 3; exec @ARGV' git "$@" 2>/dev/null
+}
+
+# _kanban_ref_table_load -- read every claim and gate-clear ref on origin in ONE ls-remote, so a scan over
+# every card costs one round trip, not one per card. Sets globals: call it in the shell that scans, and
+# only in a subshell that ends with the scan, or a later claim decision reads a stale table. A failed read
+# leaves the table empty: every card in that scan then looks unclaimed and every manual gate shut, so a
+# reader of the ready list errs toward listing more cards; `claim` re-checks the ref at claim time.
+_kanban_ref_table_load() {
+    _KANBAN_REF_TABLE=$(_kanban_git_tb ls-remote origin 'refs/maxine-agents/claim/*' 'refs/maxine-agents/gate-clear/*') \
+        || _KANBAN_REF_TABLE=""
+    _KANBAN_REF_TABLE_SET=1
+}
+
+# _kanban_ls_remote <ref> -- what `git ls-remote origin <ref>` prints: the loaded table's lines that the
+# pattern matches (the whole ref, or its tail from a slash), else a live read.
+_kanban_ls_remote() {
+    if [ "${_KANBAN_REF_TABLE_SET:-}" = 1 ]; then
+        # every match ends a line with <ref>; most cards have none, and this answers them without a process
+        case "${_KANBAN_REF_TABLE}"$'\n' in *"$1"$'\n'*) ;; *) return 0 ;; esac
+        printf '%s\n' "$_KANBAN_REF_TABLE" \
+            | awk -v r="$1" '$2 == r || (length($2) > length(r) && substr($2, length($2) - length(r)) == "/" r)'
+        return 0
+    fi
+    _kanban_git_tb ls-remote origin "$1"
 }
 
 # card_field <file> <key> -- print one front-matter value (surrounding
@@ -328,7 +354,7 @@ _kanban_claimed() {
         return 0
     fi
     local out sha msg
-    out=$(_kanban_git_tb ls-remote origin "refs/maxine-agents/claim/${id}")
+    out=$(_kanban_ls_remote "refs/maxine-agents/claim/${id}")
     [ -n "$out" ] || return 1
     sha=$(printf '%s\n' "$out" | awk -v r="refs/maxine-agents/claim/${id}" '$2 == r { print $1; exit }')
     [ -n "$sha" ] || return 0
@@ -377,7 +403,7 @@ gate_ok_value() {
     case "$gate" in
         manual:*)
             local out
-            out=$(_kanban_git_tb ls-remote origin "refs/maxine-agents/gate-clear/${id}")
+            out=$(_kanban_ls_remote "refs/maxine-agents/gate-clear/${id}")
             [ -n "$out" ]
             ;;
         check:*)
