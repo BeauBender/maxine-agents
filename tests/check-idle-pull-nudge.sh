@@ -260,6 +260,19 @@ sys.exit(0 if ok else 1)
 PY
 report "hooks.json: Notification(idle_prompt) -> idle-pull-nudge.sh with asyncRewake" $?
 
+# An off written by hand over an armed on is ignored: the nudge still fires and says so
+ru="${tmp:?}/ru"; mkrepo "$ru" '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' card
+(cd "$ru" && "$plugin_root/scripts/pull-mode.sh" on >/dev/null 2>&1)
+printf 'off\n' > "$ru/.claude/.pull-mode"
+run "$ru" "$(payload su1)"
+[ "$rc" -eq 2 ] && case "$out" in *"without proof"*"/maxine-agents:pull off"*) true ;; *) false ;; esac
+report "a hand-written off over an armed on: the nudge fires and says the off was ignored and how to stop (rc=$rc out=$out)" $?
+rm -f "${ru:?}/.git/maxine-agents/pull-mode-armed"
+sleep 1; printf 'z\n' >> "$tr_file"; touch "$tr_file"
+run "$ru" "$(payload su2)"
+[ "$rc" -eq 0 ] && [ -z "$out" ]
+report "the same off with no armed on is off: silent (rc=$rc out=$out)" $?
+
 if [ "$fail" -eq 0 ]; then echo "check-idle-pull-nudge: ok"; exit 0; fi
 echo "check-idle-pull-nudge: $fail check(s) FAILED" >&2
 exit 1

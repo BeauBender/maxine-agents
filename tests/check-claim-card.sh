@@ -1500,6 +1500,123 @@ check_contains "exact ref: ...finding no claim ref" "no claim ref found for DECO
 git -C "$work" push -q origin ":refs/heads/z/refs/maxine-agents/claim/DECOY" 2>/dev/null
 
 # =============================================================================
+# R. Issues-plane `ready` on the git claim backend: the board is read in a number of gh and git calls
+# that does not grow with the open cards, the ids and their order are the rule's, and a failed Issues
+# read with no cache exits non-zero with nothing on stdout.
+# =============================================================================
+rc_origin="$tmp/rc-origin.git"; rc_work="$tmp/rc-work"; rc_bin="$tmp/rc-bin"; rc_gh="$tmp/rc-gh"
+rc_git_log="$tmp/rc-git.log"; rc_real_git=$(command -v git)
+git init -q --bare "$rc_origin"
+git init -q "$rc_work"
+git -C "$rc_work" config commit.gpgsign false
+git -C "$rc_work" remote add origin "$rc_origin"
+mkdir -p "$rc_work/.claude"
+printf '{"kanban":{"source":"issues"},"cardPrefixes":["RC"]}' > "$rc_work/.claude/maxine-agents.json"
+git -C "$rc_work" add -A; git -C "$rc_work" commit -q -m init
+git -C "$rc_work" push -q origin HEAD:main; git -C "$rc_work" fetch -q origin main
+make_fake_gh "$rc_bin" "$rc_gh"
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "git $*" >> "${RC_GIT_LOG:?}"' 'exec "${RC_REAL_GIT:?}" "$@"' > "$rc_bin/git"
+chmod +x "$rc_bin/git"
+rc_tree=$(git -C "$rc_origin" hash-object -w -t tree /dev/null)
+rc_ref() { # rc_ref <ref> <message> -- a commit on origin only, so the clone must fetch it to read it
+    git -C "$rc_origin" update-ref "$1" "$(git -C "$rc_origin" commit-tree "$rc_tree" -m "$2")"
+}
+rc_ref refs/maxine-agents/claim/RC-CLAIMED "claim RC-CLAIMED by rival-token/agent/rival-sid at 2026-12-19T00:00:00Z (lease 6h)"
+rc_ref refs/maxine-agents/claim/RC-TOMB "released RC-TOMB by rival-token/agent/rival-sid at 2026-12-19T00:00:00Z"
+rc_ref refs/maxine-agents/gate-clear/RC-GATEOPEN "gate cleared"
+rc_issue() { # rc_issue <number> <open|closed> <label,label,...>
+    jq -nc --arg st "$2" --arg l "$3" '{title: "fixture", body: "b", labels: ($l | split(",")), state: $st}' > "$rc_gh/issues/$1.json"
+}
+rc_cc() {
+    (cd "$rc_work" && PATH="$rc_bin:$PATH" FAKE_GH_STATE_DIR="$rc_gh" RC_GIT_LOG="$rc_git_log" RC_REAL_GIT="$rc_real_git" \
+        KANBAN_SOURCE=issues KANBAN_ISSUES_REPO=fake/repo CLAIM_GH_REPO= CLAUDE_AGENT_CAPS=rc-capA,rc-capB "$claim" "$@")
+}
+rc_calls() { # rc_calls -- "<gh calls> <git calls>" one ready read makes
+    : > "$rc_gh/calls.log"; : > "$rc_git_log"
+    rc_cc ready >/dev/null 2>&1
+    printf '%s %s' "$(grep -c . "$rc_gh/calls.log")" "$(grep -c . "$rc_git_log")"
+}
+
+# --- R1. call count: 5 open cards and 50 open cards cost the same calls ------
+rc_issue 1 open "id:RC-READY,state:backlog"
+rc_issue 2 open "id:RC-CLAIMED,state:backlog"
+rc_issue 3 open "id:RC-TOMB,state:backlog"
+rc_issue 4 open "id:RC-GATEOPEN,state:backlog,gate:manual:owner"
+rc_issue 5 open "id:RC-DEPOK,state:backlog,depends:RC-DONE"
+rc_issue 6 closed "id:RC-DONE,state:done"
+rc_cc ready >/dev/null 2>&1   # warm: the first read fetches the claim commits into the clone
+rc_n5=$(rc_calls)
+rc_i=6
+while [ "$rc_i" -le 50 ]; do rc_issue "$((100 + rc_i))" open "id:RC-P${rc_i},state:backlog"; rc_i=$((rc_i + 1)); done
+rc_n50=$(rc_calls)
+[ "${rc_n5% *}" -gt 0 ] && [ "${rc_n5#* }" -gt 0 ]
+check_rc "ready calls: the shims saw the read (gh git = $rc_n5)" 0 $?
+[ "$rc_n5" = "$rc_n50" ]
+check_rc "ready calls: 50 open cards make as many gh and git calls as 5 (gh git: 5 cards $rc_n5, 50 cards $rc_n50)" 0 $?
+rc_out=$(rc_cc ready 2>/dev/null)
+[ "$(printf '%s\n' "$rc_out" | grep -c '^RC-P')" = 45 ]
+check_rc "ready calls: ...and the 45 added cards are all listed" 0 $?
+
+# --- R2. order and content on one board covering every rule ------------------
+rm -f "$rc_gh"/issues/*.json
+rc_issue 1 open "id:RC-READY,state:backlog"
+rc_issue 2 open "id:RC-CLAIMED,state:backlog"
+rc_issue 3 open "id:RC-TOMB,state:backlog"
+rc_issue 4 open "id:RC-GATEOPEN,state:backlog,gate:manual:owner"
+rc_issue 5 open "id:RC-DEPOK,state:backlog,depends:RC-DONE"
+rc_issue 6 closed "id:RC-DONE,state:done"
+rc_issue 7 open "id:RC-DEPWAIT,state:backlog,depends:RC-NOTDONE"
+rc_issue 8 open "id:RC-GATESHUT,state:backlog,gate:manual:owner"
+rc_issue 9 open "id:RC-CAPS,state:backlog,requires:rc-absent-cap"
+rc_issue 10 open "id:RC-CAP2,state:backlog,requires:rc-capA,requires:rc-capB"
+rc_issue 11 open "id:RC-CAP1,state:backlog,requires:rc-capA"
+rc_issue 12 open "id:RC-MIN,state:backlog,min:maxine-agents>=999.0.0"
+rc_issue 13 open "state:backlog"
+rc_issue 14 closed "id:RC-DONE2,state:done,depends:RC-NOTDONE"
+rc_issue 15 open "id:RC-DEPBOTH,state:backlog,depends:RC-DONE,depends:RC-DONE2"
+rc_issue 16 open "id:RC-CLAIM,state:backlog"   # a prefix of the claimed RC-CLAIMED: unclaimed
+# a branch whose name ends in a claim ref: a per-card ls-remote tail-matches it, so it hides RC-READY
+git -C "$rc_work" push -q origin "HEAD:refs/heads/z/refs/maxine-agents/claim/RC-READY" 2>/dev/null
+rc_out=$(rc_cc ready 2>"$tmp/rc-err"); rc_rc=$?
+git -C "$rc_work" push -q origin ":refs/heads/z/refs/maxine-agents/claim/RC-READY" 2>/dev/null
+rc_want=$(printf '%s\n' RC-CAP2 RC-CAP1 RC-CLAIM RC-DEPBOTH RC-DEPOK RC-GATEOPEN RC-TOMB)
+check_rc "ready order: exits 0" 0 "$rc_rc"
+rc_got=$(printf '%s' "$rc_out" | tr '\n' ' ')
+[ "$rc_out" = "$rc_want" ]
+check_rc "ready order: the ids and their order are the rule's (got: $rc_got)" 0 $?
+[ "$(head -1 "$tmp/rc-err")" = "# source: issues" ]
+check_rc "ready order: stderr opens with '# source: issues'" 0 $?
+check_contains "ready order: the minPlugin card's update line" "RC-MIN needs maxine-agents>=999.0.0" "$(cat "$tmp/rc-err")"
+check_contains "ready order: the no-id warning" "backlog issue with no id: label skipped" "$(cat "$tmp/rc-err")"
+
+# --- R3. a failed Issues read with no cache exits non-zero, never an empty list ---
+rm -f "$rc_work/.claude/.issues-ready-cache.tsv"
+printf '%s\n' '#!/bin/bash' 'echo "HTTP 502: Bad Gateway (canned)" >&2' 'exit 1' > "$rc_gh/gh-fail"
+chmod +x "$rc_gh/gh-fail"; mv "$rc_bin/gh" "$rc_gh/gh-ok"; cp "$rc_gh/gh-fail" "$rc_bin/gh"
+rc_out=$(rc_cc ready 2>"$tmp/rc-err"); rc_rc=$?
+mv "$rc_gh/gh-ok" "$rc_bin/gh"
+[ "$rc_rc" -ne 0 ]; check_rc "ready failure: a failed Issues read with no cache exits non-zero (rc=$rc_rc)" 0 $?
+[ -z "$rc_out" ]; check_rc "ready failure: ...with nothing on stdout" 0 $?
+check_contains "ready failure: ...saying why" "Issues query failed and no cached snapshot" "$(cat "$tmp/rc-err")"
+
+# --- R4. a ref table inherited from the environment is dropped: one could fake a claim on every card
+# (an empty ready list passes a drained check) or hide every claim. The files reader never loads its own.
+mkcard "$rc_work" backlog "RC-READY-x.md" RC-READY "" ""
+mkcard "$rc_work" backlog "RC-CLAIMED-x.md" RC-CLAIMED "" ""
+git -C "$rc_work" add kanban; git -C "$rc_work" commit -q -m cards
+git -C "$rc_work" push -q origin HEAD:main; git -C "$rc_work" fetch -q origin main
+rc_out=$(rc_cc ready --source=files 2>/dev/null)
+printf '%s\n' "$rc_out" | grep -qx RC-READY && ! printf '%s\n' "$rc_out" | grep -qx RC-CLAIMED
+check_rc "inherited table: (fixture) files ready lists RC-READY and hides the claimed RC-CLAIMED" 0 $?
+rc_out=$(export _KANBAN_REF_TABLE_SET=1 _KANBAN_REF_TABLE="0123456789abcdef0123456789abcdef01234567"$'\t'"refs/maxine-agents/claim/RC-READY"
+    rc_cc ready --source=files 2>/dev/null)
+printf '%s\n' "$rc_out" | grep -qx RC-READY
+check_rc "inherited table: a table faking a claim on RC-READY is dropped (RC-READY still listed)" 0 $?
+rc_out=$(export _KANBAN_REF_TABLE_SET=1 _KANBAN_REF_TABLE=; rc_cc ready --source=files 2>/dev/null)
+! printf '%s\n' "$rc_out" | grep -qx RC-CLAIMED
+check_rc "inherited table: an empty inherited table is dropped (RC-CLAIMED still left out)" 0 $?
+
+# =============================================================================
 # No shipped file still names a lock branch, the old local caches or a short-name claim read.
 # =============================================================================
 old_names=$(grep -rnE 'heads/(claim|gate-clear|devloop)|refs/devloop|ls-remote --heads origin "(claim|gate-clear)|refs/remotes/origin/claim' "$repo_root/plugins")

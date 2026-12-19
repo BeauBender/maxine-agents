@@ -134,6 +134,10 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/deny-reviewer-mutation.sh\""
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-pull-mode-state.sh\""
           }
         ]
       },
@@ -143,6 +147,10 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/require-worktree.sh\""
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-pull-mode-state.sh\""
           }
         ]
       },
@@ -237,7 +245,8 @@
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-still-actionable.sh\""
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/hooks/check-still-actionable.sh\"",
+            "timeout": 120
           },
           {
             "type": "command",

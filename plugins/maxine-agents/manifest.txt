@@ -38,6 +38,7 @@ hooks/sync-shared-memory.sh:x
 hooks/check-still-actionable.sh:x
 hooks/untracked-baseline.sh:x
 hooks/idle-pull-nudge.sh:x
+hooks/guard-pull-mode-state.sh:x
 hooks/cleanup-merged-branches.sh:x
 scripts/branch-push.sh:x
 scripts/setup-shared-memory.sh:x

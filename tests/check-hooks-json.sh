@@ -133,6 +133,24 @@ readme_to=$(sed -n 's/.*`guard-risk-tier\.sh`.*Hook timeout \([0-9][0-9]*\) s.*/
 [ -n "$grt_to" ] && [ "$readme_to" = "$grt_to" ]
 report "hooks/README.md states guard-risk-tier's timeout as hooks.json sets it (README '${readme_to}', hooks.json '${grt_to}')" $?
 
+# check-still-actionable carries an explicit timeout above the sum of its bounded reads (the 15 s claims
+# list, the 20 s ready box and the 10 s queue read), and the hooks README states the same number
+csa_to=$(python3 - "$hooks_json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for groups in d.get("hooks", {}).values():
+    for g in groups:
+        for h in g.get("hooks", []):
+            if "check-still-actionable.sh" in h.get("command", ""):
+                print(h.get("timeout", "")); sys.exit(0)
+PY
+)
+case "$csa_to" in ''|*[!0-9]*) r=1 ;; *) [ "$csa_to" -ge 45 ]; r=$? ;; esac
+report "hooks.json: check-still-actionable has a numeric timeout of at least 45 s (got '${csa_to}')" "$r"
+readme_to=$(sed -n 's/.*`check-still-actionable\.sh` has a hook timeout of \([0-9][0-9]*\) s.*/\1/p' "$plugin_root/hooks/README.md" | head -1)
+[ -n "$csa_to" ] && [ "$readme_to" = "$csa_to" ]
+report "hooks/README.md states check-still-actionable's timeout as hooks.json sets it (README '${readme_to}', hooks.json '${csa_to}')" $?
+
 # ===========================================================================
 # 3. SMOKE: fixture repo WITHOUT .claude/maxine-agents.json -- every registered
 #    hook, fed a plausible synthetic payload on stdin, exits 0 with ZERO

@@ -14,6 +14,9 @@
 #   - throttle: a transcript with live backpressure drops the cap to
 #     swarm.throttledMaxAgents (audit throttle=1).
 #   - always exit 0 for `next`.
+#   - next --only: the scope drops ready cards before the conflict and budget
+#     steps; unscoped output is byte-identical; a failed epic read keeps the
+#     listed ids under one "# scope:" line.
 #   - lint: acyclic backlog reports so; a depends_on cycle exits 1 naming
 #     it; a dangling dep warns without faking a cycle.
 #   - lint's refs arm (AR-16/LOOP62): the same DAG check over card refs on
@@ -399,6 +402,51 @@ if [ -s "$rgh_state/calls.log" ]; then
 else
     report "refs lint: fake-gh calls.log stays EMPTY (no gh shellout)" 0
 fi
+
+# =============================================================================
+# 6b. next --only: the run's scope applies before the conflict and budget steps.
+# =============================================================================
+# The exact unscoped output of section 1's board, as the scheduler printed it before --only existed.
+IFS= read -r -d '' golden <<'EOF'
+spawn FIX1
+spawn FIX2
+# conflict: FIX3 FIX1
+# undeclared: FIX4 (no touch-set -- decompose: follow the plugin's commands/plan.md by path)
+# cap=3 active=0 throttle=0 load=ok picked=2 live=0
+EOF
+out=$(run_next)
+[ "$out" = "${golden%$'\n'}" ]; report "unscoped next prints the same bytes as before --only" $?
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_MAXAGENTS=1 "$sched" next --only FIX2 2>/dev/null)
+check_contains "--only FIX2 at cap 1: the in-scope card ranked second spawns" "spawn FIX2" "$out"
+check_not_contains "--only FIX2 at cap 1: the out-of-scope first card neither spawns nor takes the slot" "spawn FIX1" "$out"
+out=$(cd "$work" && "$sched" next --only "FIX3" 2>/dev/null)
+check_contains "--only FIX3: an out-of-scope candidate no longer pushes it out as a conflict" "spawn FIX3" "$out"
+check_not_contains "--only FIX3: no conflict line against the out-of-scope FIX1" "# conflict: FIX3" "$out"
+out=$(cd "$work" && "$sched" next --only "FIX1 FIX3" 2>/dev/null)
+check_contains "--only FIX1 FIX3: an in-scope conflict still holds" "# conflict: FIX3 FIX1" "$out"
+out=$(cd "$work" && "$sched" next --only "epic:test" 2>/dev/null)
+[ "$out" = "${golden%$'\n'}" ]; report "--only epic:test keeps every card of the epic (same output as unscoped)" $?
+out=$(cd "$work" && "$sched" next --only "epic:other" 2>/dev/null)
+check_not_contains "--only epic:other: no card of another epic spawns" "spawn" "$out"
+check_contains "--only epic:other: the audit shows nothing picked" "picked=0" "$out"
+out=$(cd "$work" && MAXINE_AGENTS_SWARM_MAXAGENTS=1 "$sched" next --only "$(printf 'epic:other\tFIX2')" 2>/dev/null)
+check_contains "--only with a tab between items: each item still matches (FIX2 spawns)" "spawn FIX2" "$out"
+err=$(cd "$work" && "$sched" next --only "fix1" 2>&1 >/dev/null); rc=$?
+check_rc "--only with an item outside the grammar is refused" 2 "$rc"
+check_contains "--only refusal names the grammar" "epic:<name>" "$err"
+
+# An epic read that fails keeps only the listed ids and says so (Issues mode, the ready list replayed from its cache).
+iw="$tmp/issues-work"; igh="$tmp/issues-gh"
+git init -q "$iw" && mkdir -p "$iw/.claude" "$igh"
+printf '{"enabled":true,"kanban":{"source":"issues","repo":"fixture/board"},"cardPrefixes":["FIX"]}' > "$iw/.claude/maxine-agents.json"
+printf 'backlog\tid:FIX1,state:backlog,epic:ga\nbacklog\tid:FIX2,state:backlog,epic:gb\n' > "$iw/.claude/.issues-ready-cache.tsv"
+printf '%s\n' '#!/bin/bash' 'exit 1' > "$igh/gh"; chmod +x "$igh/gh"
+out=$(cd "$iw" && PATH="$igh:$PATH" "$sched" next --only "FIX2 epic:ga" 2>/dev/null)
+check_contains "--only, epic read fails: one scope line says so" "# scope: the card epics could not be read" "$out"
+check_contains "--only, epic read fails: the listed id still counts" "# undeclared: FIX2" "$out"
+check_not_contains "--only, epic read fails: the epic's card is not let in" "FIX1" "$out"
+out=$(cd "$iw" && PATH="$igh:$PATH" "$sched" next 2>/dev/null)
+check_not_contains "unscoped next never reads the epics (no scope line)" "# scope:" "$out"
 
 # =============================================================================
 # 7. Nothing above reached a real gh or the enclosing repository's backlog.

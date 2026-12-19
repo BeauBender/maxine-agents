@@ -2,7 +2,7 @@
 # scripts/swarm-scheduler.sh -- the deterministic spawn/throttle decision. The orchestrator consults `next` each loop tick; the OUTPUT
 # is the whole contract: zero or more "spawn <id>" lines plus one trailing "# cap=.. active=.. throttle=.. load=.. picked=.. live=.." audit
 # line. It never claims, spawns or mutates: it DECIDES, the orchestrator acts. `next` always exits 0 (the other subcommands do not).
-#   next [--transcript <path>]        the admission rules are documented above the `next` arm
+#   next [--transcript <path>] [--only "<ids and epic:<name>>"]   the admission rules are documented above the `next` arm
 #   lint                              the planner's DAG validator over the open backlog: exit 1 on a depends_on cycle (named), warn
 #                                     lines for dangling deps (an id that is neither a live card nor done). Read-only.
 #   stacks [--mode auto|always|off]   the PR stack plan for the open cards (the `stack` / `single` / `waits` lines of stack-order.sh)
@@ -20,6 +20,8 @@ _ss_dir=$(cd "$(dirname "$0")" && pwd)
 . "$_ss_dir/../lib/ref-store.sh"
 # shellcheck source=/dev/null
 . "$_ss_dir/kanban-refs-lib.sh"
+# shellcheck source=/dev/null
+. "$_ss_dir/../lib/pull-mode.sh"   # devloop_pull_mode_scope_valid, devloop_pull_mode_in_scope (--only)
 
 die() { echo "swarm-scheduler: $*" >&2; exit 2; }
 
@@ -29,13 +31,19 @@ cmd="${1:-next}"
 shift 2>/dev/null || true
 transcript="${MAXINE_AGENTS_TRANSCRIPT:-}"
 stack_mode=""
+only=""; has_only=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --transcript) [ $# -ge 2 ] || die "--transcript needs a path"; transcript="$2"; shift 2 ;;
         --mode) [ $# -ge 2 ] || die "--mode needs a value"; stack_mode="$2"; shift 2 ;;
+        --only) [ $# -ge 2 ] || die "--only needs its items"; only=$(printf '%s\n' "$2" | tr -s ' \t\n' '   ' | sed 's/^ //; s/ $//')
+            has_only=1; shift 2 ;;
         *) die "unknown arg '$1'" ;;
     esac
 done
+if [ -n "$has_only" ]; then
+    devloop_pull_mode_scope_valid "$only" || die "--only '$only': give card ids and epic:<name> items, space-separated"
+fi
 
 # _ss_knob <key> <fallback> -- numeric knob wrapper. It FORWARDS its first
 # argument to devloop_config, so the concrete keys live at the call sites
@@ -117,7 +125,10 @@ case "$cmd" in
 # overlaps an ACTIVE lane's stored set or an already-picked candidate's ("# conflict: <id> <other>"). An active lane with an EMPTY stored
 # set, one holding only swarm.overlapExempt entries (`swarm-touchset.sh nonexempt` exits 1), or one whose stored touches hold an escape
 # (`\"`/`\\`) counts as undeclared and conflicts with every candidate; an exempt-only CANDIDATE is admitted only when no lane is active
-# and nothing else is picked this tick, and once picked it blocks the rest; pick up to budget.
+# and nothing else is picked this tick, and once picked it blocks the rest; pick up to budget. With --only, the ready list keeps
+# only the cards the items list or whose epic they name (the open cards' epics, read as `cards` reads them) before any of
+# this, so a card outside the run neither takes the budget nor conflicts; a failed epic read keeps the listed ids and says so
+# in one `# scope:` line.
 next)
     cap=$(_ss_knob swarm.maxAgents 3)
     throttled_cap=$(_ss_knob swarm.throttledMaxAgents 1)
@@ -187,6 +198,17 @@ EOF
     fi
 
     ready=$(cd "$root" && "$_ss_dir/claim-card.sh" ready 2>/dev/null)
+    if [ -n "$has_only" ] && [ -n "$ready" ]; then
+        : > "$work/cards"
+        case " $only" in
+            *" epic:"*)
+                if ! _ss_backlog_cards "$work/cards" open 2>/dev/null; then
+                    : > "$work/cards"
+                    echo "# scope: the card epics could not be read; only the ids --only lists count"
+                fi ;;
+        esac
+        ready=$(devloop_pull_mode_in_scope "$only" "$ready" "$(cat "$work/cards")" | tr ' ' '\n')
+    fi
     picked=0
     pick_n=0
     while IFS= read -r id; do

@@ -136,3 +136,79 @@ Selftests: `tests/check-risk-tier.sh`, `tests/check-review-agents.sh`, `tests/ch
 | `sync-shared-memory.sh` | Stop | `hooks.json` | the same `redact.*` keys: a memory note that names a private identifier is not committed or pushed into a non-private origin; stderr names the note and line, the log gets a `redact fail` line. |
 
 Selftest: `tests/check-redact.sh`.
+
+## LOOP663 — pull mode's off, and the state-file guard
+
+| Hook | Event / matcher | Registered in | Knob(s) |
+|---|---|---|---|
+| `guard-pull-mode-state.sh` | PreToolUse: `Bash`, `Edit\|Write\|MultiEdit\|NotebookEdit` | `hooks.json` | none beyond `devloop_enabled`: refuses (exit 2) a direct write to or deletion of `.claude/.pull-mode` or `.git/maxine-agents/pull-mode-armed` (an output redirection to either; `rm`, `unlink`, `mv`, `tee` or `truncate` naming either; `sed` or `perl` with an in-place flag on either, where `-M`, `-m`, `-I`, `-e` and `-E` clusters are not in-place; `cp`, `ln` or `install` whose destination, the `-t` value or else the last non-option argument, names either; `dd` whose `of=` names either; an edit tool writing either) and points to `scripts/pull-mode.sh`. Reads and every `pull-mode.sh` call pass; a payload without `pull-mode` exits before any subprocess; a command the shell-word reader cannot read passes. |
+
+The unproven-off rule is the enforcement; the guard is only the early, clear message, so a spelling it misses still does
+not switch the loop off. `pull-mode.sh on` (both forms) also arms `.git/maxine-agents/pull-mode-armed`. While it exists,
+`pull-mode.sh off` writes only on the owner's typed `/maxine-agents:pull off` (the last owner message in the session
+transcript, read by `lib/owner-rows.sh`, the same reader as the Stop hook's owner-stop check) or on a drained loop, and
+records `by: owner` or `by: drained`; otherwise it refuses and names what remains (`commands/pull.md`). An off with neither
+line over the marker is not trusted by `lib/pull-mode.sh`: `check-still-actionable.sh` and `idle-pull-nudge.sh` treat the
+mode as the marker's on and say that an off without proof was ignored, and `devloop_pull_mode_merge` reports both modes, so
+the stricter cap judges the merge. A repository with no marker (never turned on, a fresh clone, an old one-word file)
+behaves as before.
+
+Limit: the agent and the owner share one account on the machine, so a file cannot prove who wrote it. An agent that sets
+out to forge the record (the proof line, the marker, the session transcript, the `MAXINE_AGENTS_TRANSCRIPT` variable,
+which `pull-mode.sh off` reads in place of the session's own transcript as a test seam, or `CLAUDE_CODE_SESSION_ID`:
+running `on --session` under another session id, or none, moves pull mode away from this session) gets past this. In the
+same way, any background task the session started and has not ended counts as a wake source for an idle re-stop, however
+long it runs. The goal is that no
+ordinary or mistaken off takes effect; the refusals and the ignored offs are recorded in telemetry
+(`pull_mode_off_refused`, `pull_mode_unproven_off`, and `by=` on `pull_mode`). When the owner's typed command cannot be
+checked (no jq, no session id, not exactly one transcript), the refusal says so and prints the owner's own way out: from
+the owner's own terminal, remove the marker and the state file and run `pull-mode.sh off`.
+
+Selftests: `tests/check-guard-pull-mode-state.sh`, `tests/check-pull-mode.sh`, `tests/check-still-actionable.sh`,
+`tests/check-idle-pull-nudge.sh`.
+
+## LOOP430 — what refuses a stop with pull mode on
+
+With pull mode on, `check-still-actionable.sh` refuses a stop (exit 2) for uncommitted work, a branch with commits not on
+the remote, an advisory line, or startable work: a card `swarm-scheduler.sh next` would spawn, and the refusal names the
+cards. That read runs at most once per stop, and only where it is used: to judge a stop nothing else refuses, to word a
+refusal of the generic nudge (a hold changes it), and for the refusal cap's note; an honoured stop, an owner stop, an
+unwatched-spawn refusal and pull mode off never pay for it. A `# hold: at-cap` or
+`# hold: load` line is not startable work. When the stop is refused for another reason while the scheduler holds, the
+nudge does not say to pull a card: it names the lanes in a state that waits on the orchestrator (reviewing, queued,
+rework, conflict, ci-wait, human-gate, from `swarm-lane.sh list`) and the merge-queue entries. One 20 s box holds the
+scheduler and the ready list's own exit (`next` exits 0 when that read fails); a timeout or a failed read counts no card
+and adds one report line, so it never refuses a stop by itself. Worst case the hook spends the 15 s claims list, the 20 s
+ready box and the 10 s queue read, so `check-still-actionable.sh` has a hook timeout of 120 s in `hooks.json`.
+
+Run scope: `pull-mode.sh on --session --scope "<card ids and epic:<name> items>"` records a `run-scope:` line, and the
+hook and the drained check of `pull-mode.sh off` pass it to `swarm-scheduler.sh next --only "<items>"`. The scheduler
+drops every ready card the items do not list, or whose epic they do not name (the open cards' epics, as `cards` reads
+them), before its touch-set, conflict and budget steps, so a card outside the run neither takes a slot nor pushes one
+inside it out as a conflict; an epic read that fails keeps the listed ids and prints one `# scope:` line (reported here,
+unreadable in the drained check). In the drained check a `# hold:` line counts only while a ready card inside the scope
+waits behind it. `commands/swarm-pull.md` and `commands/orchestrate.md` pass the owner's limits this way and call
+`next --only` on every tick. A machine-wide `/maxine-agents:pull on` has no scope: every ready card counts, and a scope
+asked for over one is reported as not recorded. A scope is bound to the owner's turn: the on also records
+`scope-turn: <uuid>`, the owner's latest message in the transcript (`devloop_owner_last_row` in `lib/owner-rows.sh`; a row a
+tool produced never counts). Over an armed on, dropping the scope or keeping every armed item always goes through; any
+other scope needs an owner message newer than that turn, else it is refused and nothing is written, so an agent cannot
+narrow its scope to drain the loop. The first scope of a run needs an owner message; without one, or without jq or the
+transcript, `--scope` is refused and pull mode is on with no scope.
+
+Idle re-stop: a re-stop with no tool call since the last refusal is let through only when something will wake the
+session: a live spawn of this session, a background task it started that has not ended (its tool result names a task id,
+and no task notification or `TaskStop` for that id came later; read by `lib/owner-rows.sh` from the transcript's last
+16 MB), or a live declared wait. A declared wait does not honour a stop whose only reason is a ready card at once: the
+first stop is refused with the cards named, and the idle re-stop after it is let through because the wait is a wake
+source. With nothing to wake it the stop is refused and counted, unless the refusal cap cannot end the turn
+(`pullMode.maxRefusalsPerTurn` is 0, or `.claude/.stop-refusals.log` cannot be written: a link, not a file, or
+unwritable). The count is kept per session, one `<session> <n>` line each (at most 50, the oldest dropped), rewritten
+through a temp file under `.git/maxine-agents` and `mv` (in place when the root has no `.git` directory), so two
+sessions in one clone never reset each other's count. The cap stays the loop breaker: at the cap the state report is
+printed, then one note listing every reason the refusals had (uncommitted work, unpushed branches, advisory lines, ready
+cards, lanes waiting on the orchestrator), and a `stop_refusal_cap` telemetry event records the card ids. Unchanged: the owner's interrupt or rejection still ends the turn first, pull mode off only reports, and the
+unwatched-spawn refusal and the unproven-off rule stand.
+
+Selftests: `tests/check-still-actionable.sh`, `tests/check-still-actionable-reStop.sh`, `tests/check-pull-mode.sh`,
+`tests/check-swarm-scheduler.sh`, `tests/check-hooks-json.sh`.

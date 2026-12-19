@@ -40,6 +40,8 @@ repo_root=$(_devloop_repo_root 2>/dev/null) || exit 0
 
 pm=$(devloop_pull_mode_effective "$repo_root" 2>/dev/null || true)
 [ "${pm%% *}" = "on" ] || exit 0
+why=""
+[ "${pm#* }" != unproven-off ] || why=" An off without proof was ignored (no by: owner or by: drained line over an armed on): the owner types /maxine-agents:pull off, or run pull-mode.sh off once the loop is drained."
 
 sid=$(_inudge_field session_id | tr -c 'A-Za-z0-9._-' '_')
 [ -n "$sid" ] || sid=$(devloop_session_id 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')
@@ -108,5 +110,5 @@ fi
 
 label=""
 if printf '%s\n' "$first" | grep -Eq '^[A-Za-z][A-Za-z0-9_-]{0,31}$'; then label=" (next: $first)"; fi
-printf 'maxine-agents pull mode is on and %s card(s) are ready%s: continue the loop: rank and pull the next ready card (steps in %s/commands/orchestrate.md), no question needed.\n' "$n" "$label" "${CLAUDE_PLUGIN_ROOT:-$(cd "$_inudge_dir/.." && pwd)}" >&2
+printf 'maxine-agents pull mode is on and %s card(s) are ready%s: continue the loop: rank and pull the next ready card (steps in %s/commands/orchestrate.md), no question needed.%s\n' "$n" "$label" "${CLAUDE_PLUGIN_ROOT:-$(cd "$_inudge_dir/.." && pwd)}" "$why" >&2
 exit 2
