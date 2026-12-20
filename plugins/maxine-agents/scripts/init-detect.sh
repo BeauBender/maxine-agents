@@ -515,7 +515,7 @@ if [ -z "$review_rounds_configured" ]; then
     printf 'QUESTION=%s\t%s\t%s\t%s\t%s\t%s\n' \
         "review_max_rounds" \
         "Review rounds" \
-        "How many review rounds may one card take? Each round is a review panel on the card's change (three agents at the M and H tiers); a fix that only settles Importants and carries the stamp is not a new round. Choose Other to type another number." \
+        "How many review rounds may one card take? Each round is a review panel on the card's change that finds a Blocker or an Important (three agents at the M and H tiers); a clean panel, and a fix that only settles Importants and carries the stamp, are not rounds. Choose Other to type another number." \
         "3:three rounds (review.maxRounds: 3, the default)" \
         "2:two rounds" \
         "5:five rounds (highest token spend)"
@@ -524,9 +524,9 @@ if [ -z "$review_oncap_configured" ]; then
     printf 'QUESTION=%s\t%s\t%s\t%s\t%s\n' \
         "review_on_cap" \
         "When the last review round still finds a Blocker" \
-        "What should the loop do when the last allowed review round still finds a Blocker? A card with an open Blocker is never merged either way." \
-        "escalate:escalate to the top model once, then hold for you (review.onCap: escalate, the default)" \
-        "hold:hold for you right away (review.onCap: hold)"
+        "What should the loop do when the last allowed review round still finds a Blocker? A card with an open Blocker is never merged either way, and a held card waits while the loop pulls the next one; nobody is asked." \
+        "escalate:escalate to the top model once, then hold the card and go on (review.onCap: escalate, the default)" \
+        "hold:hold the card right away and go on (review.onCap: hold)"
 fi
 
 cadence_configured=""

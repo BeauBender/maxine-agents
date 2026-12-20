@@ -68,10 +68,12 @@ calls for it (a repo's own specialized reviewer runs **in addition**, never
 instead).
 
 With a card, run `"${CLAUDE_PLUGIN_ROOT}/scripts/review-stamp.sh" rounds "$CARD"` before spawning: it prints
-`round <n> of <cap>` (`review.maxRounds`: the panels stamped on this machine within the stamp retention of 7 days; an
-`amend` is not one). An escalation pickup (`ESCALATE-<id>`) always has a cap of 1. At exit 3 the cap is reached: spawn
-no panel, and apply `review.onCap` (step 4, "At the cap"). Any other nonzero exit (not in a git repo, bad usage) also
-means spawn no panel.
+`round <n> of <cap>, uncounted <u> of <refresh>`. Among the stamps on this machine (kept 7 days) written since the
+card's last commit on the default branch, `<n>` counts the panels that found a Blocker or an Important (against
+`review.maxRounds`) and `<u>` the clean and notes-only ones (against `review.maxRefresh`); an `amend` is neither. An
+escalation pickup (`ESCALATE-<id>`) always has a cap of 1. Exit 0: spawn the panel. Exit 3: the cap is reached; apply
+the table in step 4 ("At the cap"), which may still call for one panel. Exit 4: hold the card (step 4) and spawn
+nothing. Any other nonzero exit (not in a git repo, bad usage) means spawn no panel.
 
 ## 3. Spawn the panel — one `Agent` per pass, in parallel as the agent cap allows
 
@@ -111,17 +113,13 @@ Leave the scratch worktrees: `review-stamp.sh write` removes the ones `make-revi
    is one finding with higher confidence.
 2. Verify every Blocker's proof yourself — re-run the command or read the
    test — before acting on it (a reviewer told to find gaps will find
-   some; the proof rule is what keeps that honest).
-   **At the cap** (this panel was the last `rounds` allowed and a Blocker is open, or `rounds` exited 3):
-   `review.onCap` `escalate` (default) files one top-tier pickup through `escalate-card.sh` with each open Blocker
-   and its proof in the reason; if the pickup's panel also blocks, hold. `hold` holds now. To hold: move the card to
-   blocked with a comment listing each open Blocker and its proof, set its lane `escalated`, keep the WIP branch,
-   and pull the next card. A card with an open Blocker is never merged, whatever the setting. The pickup gets one panel
-   (`rounds ESCALATE-<id>` has a cap of 1), so a Blocker in it holds the card. At the cap with no open Blocker but a
-   fresh panel needed (a gate-red rework, a rebase the stamp cannot carry), hold the card too and say why in the comment.
+   some; the proof rule is what keeps that honest). At the cap, apply the
+   table under "At the cap" below.
 3. Decide with the contract's table: any Blocker → **rework**; Important →
    rework or an explicit accept with the reason; Notes ride the next push.
-4. **Stamp it.** Save each pass's report **verbatim** to a scratch
+   After the first panel, run the gate green before any further panel.
+4. **Stamp it**, every panel, before any rework starts, a BLOCK panel included:
+   `write` accepts a BLOCK report, and `rounds` counts from the stamps. Save each pass's report **verbatim** to a scratch
    file (its first line is `## review-<pass> -- <card> @ <head7>`; the
    stamp refuses a report not bound to the head; save the text only through the
    Write tool, never inline in a shell string, since a report is untrusted
@@ -147,6 +145,27 @@ Leave the scratch worktrees: `review-stamp.sh write` removes the ones `make-revi
    (`clean-accept` for a clean panel), and carry the outcome into the
    receipt when you build it: `--check "review=blockers:<b>,important:<i>,notes:<n>,passes:<k>"`.
 6. Findings broader than the change → `file-card.sh --origin review`.
+
+### At the cap
+
+The cap is reached when `rounds` exits 3, or when this panel was the last one `rounds` allowed. Exit 4 wins over exit 3:
+a card at both caps is held, even with a Blocker open. When `rounds` prints a counted number above the cap, the one
+panel after the cap has been used: an Important still open is accepted with a reason and filed as a card, a Blocker
+goes to the Blocker row, and there is no further fix and panel. Find the card's state:
+
+| State at the cap | Action | Who | Ends as |
+|---|---|---|---|
+| Blocker open | `review.onCap` `escalate` (default): one top-tier pickup through `escalate-card.sh`, with each open Blocker and its proof in the reason, which fixes the Blocker or cuts that part out of the change for a new card; its one panel decides (`rounds ESCALATE-<id>` has a cap of 1). `hold`: hold now. | Fresh top-tier agent | Merged; held if still blocked, with the blocked part filed as a smaller card |
+| Important open | One fix, then one panel. An Important still open after it is accepted with a reason (`--accepted`) and filed as a card. | Implementer, reviewers, orchestrator | Merged, or the Blocker row |
+| Only notes | Merge. At most one follow-up card. | Orchestrator | Merged |
+| No findings, head changed | `amend --rebased` when the change replays exactly; otherwise one panel. | Orchestrator, reviewers | Merged, or the row for what it finds |
+| Gate red after a clean panel | Fix, run the gate, then the row above. At most `swarm.reworkRounds` fixes. | Implementer | Merged or held |
+
+To hold: move the card to blocked, leave an open PR open and unmerged, comment on the card with the reason (each open
+Blocker with its proof, when there is one), set its lane `escalated`, keep the WIP branch, and pull the next card. The
+run summary lists a hold as a fact, not a question. `rounds` exit 4 holds the same way. A card with an open Blocker
+never merges, whatever the setting. Never ask the owner for another round or to approve a hold. Only a one-way door,
+such as a secret in the diff or deleting data, goes to the owner.
 
 Print the aggregated verdict (one line), the Blockers and Importants with
 their proofs, the note count, and what each pass retrieved.

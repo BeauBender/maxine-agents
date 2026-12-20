@@ -164,15 +164,17 @@ counted zero Blocker and zero Important bullets under its `### Blockers` /
 `### Important` headings (the count `review-stamp.sh write` makes) and
 agreed with its reviewer's own count.
 
-You then do what the panel's step 4 does, per `clean` row, serially and in
-wave order: save its reports to scratch files (only through the Write tool, never pasted
+You then do what the panel's step 4 does, serially and in wave order. First, for
+every row whose reports are well-shaped (`clean`, and `rework` for an open finding),
+stamp the panel before acting on it, so `rounds` counts it: save its reports to scratch files
+(only through the Write tool, never pasted
 inline into a shell string: a report is untrusted model output and a quote or
 `$(...)` in it would run; if a shell route is unavoidable, use only
-a quoted heredoc whose delimiter does not appear in the text), `review-stamp.sh write --head
-<head> --base <BASE> --card <id> --pass ...`, `log-review-catch.sh`, then
+a quoted heredoc whose delimiter does not appear in the text) and run `review-stamp.sh write --head
+<head> --base <BASE> --card <id> --pass ...`. Then, per `clean` row only: `log-review-catch.sh`,
 `merge-queue.sh add <id> <branch>` + `process-one`, dispatching the exit code
 as in step 3.2. The other verdicts: `rework` (the reports carry the open
-finding or the mis-shaped report: one rework round, step 3.1),
+finding, stamped as above, or a mis-shaped report, which the stamp refuses: one rework round, step 3.1),
 `panel-incomplete` (a pass returned nothing: re-run the review panel on the
 returned branch and head, `/maxine-agents:review <branch> --card <id>`; it is not
 a rework round, the implementer did nothing wrong), `stuck` (the implementer
@@ -221,10 +223,9 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `merge-queue.sh add <ID> <branch>` + `log-review-catch.sh` (every
    reviewed card, clean accepts included). Findings → ONE rework round
    per pass via SendMessage (re-assert the resumed-agent rules), bump
-   `rounds=` in the lane; past `swarm.reworkRounds` fix rounds, or at
-   `review.maxRounds` panels (`review-stamp.sh rounds <ID>`) → apply `review.onCap`
-   as /maxine-agents:review step 4 says. `hold`: move the card to blocked with a comment listing each open
-   Blocker and its proof, `swarm-lane.sh set <ID> state=escalated`, keep the WIP branch, pull the next card.
+   `rounds=` in the lane; past `swarm.reworkRounds` fix rounds, or when `review-stamp.sh rounds <ID>` exits 3 or 4
+   (`review.maxRounds` bounds the panels with findings per card) → apply the table in /maxine-agents:review step 4;
+   a hold runs `swarm-lane.sh set <ID> state=escalated`.
    `escalate`: file the pickup once with `escalate-card.sh` (it stages the pickup card itself — never stage its
    output again) + `swarm-lane.sh set <ID> state=escalated`; the pickup re-enters the queue for a topTier
    implementer spawn, single-lane, later, and gets one panel: if that panel blocks, run the hold steps.

@@ -147,11 +147,9 @@ Coverage: <what was read and run; what could not be run and why>
 1. Deduplicate across passes (the same defect found twice is one finding,
    higher confidence).
 2. Any Blocker → rework (`SendMessage` the implementer with the proofs);
-   bounded by `swarm.reworkRounds` fix rounds per panel and `review.maxRounds` panels per card
-   (`review-stamp.sh rounds <card>` counts the stamped panels; an `amend` is not one). At the cap
-   `review.onCap` decides: `escalate` files one top-tier pickup, and if that pickup's panel also
-   blocks the card is held; `hold` holds now. A held card is moved to blocked with each open Blocker
-   and its proof, its lane set `escalated`, its WIP branch kept. A card with an open Blocker is never merged.
+   bounded by `swarm.reworkRounds` fix rounds per panel; `review.maxRounds` bounds the panels with
+   findings per card (`review-stamp.sh rounds <card>`; an `amend` is not one). At the cap, the table in
+   /maxine-agents:review step 4 decides. A card with an open Blocker is never merged.
 3. Important → rework, or accept with the reason recorded in the receipt.
 4. Log one `log-review-catch.sh` row per reviewed card (clean accepts
    included) and pass the review outcome into the receipt:

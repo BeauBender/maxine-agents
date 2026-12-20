@@ -93,6 +93,12 @@ grep -qxF "requires: [macos]" "$created" 2>/dev/null && report "original require
 grep -qx "epic: demo-epic" "$created" 2>/dev/null && report "original epic carried forward" 0 || report "original epic carried forward" 1
 grep -q "worktree-agent-xyz" "$created" 2>/dev/null && report "WIP branch linked in body" 0 || report "WIP branch linked in body" 1
 grep -q "thrash: 2 rework rounds" "$created" 2>/dev/null && report "escalation reason linked in body" 0 || report "escalation reason linked in body" 1
+grep -qF "Fix each open Blocker, or cut the blocked part out of the change and name it in your hand-back so the orchestrator files it as a new card." "$created" 2>/dev/null \
+    && report "body lets the pickup fix each open Blocker or cut the blocked part out for a new card" 0 \
+    || report "body lets the pickup fix each open Blocker or cut the blocked part out for a new card" 1
+grep -qF "Code with an open Blocker never merges." "$created" 2>/dev/null \
+    && report "body says code with an open Blocker never merges" 0 \
+    || report "body says code with an open Blocker never merges" 1
 
 # --- THE load-bearing assertion: the ESCALATE card is READY ---------------
 # card_ready is the shared readiness predicate a still-actionable probe

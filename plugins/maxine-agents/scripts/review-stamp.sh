@@ -7,7 +7,7 @@
 #   write --head <sha> --base <sha> [--card <id>] --pass <name>=<report-file> ... [--accepted "<pass>:<Ix>: <reason>" ...]
 #   amend --head <new> --from <old> --accepted "<pass>:<Ix>: fixed in <sha7> | <reason>" ...
 #   amend --rebased --from <old> --head <new> [--base <ref>]   |   amend --rebased --old-base <sha> --from <old> --head <new> [--base <ref>]
-#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha>   (print the stamp JSON, rc 1 if none)   |   rounds <card>   (panels stamped; rc 3 at the cap)
+#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha>   (print the stamp JSON, rc 1 if none)   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
 # Each subcommand's contract is documented above its arm below. Each passes[] entry is one JSON line (with important_ids), so the reader needs no jq;
 # scalars are read via _devloop_getpath. amend copies each carried report to the new head's name; reports are pruned only once their stamp is gone
 # (stamps after 7 days). bash 3.2 safe.
@@ -459,23 +459,50 @@ cmd="${1:-}"
 [ -n "$cmd" ] || die "usage: review-stamp.sh {write|amend|check|show|rounds} ..."
 shift
 
-# rounds <card>: panels already stamped for the card (an amend is not a panel) as "round <n> of <cap>"; rc 3 once n reaches review.maxRounds.
+# rounds <card>: the card's panels (an amend is not a panel) written after the card's last commit on the default branch's first-parent
+# line (subject "<card>:" or "<card> ", read from the local ref, never fetched; a commit dated in the future is ignored, since its
+# author sets the date; none: every stamp counts). A panel whose passes found a Blocker or an
+# Important is counted against review.maxRounds; any other is uncounted, against review.maxRefresh. Prints
+# "round <n> of <cap>, uncounted <u> of <refresh>"; rc 4 once u reaches the refresh cap (hold), else rc 3 once n reaches the cap.
+_rs_knob_cap() {
+    # a leading zero or a non-number reads as 3; 10+ digits would overflow the integer test, so they read as a ceiling
+    case "$1" in (''|*[!0123456789]*|0*) echo 3 ;; (??????????*) echo 999999999 ;; (*) echo "$1" ;; esac
+}
 if [ "$cmd" = "rounds" ]; then
     rcard="${1:-}"
     [ -n "$rcard" ] && [ $# -eq 1 ] || die "usage: review-stamp.sh rounds <card>"
-    rcap=$(devloop_config review.maxRounds 3 2>/dev/null)
-    # a leading zero or a non-number reads as 3; 10+ digits would overflow the integer test, so they read as a ceiling
-    case "$rcap" in (''|*[!0123456789]*|0*) rcap=3 ;; (??????????*) rcap=999999999 ;; esac
-    # an escalation pickup gets one panel, then is held, whatever the configured cap
+    rcap=$(_rs_knob_cap "$(devloop_config review.maxRounds 3 2>/dev/null)")
+    rref=$(_rs_knob_cap "$(devloop_config review.maxRefresh 3 2>/dev/null)")
+    # an escalation pickup gets one panel with findings, then is held, whatever the configured cap
     case "$rcard" in (ESCALATE-*) rcap=1 ;; esac
-    rn=0
+    # the committer time of the card's newest commit the default branch recorded itself (a squash or merge commit, not one a merged
+    # side branch brought in), as UTC text the stamp's ts compares with
+    rmerged=""
+    rdef=$(devloop_default_base_ref)
+    if [ -n "$rdef" ]; then
+        rnow=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        rmerged=$(TZ=UTC git -c log.showSignature=false log --first-parent --format='%cd %s' --date='format-local:%Y-%m-%dT%H:%M:%SZ' "$rdef" -- 2>/dev/null \
+            | RS_CARD="$rcard" RS_NOW="$rnow" LC_ALL=C awk '
+                BEGIN { c = ENVIRON["RS_CARD"]; n = length(c); now = ENVIRON["RS_NOW"] }
+                {
+                    s = substr($0, index($0, " ") + 1); nx = substr(s, n + 1, 1)
+                    if (substr(s, 1, n) == c && (nx == ":" || nx == " ") && $1 <= now && $1 > best) best = $1
+                }
+                END { print best }')
+    fi
+    rn=0; ru=0
     for rf in "$checks_dir"/review-*.json; do
         [ -f "$rf" ] || continue
         grep -qxF "  \"card\": \"$(_rs_json_str "$rcard")\"," "$rf" || continue
         grep -q '^  "amended_from":' "$rf" && continue
-        rn=$((rn + 1))
+        if [ -n "$rmerged" ]; then
+            rts=$(sed -n 's/^  "ts": "\([^"]*\)",$/\1/p' "$rf")
+            [ "$rts" \> "$rmerged" ] || continue
+        fi
+        if grep -qE '^    [{]"name":.*"(blockers|important)":[1-9]' "$rf"; then rn=$((rn + 1)); else ru=$((ru + 1)); fi
     done
-    echo "round $rn of $rcap"
+    echo "round $rn of $rcap, uncounted $ru of $rref"
+    [ "$ru" -lt "$rref" ] || exit 4
     [ "$rn" -lt "$rcap" ] || exit 3
     exit 0
 fi

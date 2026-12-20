@@ -701,53 +701,69 @@ report "LOOP190: ... saying the default branch could not be resolved (${out:0:12
 out=$(rs190 PATH="$PATH"); rc=$?
 report "LOOP190: control -- a healthy git names no default-branch failure (a repo with no resolvable default is positively absent) (rc $rc; ${out:0:100})" "$(has "$out" "cannot resolve the default branch" | tr 01 10)"
 
-# --- rounds: review panels per card, counted from the stamps ----------------------
+# --- rounds: panels with findings per card since its last merge, counted from the stamps ---------
 rd="$tmp/rounds"
 make_fixture_repo "$rd" '{"enabled": true}'
+# rstamp <card> <name> <verdict> [blockers] [important-ids] -- one commit and one correctness panel stamped on it
+rstamp() {
+    printf 'int %s;\n' "$2" > "$2.c"; git add "$2.c"; git commit -q -m "$2"
+    rh=$(git rev-parse HEAD)
+    mkreport "$tmp/rrep/$2.md" correctness "$(printf '%s' "$rh" | cut -c1-7)" "$3" "${4:-0}" "${5:-}"
+    "$rs" write --head "$rh" --base "$rbase" --card "$1" --pass correctness="$tmp/rrep/$2.md" >/dev/null 2>&1
+}
 (
     cd "$rd" || exit 1
     rbase=$(git rev-parse HEAD)
     mkdir -p "$tmp/rrep"
-    for n in 1 2 3; do
-        printf 'int r%s;\n' "$n" > "r$n.c"; git add "r$n.c"; git commit -q -m "r$n"
-        rh=$(git rev-parse HEAD)
-        rid=""; [ "$n" -eq 3 ] && rid="I1"
-        mkreport "$tmp/rrep/r$n.md" correctness "$(printf '%s' "$rh" | cut -c1-7)" CLEAN 0 "$rid"
-        "$rs" write --head "$rh" --base "$rbase" --card LOOPR --pass correctness="$tmp/rrep/r$n.md" >/dev/null 2>&1
-    done
+    rstamp LOOPR r1 CLEAN
+    rstamp LOOPR r2 CLEAN
+    rstamp LOOPR r3 ACCEPT-WITH-FINDINGS 0 I1
     printf '%s\n' "$(git rev-parse HEAD)" > "$tmp/rounds.head"
-    printf 'int other;\n' > other.c; git add other.c; git commit -q -m "other card"
-    rh=$(git rev-parse HEAD)
-    mkreport "$tmp/rrep/o.md" correctness "$(printf '%s' "$rh" | cut -c1-7)" CLEAN
-    "$rs" write --head "$rh" --base "$rbase" --card LOOPO --pass correctness="$tmp/rrep/o.md" >/dev/null 2>&1
-    printf 'int esc;\n' > esc.c; git add esc.c; git commit -q -m "escalation pickup"
-    rh=$(git rev-parse HEAD)
-    mkreport "$tmp/rrep/e.md" correctness "$(printf '%s' "$rh" | cut -c1-7)" CLEAN
-    "$rs" write --head "$rh" --base "$rbase" --card ESCALATE-LOOPR --pass correctness="$tmp/rrep/e.md" >/dev/null 2>&1
+    rstamp LOOPO o1 CLEAN
+    rstamp ESCALATE-LOOPR e1 ACCEPT-WITH-FINDINGS 0 I1
+    rstamp LOOPF f1 ACCEPT-WITH-FINDINGS 0 I1
+    rstamp LOOPF f2 BLOCK 1
+    rstamp LOOPF f3 ACCEPT-WITH-FINDINGS 0 "I1 I2"
+    rstamp LOOPC c1 CLEAN
+    rstamp LOOPC c2 CLEAN
+    rstamp LOOPC c3 CLEAN
+    rstamp LOOPM m1 ACCEPT-WITH-FINDINGS 0 I1
+    rstamp LOOPM m2 ACCEPT-WITH-FINDINGS 0 I1
+    printf '%s\n' "$(git rev-parse HEAD)" > "$tmp/rounds.m2"
+    rstamp LOOPT t1 ACCEPT-WITH-FINDINGS 0 I1
+    printf '%s\n' "$(git rev-parse HEAD)" > "$tmp/rounds.t1"
+    rstamp LOOPT t2 ACCEPT-WITH-FINDINGS 0 I1
+    printf '%s\n' "$(git rev-parse HEAD)" > "$tmp/rounds.t2"
 ) 2>/dev/null
 cd "$rd" || exit 1
 out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=3 "$rs" rounds LOOPR 2>&1); rc=$?
-report "rounds: three panels with cap 3 -> rc 3 (rc $rc)" "$(t $rc 3)"
-report "rounds: prints 'round 3 of 3' ($out)" "$(has "$out" "round 3 of 3")"
-out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
-report "rounds: three panels with cap 4 -> rc 0 (rc $rc)" "$(t $rc 0)"
-report "rounds: prints 'round 3 of 4' ($out)" "$(has "$out" "round 3 of 4")"
-out=$("$rs" rounds LOOPR 2>&1); rc=$?
-report "rounds: the default cap is 3 (rc $rc)" "$(t $rc 3)"
+report "rounds: one panel with an Important and two clean ones -> rc 0 (rc $rc)" "$(t $rc 0)"
+report "rounds: prints 'round 1 of 3, uncounted 2 of 3' ($out)" "$(t "$out" "round 1 of 3, uncounted 2 of 3")"
+out=$("$rs" rounds LOOPF 2>&1); rc=$?
+report "rounds: three panels with findings, one of them BLOCK, at the default cap -> rc 3 ($out)" "$(t "$rc$out" "3round 3 of 3, uncounted 0 of 3")"
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPF 2>&1); rc=$?
+report "rounds: three panels with findings under cap 4 -> rc 0 ($out)" "$(t "$rc$out" "0round 3 of 4, uncounted 0 of 3")"
+out=$("$rs" rounds LOOPC 2>&1); rc=$?
+report "rounds: review.maxRefresh clean panels hold -> rc 4 ($out)" "$(t "$rc$out" "4round 0 of 3, uncounted 3 of 3")"
+out=$(MAXINE_AGENTS_REVIEW_MAXREFRESH=4 "$rs" rounds LOOPC 2>&1); rc=$?
+report "rounds: three clean panels under a refresh cap of 4 -> rc 0 ($out)" "$(t "$rc$out" "0round 0 of 3, uncounted 3 of 4")"
+out=$(MAXINE_AGENTS_REVIEW_MAXREFRESH=x "$rs" rounds LOOPC 2>&1); rc=$?
+report "rounds: a non-numeric review.maxRefresh reads as 3 (rc $rc; $out)" "$(t "$rc$out" "4round 0 of 3, uncounted 3 of 3")"
+out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=1 MAXINE_AGENTS_REVIEW_MAXREFRESH=2 "$rs" rounds LOOPR 2>&1); rc=$?
+report "rounds: rc 4 wins when the counted cap is reached too (rc $rc; $out)" "$(t "$rc$out" "4round 1 of 1, uncounted 2 of 2")"
 out=$("$rs" rounds LOOPNONE 2>&1); rc=$?
-report "rounds: a card with no stamp is round 0 (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 3")" 00)"
+report "rounds: a card with no stamp is round 0 (rc $rc; $out)" "$(t "$rc$out" "0round 0 of 3, uncounted 0 of 3")"
 out=$("$rs" rounds LOOPO 2>&1); rc=$?
-report "rounds: another card's stamps are not counted (rc $rc; $out)" "$(t "$rc$(has "$out" "round 1 of 3")" 00)"
+report "rounds: another card's stamps are not counted (rc $rc; $out)" "$(t "$rc$out" "0round 0 of 3, uncounted 1 of 3")"
 RH=$(cat "$tmp/rounds.head")
 printf 'int amended;\n' > am.c; git add am.c; git commit -q -m "amend fix"
 AH=$(git rev-parse HEAD)
 "$rs" amend --head "$AH" --from "$RH" --accepted "correctness:I1: fixed in amend" >/dev/null 2>&1; rc=$?
 report "rounds: the amend itself succeeds (rc $rc)" "$(t $rc 0)"
-out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=4 "$rs" rounds LOOPR 2>&1); rc=$?
-report "rounds: an amend does not raise the count ($out)" "$(t "$rc$(has "$out" "round 3 of 4")" 00)"
+out=$("$rs" rounds LOOPR 2>&1); rc=$?
+report "rounds: an amend of a panel with findings counts neither way ($out)" "$(t "$rc$out" "0round 1 of 3, uncounted 2 of 3")"
 "$rs" rounds >/dev/null 2>&1; rc=$?
 report "rounds: no card -> rc 2" "$(t $rc 2)"
-out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=x "$rs" rounds LOOPR 2>&1); rc=$?
 out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=x "$rs" rounds LOOPNONE 2>&1); rc=$?
 report "rounds: a non-numeric cap falls back to 3 with no stamps (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 3")" 00)"
 out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=0 "$rs" rounds LOOPNONE 2>&1); rc=$?
@@ -757,7 +773,50 @@ report "rounds: a 20-digit cap reads as a ceiling (rc $rc; $out)" "$(t "$rc$(has
 out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPZ 2>&1); rc=$?
 report "rounds: an escalation pickup with no stamp may run its one panel (rc $rc; $out)" "$(t "$rc$(has "$out" "round 0 of 1")" 00)"
 out=$(MAXINE_AGENTS_REVIEW_MAXROUNDS=5 "$rs" rounds ESCALATE-LOOPR 2>&1); rc=$?
-report "rounds: an escalation pickup is at the cap after one panel whatever the config (rc $rc; $out)" "$(t "$rc$(has "$out" "round 1 of 1")" 30)"
+report "rounds: an escalation pickup is at the cap after one panel with findings whatever the config (rc $rc; $out)" "$(t "$rc$(has "$out" "round 1 of 1")" 30)"
+# the card's last merge: a stamp not later than the newest "<card>: " or "<card> " commit on the default branch's first-parent line,
+# dated no later than now, is out of reach
+redate() { # <head> <ts> -- hand-date one stamp
+    sed "s/^  \"ts\": \".*\",\$/  \"ts\": \"$2\",/" "$rd/.claude/.pr-checks/review-$1.json" > "$tmp/redate.json" \
+        && mv "$tmp/redate.json" "$rd/.claude/.pr-checks/review-$1.json"
+}
+M2=$(cat "$tmp/rounds.m2")
+m1stamp=$(grep -lxF '  "card": "LOOPM",' "$rd"/.claude/.pr-checks/review-*.json | grep -vF "review-$M2.json")
+m1stamp=${m1stamp##*/review-}; redate "${m1stamp%.json}" 2000-01-01T00:00:00Z
+GIT_COMMITTER_DATE="2001-01-01 05:00:00 +0500" git commit -q --allow-empty -m "LOOPM: an earlier merge (#1)"
+out=$("$rs" rounds LOOPM 2>&1); rc=$?
+report "rounds: a stamp older than the card's last merge on the default branch does not count (rc $rc; $out)" "$(t "$rc$out" "0round 1 of 3, uncounted 0 of 3")"
+git commit -q --allow-empty -m "LOOPRX: a lookalike card id"
+out=$("$rs" rounds LOOPR 2>&1); rc=$?
+report "rounds: a lookalike subject (<card>X: ...) does not reset the count (rc $rc; $out)" "$(t "$rc$out" "0round 1 of 3, uncounted 2 of 3")"
+redate "$M2" 2010-01-01T00:00:00Z
+GIT_COMMITTER_DATE="2011-01-01 00:00:00 +0000" git commit -q --allow-empty -m "LOOPM follow-up merge"
+out=$("$rs" rounds LOOPM 2>&1); rc=$?
+report "rounds: a newer '<card> ...' merge puts every earlier stamp out of reach (rc $rc; $out)" "$(t "$rc$out" "0round 0 of 3, uncounted 0 of 3")"
+GIT_COMMITTER_DATE="2099-01-01 00:00:00 +0000" git commit -q --allow-empty -m "LOOPF: a commit dated in the future"
+out=$("$rs" rounds LOOPF 2>&1); rc=$?
+report "rounds: a future-dated '<card>: ...' commit does not hide stamps written now (rc $rc; $out)" "$(t "$rc$out" "3round 3 of 3, uncounted 0 of 3")"
+grep -lxF '  "card": "LOOPC",' "$rd"/.claude/.pr-checks/review-*.json | while IFS= read -r cf; do
+    cf=${cf##*/review-}; redate "${cf%.json}" 2020-01-01T00:00:00Z
+done
+git checkout -q -b side-loopc
+GIT_COMMITTER_DATE="2021-01-01 00:00:00 +0000" git commit -q --allow-empty -m "LOOPC: work on a side branch"
+git checkout -q main
+git merge -q --no-ff -m "Merge branch 'side-loopc'" side-loopc
+out=$("$rs" rounds LOOPC 2>&1); rc=$?
+report "rounds: a '<card>: ...' commit a --no-ff merge brought in does not reset the count (rc $rc; $out)" "$(t "$rc$out" "4round 0 of 3, uncounted 3 of 3")"
+redate "$(cat "$tmp/rounds.t1")" 2026-01-01T06:30:00Z
+redate "$(cat "$tmp/rounds.t2")" 2026-01-01T07:30:00Z
+GIT_COMMITTER_DATE="2026-01-01 12:00:00 +0500" git commit -q --allow-empty -m "LOOPT: merged at 07:00Z"
+out=$(TZ=America/Los_Angeles "$rs" rounds LOOPT 2>&1); rc=$?
+report "rounds: the merge time compares in UTC whatever TZ says (06:30Z out, 07:30Z in; rc $rc; $out)" "$(t "$rc$out" "0round 1 of 3, uncounted 0 of 3")"
+# the cap table the rounds exits point to, and no option label that hands the hold to the owner
+rv="$repo_root/plugins/maxine-agents/commands/review.md"
+for row in "Blocker open" "Important open" "Only notes" "No findings, head changed" "Gate red after a clean panel"; do
+    report "review.md: the cap table has the row '$row'" "$(grep -qF "| $row |" "$rv" && echo 0 || echo 1)"
+done
+report "review.md: never asks the owner for another round" "$(grep -qF "Never ask the owner for another round" "$rv" && echo 0 || echo 1)"
+report "no 'hold for you' left in the plugin" "$(grep -rqF 'hold for you' "$repo_root/plugins/maxine-agents" && echo 1 || echo 0)"
 
 # --- the progress sync follows the stamped head, never the checked-out branch ------------------------------------
 if command -v jq >/dev/null 2>&1; then

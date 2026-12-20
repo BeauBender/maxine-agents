@@ -138,7 +138,7 @@ a full panel spend. Detail: `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/review.md`.
   open PR, move the card to review, report it HELD FOR A HUMAN, pull the next card); a `secret-hold` or unclassifiable
   head is held in every mode but `off` and escalated to the owner (LOOP171); a `guard-risk-tier` block is never routed around (logged as friction).
 - **Rework** (fixable findings): re-brief the same implementer via `SendMessage`, re-asserting the foreground-only /
-  commit-incrementally rules (hooks do not reliably backstop a resumed agent); at most `swarm.reworkRounds` fix rounds per panel and `review.maxRounds` panels per card (`review-stamp.sh rounds <ID>`; at the cap apply `review.onCap`, see /maxine-agents:review); an agent 24 h past its
+  commit-incrementally rules (hooks do not reliably backstop a resumed agent); at most `swarm.reworkRounds` fix rounds per panel; `review.maxRounds` bounds the panels with findings per card (`review-stamp.sh rounds <ID>`; at the cap, or at its exit 4, apply the table in /maxine-agents:review step 4); an agent 24 h past its
   first spawn is respawned, not revived (LOOP266). An Importants-only rework carries the stamp (`review-stamp.sh amend`); a Blocker needs a fresh panel.
 - **Escalate** when the spawn blew its budget, the rework rounds are exhausted, or the implementer reports "stuck".
   Leave its committed WIP branch in place and file the top-tier pickup card:

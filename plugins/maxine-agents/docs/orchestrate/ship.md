@@ -115,13 +115,13 @@ so the parent carries the branch both ways:
 
 The rework brief tells the fresh implementer to start every commit subject with `<card id>: ` and to commit only on the worktree branch it was given.
 
-Bounded by `swarm.reworkRounds` (fix rounds per panel) and `review.maxRounds` (panels per card). The fresh brief needs the foreground-only / commit-incrementally rules asserted
+Bounded by `swarm.reworkRounds` (fix rounds per panel); `review.maxRounds` bounds the panels with findings per card, and at the cap the table in /maxine-agents:review step 4 applies. The fresh brief needs the foreground-only / commit-incrementally rules asserted
 explicitly.
 
 ## Escalate
 
-Trigger when the returned `usage` (tokens/tool_uses) blew the per-spawn budget, or `swarm.reworkRounds` or `review.maxRounds` is
-exhausted, or the implementer self-reports "stuck". Leave the implementer's committed WIP branch in place
+Trigger when the returned `usage` (tokens/tool_uses) blew the per-spawn budget, or `swarm.reworkRounds` is
+exhausted, or the table in /maxine-agents:review step 4 calls for a pickup, or the implementer self-reports "stuck". Leave the implementer's committed WIP branch in place
 and file the top-tier-only pickup card with `escalate-card.sh` and record it with `model-telemetry.sh
 escalation` (the exact invocations are in the command body). `escalate-card.sh` stages the pickup card
 onto the live board itself (`kanban.sh stage` under the effective backend — files, issues or refs; LOOP58)
