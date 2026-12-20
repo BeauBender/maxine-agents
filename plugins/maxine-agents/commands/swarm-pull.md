@@ -263,8 +263,10 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `merge.ciTimeoutMinutes`, or it reports none yet under
    `merge.ciChecks: require`; lane `ci-wait`, nothing merged) → do NOT
    merge it yourself; re-`add` on a later pass — re-entry is cheap: while
-   the lane's tip, its pushed head and `origin/main` are unchanged, the
-   re-run skips rebase, gate, push and receipt and reads the checks again;
+   the lane's tip and its pushed head are unchanged and `origin/main` is
+   too (or the pushed head is contained in it: merging it changes
+   nothing), the re-run skips rebase, gate, push and receipt and reads
+   the checks again;
    the default `merge.ciTimeoutMinutes: 0` never sleeps inside your tool
    call, so each drain stays seconds long;
    `18` (CI RED — a check on the PR head failed; the message names it; lane
@@ -277,6 +279,13 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `rework`, nothing merged) → fix what it names (run `/maxine-agents:review`,
    re-gate, ...) and re-`add`; a refusal for main moving or a failed fetch
    comes back as `14` with the lane `queued` instead — just re-`add`;
+   `20` (MERGED TREE IS NOT THE TESTED TREE — the PR is merged, but the
+   squash commit differs from the tested head outside `merge.allowedDrift`,
+   or cannot be read;
+   lane `failed`, ship-finish did not run, one line in
+   `.claude/.pr-checks/merge-guard.log`) → do NOT re-`add`; check the
+   default branch's tree, run the gate on it, and finish the card by hand
+   with `ship-finish.sh <pr> <ID>` only once it is green;
    `12`/`13` → nothing to drain this pass.
 3. **Probe every wait.** `agent-liveness.sh scan`; dispatch per line
    exactly as orchestrate's "Waiting on an implementer" section and

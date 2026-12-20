@@ -867,6 +867,7 @@ show)
 # tip. Hooks pass the default branch. check and both amend forms also refuse a head that reaches a commit the default branch once held and no longer
 # contains (a merge of a ref from before a rewrite, which keeps the fork unchanged): "once held" is a tip the stamp recorded (`dtip`, written by write
 # and amend) or a tip in the default ref's reflog; merges of the advanced default branch, a stacked parent or unpushed local commits are unaffected.
+# The fresh tier of a head contained in the base (lib/doc-only.sh devloop_contained_head) is measured from the base's tip, not the merge-base.
 # Otherwise ONE reason line and rc 1.
 check)
     sp=$(_rs_stamp_path "$head")
@@ -939,7 +940,16 @@ RSE2
     fork_base="$base"   # the fork leg below measures against --base when it is given
     if [ -z "$tier" ]; then
         [ -n "$base" ] || base=$(devloop_default_base_ref)
-        _rs_compute_tier "$base" "$head" "$card"
+        # a head contained in the base (merging the base changes nothing) is classified from the base's tip, not from an
+        # older merge-base that would count changes the base already holds: a commit with the head's tree whose parents
+        # are the base and the head makes the three-dot diff exactly base-tip..head-tree
+        ch="$head"
+        if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" "$head" 2>/dev/null && devloop_contained_head "$base" "$head"; then
+            ch=$(GIT_AUTHOR_NAME=review-stamp GIT_AUTHOR_EMAIL=review-stamp@localhost GIT_AUTHOR_DATE='@0 +0000' \
+                GIT_COMMITTER_NAME=review-stamp GIT_COMMITTER_EMAIL=review-stamp@localhost GIT_COMMITTER_DATE='@0 +0000' \
+                git commit-tree "$head^{tree}" -p "$base" -p "$head" -m "contained head on the base tip" </dev/null 2>/dev/null) || ch="$head"
+        fi
+        _rs_compute_tier "$base" "$ch" "$card"
         tier=$(_rs_tier_max "$(_devloop_getpath "$sj" tier)" "$RS_TIER")
         base_note="$RS_TIER_NOTE"
     fi

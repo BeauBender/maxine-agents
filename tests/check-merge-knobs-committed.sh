@@ -1301,6 +1301,83 @@ o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %
 case "$o" in *"reason=merge-behind-main"*"upstream/master"*) r=0 ;; *) r=1 ;; esac
 { [ "$c" -eq 2 ] && [ "$r" -eq 0 ]; }; report "guard: (LOOP272) ...upstream moved a code path: merge-behind-main against upstream/master (rc $c; ${o:0:160})" $?
 
+# LOOP670: a head that already holds everything main has (merging main into it changes nothing) passes main-current
+# though main is not its ancestor; every other shape still blocks with merge-behind-main. Main moves by a squash of the
+# head's first commit (the shape a merged lane leaves), then past it. One origin, re-pointed per case by a pusher clone.
+cho="$tmp/l670g-origin.git"; chs="$tmp/l670g-seed"; chd="$tmp/l670g-clone"; chp="$tmp/l670g-pusher"
+make_fixture_repo "$chs" '{"enabled":true,"gate":{"prRequires":[]},"merge":{"requires":["main-current"],"ciChecks":"off"},"risk":{"gate":"advisory"}}'
+printf 'top\n1\n2\n3\n4\n5\n6\n7\nbottom\n' > "$chs/shared.txt"
+git -C "$chs" add -A; git -C "$chs" commit -q -m "dev-loop config"
+git -C "$chs" branch -q -M main
+git init -q --bare "$cho"
+git -C "$cho" symbolic-ref HEAD refs/heads/main
+git -C "$chs" push -q "$cho" main
+git clone -q -b main "$cho" "$chd" 2>/dev/null
+git clone -q -b main "$cho" "$chp" 2>/dev/null
+git -C "$chd" checkout -q -b feat
+printf 'one\n' > "$chd/one.txt"; git -C "$chd" add -A; git -C "$chd" commit -q -m "f1"
+printf 'two\n' > "$chd/two.txt"; git -C "$chd" add -A; git -C "$chd" commit -q -m "f2"
+git -C "$chd" checkout -q -b feat-top
+printf 'TOP\n1\n2\n3\n4\n5\n6\n7\nbottom\n' > "$chd/shared.txt"; git -C "$chd" add -A; git -C "$chd" commit -q -m "the head edits the top"
+# the pusher's squash of f1 (same tree as main + f1, a different commit)
+printf 'one\n' > "$chp/one.txt"; git -C "$chp" add -A; git -C "$chp" commit -q -m "squash of f1"
+ch_sq=$(git -C "$chp" rev-parse HEAD)
+ch_main() { git -C "$chp" push -q -f origin "$1:refs/heads/main" 2>/dev/null; }   # ch_main <commit>
+ch_on() { # ch_on <base> <path> <content> <msg>: a commit on <base> in the pusher, printed
+    git -C "$chp" checkout -q --detach "$1"
+    printf '%s' "$3" > "$chp/$2"; git -C "$chp" add -A; git -C "$chp" commit -q -m "$4"
+    git -C "$chp" rev-parse HEAD
+}
+ch_try() { # ch_try <label> <want: pass|block> <branch> [env...]
+    local label="$1" want="$2" br="$3" h o c r
+    shift 3
+    git -C "$chd" checkout -q "$br"
+    h=$(git -C "$chd" rev-parse HEAD)
+    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$h" "$chd" | (cd "$chd" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS PATH="$gshim:$PATH" "$@" /bin/bash "$grt") 2>&1); c=$?
+    if [ "$want" = pass ]; then
+        { [ "$c" -eq 0 ] && case "$o" in *BLOCKED*) false ;; *) true ;; esac; }; r=$?
+    else
+        { [ "$c" -eq 2 ] && case "$o" in *"reason=merge-behind-main"*) true ;; *) false ;; esac; }; r=$?
+    fi
+    report "guard: (LOOP670) $label (rc $c; ${o:0:160})" "$r"
+}
+ch_main "$ch_sq"
+git -C "$chd" fetch -q origin 2>/dev/null
+git -C "$chd" merge-base --is-ancestor "$ch_sq" feat; r=$?
+report "guard: (LOOP670 fixture) main's squash is not an ancestor of the head" "$([ "$r" -ne 0 ] && echo 0 || echo 1)"
+ch_try "main is a squash of the head's own commit: contained, main-current passes" pass feat
+ch_try "...the same head under a git whose merge-tree fails: blocks" block feat FAIL_GIT_ON=merge-tree
+ch_main "$(ch_on "$ch_sq" new.txt 'new
+' "main adds a file")"
+ch_try "main adds a file the head lacks: blocks" block feat
+ch_main "$(ch_on "$ch_sq" shared.txt 'top
+1
+2
+3
+4
+5
+6
+7
+BOTTOM
+' "main edits the bottom")"
+ch_try "main and the head edit different parts of one file (a clean merge, a different tree): blocks" block feat-top
+ch_main "$(ch_on "$ch_sq" shared.txt 'Top!
+1
+2
+3
+4
+5
+6
+7
+bottom
+' "main edits the top too")"
+ch_try "main and the head edit the same line (merge-tree exit 1): blocks" block feat-top
+git -C "$chp" checkout -q --orphan l670-lonely
+git -C "$chp" rm -rq --cached . >/dev/null 2>&1
+printf 'x\n' > "$chp/lonely.txt"; git -C "$chp" add lonely.txt; git -C "$chp" commit -q -m "an unrelated root"
+ch_main "$(git -C "$chp" rev-parse HEAD)"
+ch_try "main shares no history with the head: blocks" block feat
+
 if [ "$fail" -gt 0 ]; then
     echo "check-merge-knobs-committed: $fail check(s) FAILED" >&2
     exit 1

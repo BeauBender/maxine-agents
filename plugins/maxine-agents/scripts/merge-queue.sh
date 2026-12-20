@@ -5,15 +5,16 @@
 #
 #   add <card> <branch>   enqueue (dedup by card); lane -> queued; vsm merge_queued.
 #   status                queue contents + lock holder.
-#   process-one           under the lock: pop head -> fetch origin main -> if behind, rebase the branch onto origin/main in a DEDICATED mq-<card>
+#   process-one           under the lock: pop head -> fetch origin main -> if behind (a tip contained in origin/main -- merging it changes nothing,
+#     lib/doc-only.sh devloop_contained_head -- is not behind), rebase the branch onto origin/main in a DEDICATED mq-<card>
 #     worktree (never the main checkout, never a lane's own worktree), created DETACHED at the branch's tip sha (never a second checkout of the
 #     branch NAME), so a lane's own worktree may still have the branch checked out -> run merge-gate.sh on that head FOREGROUND (the one full gate
 #     per head: a clean detached worktree at the sha; a stamp for that sha and committed config is reused, never a second run in mq-<card>) -> tier
 #     the change (risk-tier.sh, exit 16 above the cap once the PR exists) -> push the detached HEAD to the branch ref with --force-with-lease -> gh pr
 #     create (if none yet) + gh pr merge --squash (never --delete-branch here: $wt is a LIVE worktree and that strands/fails it; a failed merge is
 #     REST-confirmed before it is trusted, since a GraphQL secondary rate limit can fail the call AFTER the squash-merge lands) -> remote branch
-#     deleted separately, best-effort, only once the merge is confirmed -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged,
-#     branch marker cleaned.
+#     deleted separately, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
+#     commit's tree must be that head's outside merge.allowedDrift (exit 20) -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged, branch marker cleaned.
 #
 #   exit 0   merged (ship-finish completed)
 #   exit 2   CALLER ERROR, before any queue state is touched: unknown or missing subcommand, `add` without <card> <branch> or with a card id that is not a plain id,
@@ -54,7 +55,8 @@
 #   exit 17  CI PENDING -- the gate is green, the PR is open (and labelled when tiered), but the PR head's own checks (REST check-runs + status) had
 #            not all finished within merge.ciTimeoutMinutes (0 = look once), or merge.ciChecks is "require" and the PR reports no checks at all yet.
 #            NOTHING merged. Lane -> ci-wait (pr=, src=, head=, base= recorded), entry consumed: re-`add` on a later pass. Re-entry is CHEAP: when the
-#            lane's local tip, the pushed head and origin/main are all unchanged, the re-run skips rebase, gate, push, PR lookup and receipt and goes
+#            lane's local tip and the pushed head are unchanged and origin/main is too (or the head is contained in it), the re-run skips rebase,
+#            gate, push, PR lookup and receipt and goes
 #            straight to the checks read (vsm ci_reentry); anything moved takes the full path. Under the default "wait", "no checks reported" past
 #            merge.ciGraceSeconds is NOT this exit: a repo without CI merges on the local gate alone (with a notice). Never `gh pr merge` a ci-wait
 #            lane yourself: that is exactly the merge this exit exists to stop.
@@ -66,6 +68,11 @@
 #            -> rework. The merge itself pins that head (`--match-head-commit`). Exception: a refusal whose reason is merge-behind-main,
 #            merge-fetch-failed or ci-pending is transient (main moved / network): lane -> queued, exit 14 like the push-failure path -- re-`add`
 #            after the fix.
+#   exit 20  MERGED TREE IS NOT THE TESTED TREE -- the PR is MERGED, but the tested head held origin/main at merge time (an ancestor, or contained)
+#            and the squash commit (the PR's merge_commit_sha over REST) differs from it outside merge.allowedDrift, or cannot be read (each read
+#            once more after a short pause). ship-finish did NOT run (no card close, no release); lane -> failed; one line in
+#            .claude/.pr-checks/merge-guard.log names the first differing path. Check origin/main's tree, run the gate on it,
+#            and finish the card by hand with ship-finish.sh <PR> <card> only once it is green. Never re-`add` it.
 #   exit 129 KILLED by HUP (process-one): the integration worktree and the lock are removed on the way out; the popped entry is consumed,
 #            so the orchestrator re-`add`s the card.
 #   exit 130 KILLED by INT, the same as 129.
@@ -318,14 +325,16 @@ process-one)
     # head IS the tree the gate proved green: rebase, gate, push, PR lookup
     # and receipt would only repeat themselves (and re-post the receipt), so
     # the run goes straight to the checks read. Anything moved -- a new
-    # commit on the lane, a new origin/main, a lost PR number -- takes the
-    # full path. This is what makes merge.ciTimeoutMinutes=0 (the default:
-    # look once, exit 17, come back next pass) cost nothing per pass.
+    # commit on the lane, a new origin/main the recorded head is not
+    # contained in (lib/doc-only.sh devloop_contained_head), a lost PR
+    # number -- takes the full path. This is what makes
+    # merge.ciTimeoutMinutes=0 (the default: look once, exit 17, come back
+    # next pass) cost nothing per pass.
     # The signal is the trio itself, not the lane state: `add` already moved
     # the lane to queued before this runs. Only exit 17 writes hex shas
     # there; the full path overwrites them with "-" the moment it starts, so
     # a stale trio from an earlier hold can never match a later run.
-    fast=0; fast_pr=""; fast_head=""; fast_tier=""
+    fast=0; fast_pr=""; fast_head=""; fast_tier=""; fast_why="head and base unchanged"
     lane_json=$("$_mq_dir/swarm-lane.sh" get "$card" 2>/dev/null || echo "")
     l_src=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"src":"\([0-9a-f]*\)".*/\1/p')
     l_head=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"head":"\([0-9a-f]*\)".*/\1/p')
@@ -335,8 +344,10 @@ process-one)
     if [ -n "$l_src" ] && [ -n "$l_head" ] && [ -n "$l_base" ] && [ -n "$l_pr" ] && [ "$l_pr" != "0" ]; then
         git -C "$root" fetch -q -- "$mq_push" "$branch" 2>/dev/null || true
         remote_tip=$(git -C "$root" rev-parse --verify -q "refs/remotes/$mq_push/$branch" 2>/dev/null || echo "")   # full ref
-        if [ "$l_src" = "$branch_sha" ] && [ "$l_head" = "$remote_tip" ] && [ "$l_base" = "$base_tip" ]; then
+        if [ "$l_src" = "$branch_sha" ] && [ "$l_head" = "$remote_tip" ] \
+            && { [ "$l_base" = "$base_tip" ] || (cd "$root" && devloop_contained_head "$base" "$l_head"); }; then
             fast=1; fast_pr="$l_pr"; fast_head="$l_head"; fast_tier="$l_tier"
+            [ "$l_base" = "$base_tip" ] || fast_why="head unchanged and contained in the moved base"
         fi
     fi
 
@@ -369,7 +380,9 @@ process-one)
     wts_mark "$wt" || true      # the sweep reclaims a marked worktree a SIGKILL left behind
 
     # --- rebase in that dedicated worktree, if behind -----------------------
-    if [ -n "$mb" ] && [ "$mb" != "$base_tip" ]; then
+    # a lane whose tip is contained in the base (merging the base changes nothing) is not behind: no rebase, and the
+    # gate (a stamp for this exact head is reused) and the push (the remote tip is unchanged) follow as for a current lane
+    if [ -n "$mb" ] && [ "$mb" != "$base_tip" ] && ! (cd "$root" && devloop_contained_head "$base" "$branch_sha"); then
         _mq_vsm mark "$card" rebase "via=merge-queue"
         _mq_lane set "$card" "queued_tip=$branch_sha"
         if ! git -C "$wt" rebase "$base" >/dev/null 2>&1; then
@@ -463,7 +476,7 @@ process-one)
       if [ "$fast" -eq 1 ]; then
         _mq_vsm mark "$card" ci_reentry "pr=$pr" "via=merge-queue"
         _mq_progress "$card" "$pr"
-        echo "merge-queue: $card re-entered from ci-wait (PR #$pr, head and base unchanged) -- reading its checks" >&2
+        echo "merge-queue: $card re-entered from ci-wait (PR #$pr, $fast_why) -- reading its checks" >&2
       else
         pr=$(_mq_pr_number "$wt" "$branch") || pr=""
         if [ -z "$pr" ]; then
@@ -634,6 +647,13 @@ process-one)
             printf '%s\n' "$legs_out" >&2
             exit 19
         fi
+        # the tested head holds the default branch now (an ancestor, or contained): the squash must then carry its tree,
+        # but for merge.allowedDrift paths (a memory sync can land between the guard's fetch and the squash)
+        mq_holds=0
+        if git -C "$root" merge-base --is-ancestor "$base" "$mq_head" 2>/dev/null \
+            || (cd "$root" && devloop_contained_head "$base" "$mq_head"); then
+            mq_holds=1
+        fi
         merge_out=$( (cd "$gh_cwd" && gh pr merge "$branch" ${mq_slug:+-R "$mq_slug"} --squash --match-head-commit "$mq_head") 2>&1 )
         merge_rc=$?
         if [ "$merge_rc" -ne 0 ]; then
@@ -679,6 +699,36 @@ process-one)
     fi
 
     _mq_rm_wt
+
+    if [ -n "$pr" ] && [ "${mq_holds:-0}" -eq 1 ]; then
+        # the merged tree must be the tested tree outside merge.allowedDrift: the squash commit (merge_commit_sha, over
+        # REST) is read, fetched with the default branch when absent, and diffed against the tested head in the main
+        # checkout. A path outside the drift list, or a squash that cannot be read, is read once more after a short pause
+        # (GitHub can answer the pre-merge sha for a moment); still so, it finishes nothing (exit 20).
+        sq=""; sq_off=""
+        for sq_try in 1 2; do
+            [ "$sq_try" -eq 1 ] || sleep 3
+            sq=$( (cd "$root" && GH_REPO="${mq_slug:-${GH_REPO:-}}" devloop_bounded 30 gh api "repos/{owner}/{repo}/pulls/$pr" --jq .merge_commit_sha) 2>/dev/null </dev/null ) || sq=""
+            case "$sq" in (*[!0-9a-f]*|'') sq="" ;; esac
+            sq_off="(squash unreadable)"
+            if [ -n "$sq" ]; then
+                git -C "$root" cat-file -e "$sq^{commit}" 2>/dev/null \
+                    || devloop_bounded 60 git -C "$root" fetch -q -- "$mq_rmt" "+refs/heads/$mq_def:refs/remotes/$mq_rmt/$mq_def" >/dev/null 2>&1 </dev/null || true
+                git -C "$root" cat-file -e "$sq^{commit}" 2>/dev/null \
+                    && sq_off=$(cd "$root" && devloop_first_non_allowed_path "$mq_head" "$sq")
+            fi
+            [ -n "$sq_off" ] || break
+        done
+        if [ -n "$sq_off" ]; then
+            sq7=$(printf '%s' "${sq:-?}" | cut -c1-7)
+            # a path taken from the remote is data, not notice text: logged, not echoed
+            mkdir -p "$root/.claude/.pr-checks" 2>/dev/null
+            printf '%s merge-tree-mismatch card %s pr %s squash %s head %s first %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$card" "$pr" "$sq7" "${mq_head:0:7}" "$sq_off" >> "$root/.claude/.pr-checks/merge-guard.log" 2>/dev/null
+            _mq_lane set "$card" state=failed "pr=$pr"
+            echo "merge-tree-mismatch $card PR #$pr -- squash $sq7 does not carry the tested head ${mq_head:0:7}'s tree outside merge.allowedDrift (or cannot be read; first difference in .claude/.pr-checks/merge-guard.log); the card is NOT finished: check $mq_rmt/$mq_def's tree, run the gate on it, and run ship-finish.sh $pr $card only once it is green"
+            exit 20
+        fi
+    fi
 
     if [ -n "$pr" ]; then
         (cd "$root" && "$_mq_dir/ship-finish.sh" "$pr" "$card") \

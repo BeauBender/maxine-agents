@@ -1037,6 +1037,57 @@ t1=$(date +%s)
 report "write: a hanging removal still exits 0" "$(t $rc 0)"
 report "write: a hanging removal is cut at the bound (took $((t1 - t0)) s)" "$([ $((t1 - t0)) -lt 15 ] && echo 0 || echo 1)"
 report "write: a hanging removal still writes the stamp" "$([ -f "$rw/.claude/.pr-checks/review-$WH3.json" ] && echo 0 || echo 1)"
+# --- LOOP670: check's fresh tier for a head contained in the moved default branch --------------------------
+# The stamp is written while main is at M0; main then moves by a squash of the head's first commit (a hooks/ change,
+# tier H), so merging main into the head changes nothing. check still passes, and its fresh classification measures
+# only what lands -- main's tip tree against the head's tree (src/b670.c) -- not the older merge-base, which would
+# count the squashed hooks/ change as this card's. A head main moved past (not contained) keeps the merge-base.
+# The classification is observed through a plugin copy whose risk-tier.sh logs the paths of the diff it classifies.
+p670="$tmp/rs670-plugin"
+cp -R "$repo_root/plugins/maxine-agents" "$p670"
+mv "$p670/scripts/risk-tier.sh" "$p670/scripts/risk-tier-real.sh"
+printf '%s\n' '#!/bin/bash' 'b=""; h=HEAD; p=""' \
+    'for a in "$@"; do case "$p" in (--base) b="$a" ;; (--head) h="$a" ;; esac; p="$a"; done' \
+    '[ -z "$b" ] || git diff --name-only "$b...$h" >> "${RT670_LOG:?}"' \
+    'exec /bin/bash "$(dirname "$0")/risk-tier-real.sh" "$@"' > "$p670/scripts/risk-tier.sh"
+chmod +x "$p670/scripts/risk-tier.sh"
+rs670="$p670/scripts/review-stamp.sh"
+export RT670_LOG="$tmp/rt670.log"
+o670="$tmp/rs670-origin.git"; w670="$tmp/rs670-work"
+git init -q --bare "$o670"
+make_fixture_repo "$w670" '{"enabled": true}'
+git -C "$w670" commit -q -m "dev-loop config"
+git -C "$w670" branch -q -M main
+git -C "$w670" remote add origin "$o670"; git -C "$w670" push -q origin main; git -C "$w670" fetch -q origin
+git -C "$w670" checkout -q -b lane
+mkdir -p "$w670/hooks" "$w670/src"
+printf '#!/bin/sh\necho hi\n' > "$w670/hooks/x670.sh"; git -C "$w670" add hooks/x670.sh; git -C "$w670" commit -q -m "f1: a hook"
+printf 'int b;\n' > "$w670/src/b670.c"; git -C "$w670" add src/b670.c; git -C "$w670" commit -q -m "f2: code"
+h670=$(git -C "$w670" rev-parse HEAD); s670=$(printf '%s' "$h670" | cut -c1-7)
+for pass in correctness security spec; do mkreport "$R/r670-$pass.md" "$pass" "$s670" CLEAN; done
+(cd "$w670" && "$rs670" write --head "$h670" --base refs/remotes/origin/main --card LOOP1 --pass correctness="$R/r670-correctness.md" --pass security="$R/r670-security.md" --pass spec="$R/r670-spec.md") >/dev/null 2>&1
+report "LOOP670: (fixture) the stamp is written while main is at M0" "$([ -f "$w670/.claude/.pr-checks/review-$h670.json" ] && echo 0 || echo 1)"
+git -C "$w670" checkout -q -b squash refs/remotes/origin/main
+mkdir -p "$w670/hooks"; printf '#!/bin/sh\necho hi\n' > "$w670/hooks/x670.sh"; git -C "$w670" add hooks/x670.sh; git -C "$w670" commit -q -m "squash of f1"
+git -C "$w670" push -q origin squash:main; git -C "$w670" fetch -q origin
+git -C "$w670" checkout -q lane
+git -C "$w670" merge-base --is-ancestor refs/remotes/origin/main "$h670"
+report "LOOP670: (fixture) main's squash is not an ancestor of the head" "$([ $? -eq 1 ] && echo 0 || echo 1)"
+: > "$RT670_LOG"
+out=$(cd "$w670" && "$rs670" check --head "$h670" --base refs/remotes/origin/main 2>&1); rc=$?
+report "LOOP670: check still passes for a head contained in the moved default branch (rc $rc: $out)" "$(t $rc 0)"
+report "LOOP670: ...its fresh tier classifies main's tip against the head (src/b670.c only; log: $(tr '\n' ' ' < "$RT670_LOG"))" \
+    "$([ "$(sort -u "$RT670_LOG" | tr '\n' ' ')" = "src/b670.c " ] && echo 0 || echo 1)"
+git -C "$w670" checkout -q squash
+mkdir -p "$w670/src"; printf 'more\n' > "$w670/src/m670.c"; git -C "$w670" add src/m670.c; git -C "$w670" commit -q -m "main adds a file the head lacks"
+git -C "$w670" push -q origin squash:main; git -C "$w670" fetch -q origin
+git -C "$w670" checkout -q lane
+: > "$RT670_LOG"
+out=$(cd "$w670" && "$rs670" check --head "$h670" --base refs/remotes/origin/main 2>&1); rc=$?
+report "LOOP670: a head main moved past (not contained) is still classified from the merge-base (log: $(tr '\n' ' ' < "$RT670_LOG"))" \
+    "$(grep -qx 'hooks/x670.sh' "$RT670_LOG" && echo 0 || echo 1)"
+unset RT670_LOG
+
 cd "$tmp" || exit 1
 
 echo

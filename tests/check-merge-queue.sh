@@ -72,6 +72,45 @@ check_contains() {
 gh_bin="$tmp/gh-bin"
 gh_state="$tmp/gh-state"
 make_fake_gh "$gh_bin" "$gh_state" >/dev/null
+# LOOP670: the squash GitHub makes. The fake's `pr merge` only flips pr-state; this wrapper also writes the squash
+# commit into the merging repository's object store (no ref): the pinned head's tree, the empty tree while
+# <state>/squash-differs exists, or the head's tree plus the one file <state>/squash-extra names (main's drift).
+# The REST read of merge_commit_sha answers it (<state>/squash-sha-once is answered once first, <state>/squash-sha
+# overrides it, <state>/squash-read-fail fails the read, `null` before any merge); every other call reaches the fake.
+mv "$gh_bin/gh" "$gh_bin/gh-fake"
+cat > "$gh_bin/gh" <<'GHWRAP'
+#!/bin/bash
+inner="$(cd "$(dirname "$0")" && pwd)/gh-fake"
+st="${FAKE_GH_STATE_DIR:?}"
+if [ "${1:-}" = api ]; then
+    for a in "$@"; do
+        [ "$a" = .merge_commit_sha ] || continue
+        printf '%s\n' "$*" >> "$st/calls.log"
+        [ ! -f "$st/squash-read-fail" ] || { echo "fake-gh: HTTP 502 (canned squash read failure)" >&2; exit 1; }
+        if [ -f "$st/squash-sha-once" ]; then cat "$st/squash-sha-once"; echo; rm -f "$st/squash-sha-once"; exit 0; fi
+        if [ -f "$st/squash-sha" ]; then cat "$st/squash-sha"; echo; exit 0; fi
+        if [ "$(cat "$st/pr-state" 2>/dev/null)" = MERGED ] && [ -s "$st/merge-commit-sha" ]; then cat "$st/merge-commit-sha"; echo; exit 0; fi
+        echo null; exit 0
+    done
+fi
+"$inner" "$@"; rc=$?
+if [ "${1:-}" = pr ] && [ "${2:-}" = merge ] && [ "$(cat "$st/pr-state" 2>/dev/null)" = MERGED ]; then
+    h=""; prev=""
+    for a in "$@"; do [ "$prev" = --match-head-commit ] && h="$a"; prev="$a"; done
+    t=$(git rev-parse --verify -q "$h^{tree}" 2>/dev/null)
+    [ ! -f "$st/squash-differs" ] || t=$(git mktree </dev/null)
+    if [ -f "$st/squash-extra" ]; then
+        x=$(cat "$st/squash-extra"); blob=$(printf 'drift\n' | git hash-object -w --stdin); ix="$st/squash-index"
+        rm -f "$ix"
+        GIT_INDEX_FILE="$ix" git read-tree "$h" && GIT_INDEX_FILE="$ix" git update-index --add --cacheinfo "100644,$blob,$x" \
+            && t=$(GIT_INDEX_FILE="$ix" git write-tree)
+        rm -f "$ix"
+    fi
+    c=$(git commit-tree "$t" -m "squash of $h" </dev/null 2>/dev/null) && printf '%s' "$c" > "$st/merge-commit-sha"
+fi
+exit "$rc"
+GHWRAP
+chmod +x "$gh_bin/gh"
 
 # the queue runs from a plugin copy whose pr-progress.sh logs each call and then runs the real one, so every call site of
 # the sync is asserted on its own (ship-finish.sh's body read of the merged PR cannot stand in for it)
@@ -1421,6 +1460,137 @@ git -C "$work" worktree list --porcelain | grep -q "mq-FIXTERM" \
 mqt_gd=$(git -C "$work" rev-parse --absolute-git-dir 2>/dev/null)
 [ -n "$mqt_gd" ] && [ ! -e "$mqt_gd/maxine-agents/swarm/merge.lock" ] \
     && report "TERM: the queue lock is released" 0 || report "TERM: the queue lock is released" 1
+
+# =============================================================================
+# 18. LOOP670: a lane whose tip is contained in origin/main (main moved by a squash of the lane's own first commit, so
+# merging main into it changes nothing) is not rebased: the merge-gate stamp for its exact head is reused and nothing
+# new is pushed. A lane main moved past still rebases. After the merge the squash commit (merge_commit_sha) must carry
+# the tested head's tree outside merge.allowedDrift: equal, or only a memory sync more -> ship-finish; any other
+# difference or an unreadable squash (each read twice) -> exit 20, card open, lane failed. A ci-wait lane re-enters on
+# the fast path when main moved but its pushed head is contained in it.
+# =============================================================================
+l670_pushlog="$tmp/l670-push.log"
+: > "$l670_pushlog"
+printf '#!/bin/bash\nprintf "%%s %%s %%s\\n" "$1" "$2" "$3" >> "%s"\nexit 0\n' "$l670_pushlog" > "$origin/hooks/update"
+chmod +x "$origin/hooks/update"
+_l670_lane() { # _l670_lane <card> <branch> <squash|adds|current>: a lane of two commits, pushed and gated; then main moves
+    local c="$1" b="$2"
+    _ci_reset
+    rm -f "$gh_state/squash-differs" "$gh_state/squash-sha" "$gh_state/squash-read-fail" "$gh_state/squash-extra" "$gh_state/squash-sha-once"
+    printf -- '---\nid: %s\n---\n# %s -- contained head\n' "$c" "$c" > "$work/kanban/backlog/$c-x.md"
+    git -C "$work" add "kanban/backlog/$c-x.md" && git -C "$work" commit -q -m "$c card"
+    git -C "$work" push -q origin main
+    git -C "$work" checkout -q -b "$b"
+    printf '%s one\n' "$b" > "$work/src/$b-1.txt"; git -C "$work" add -- "src/$b-1.txt"; git -C "$work" commit -q -m "$b: one"
+    printf '%s two\n' "$b" > "$work/src/$b-2.txt"; git -C "$work" add -- "src/$b-2.txt"; git -C "$work" commit -q -m "$b: two"
+    git -C "$work" push -q origin "$b"
+    l670_head=$(git -C "$work" rev-parse HEAD)
+    git -C "$work" checkout -q main
+    if [ "$3" != current ]; then
+        (cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" "$_mq_pp_copy/scripts/merge-gate.sh" "$l670_head") >/dev/null 2>&1
+        printf '%s one\n' "$b" > "$work/src/$b-1.txt"; git -C "$work" add -- "src/$b-1.txt"; git -C "$work" commit -q -m "squash of $b: one"
+        if [ "$3" = adds ]; then printf 'more\n' > "$work/src/$b-main.txt"; git -C "$work" add -- "src/$b-main.txt"; git -C "$work" commit -q -m "main adds a file"; fi
+        git -C "$work" push -q origin main
+    fi
+    git -C "$work" fetch -q origin
+    : > "$mq_qf"   # this lane is the queue's only entry, whatever an earlier section left queued
+    run_mq add "$c" "$b" >/dev/null
+}
+_l670_run() { out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files "$mq" process-one 2>&1); rc=$?; }
+_l670_gates() { grep -c "at $1" "$GATE_LOG" 2>/dev/null || true; }
+
+# (a) contained: no rebase, no second gate, nothing pushed; the squash carries the head's tree -> merged
+_l670_lane FIXCH1 lane-ch1 squash
+git -C "$work" merge-base --is-ancestor origin/main "$l670_head"; r=$?
+report "LOOP670 (a): (fixture) origin/main is not an ancestor of the lane" "$([ "$r" -ne 0 ] && echo 0 || echo 1)"
+g_before=$(_l670_gates "$l670_head")
+[ "$g_before" = 1 ] && report "LOOP670 (a): (fixture) the head was gated once before the queue" 0 || report "LOOP670 (a): (fixture) expected 1 gate run at the head, got $g_before" 1
+_l670_run
+check_rc "LOOP670 (a): a contained lane merges (exit 0)" 0 "$rc"
+grep -q "^pr merge lane-ch1 .*--match-head-commit $l670_head" "$gh_state/calls.log" \
+    && report "LOOP670 (a): the merge pins the lane's own tip (not rebased)" 0 || report "LOOP670 (a): the merge should pin $l670_head ($(grep '^pr merge lane-ch1' "$gh_state/calls.log" | tail -1))" 1
+grep '"card":"FIXCH1"' "$VSM_LOG" | grep -q '"phase":"rebase"' && report "LOOP670 (a): no rebase mark" 1 || report "LOOP670 (a): no rebase mark" 0
+[ "$(_l670_gates "$l670_head")" = "$g_before" ] && report "LOOP670 (a): merge-gate.sh reused the stamp (no second gate run)" 0 \
+    || report "LOOP670 (a): the gate ran again on an unchanged head ($g_before -> $(_l670_gates "$l670_head"))" 1
+grep 'refs/heads/lane-ch1 ' "$l670_pushlog" | grep -v ' 0000000000000000000000000000000000000000$' | grep -qv " $l670_head\$" \
+    && report "LOOP670 (a): nothing new was pushed to the lane branch" 1 || report "LOOP670 (a): nothing new was pushed to the lane branch" 0
+grep -q '\.merge_commit_sha' "$gh_state/calls.log" && report "LOOP670 (a): the squash commit was read over REST" 0 || report "LOOP670 (a): expected a merge_commit_sha read" 1
+[ -f "$work/kanban/done/FIXCH1-x.md" ] && report "LOOP670 (a): equal trees -> ship-finish moved the card to done/" 0 || report "LOOP670 (a): FIXCH1 should be in kanban/done" 1
+
+# (b) main moved past the lane (a file the lane lacks): not contained, so it still rebases
+_l670_lane FIXCH2 lane-ch2 adds
+_l670_run
+check_rc "LOOP670 (b): a lane main moved past merges after a rebase (exit 0)" 0 "$rc"
+grep '"card":"FIXCH2"' "$VSM_LOG" | grep -q '"phase":"rebase"' && report "LOOP670 (b): the rebase mark is there" 0 || report "LOOP670 (b): expected a rebase mark" 1
+grep -q "^pr merge lane-ch2 .*--match-head-commit $l670_head" "$gh_state/calls.log" \
+    && report "LOOP670 (b): the merge pins a rebased head, not the old tip" 1 || report "LOOP670 (b): the merge pins a rebased head, not the old tip" 0
+
+# (c) the squash carries a different tree: exit 20, no ship-finish, lane failed, one guard-log line
+_l670_lane FIXCH3 lane-ch3 squash
+: > "$gh_state/squash-differs"
+gl="$work/.claude/.pr-checks/merge-guard.log"
+gl_before=$(grep -c 'merge-tree-mismatch card FIXCH3 ' "$gl" 2>/dev/null || true)
+_l670_run
+check_rc "LOOP670 (c): a squash with another tree exits 20" 20 "$rc"
+check_contains "LOOP670 (c): names the card, the PR and the head" "merge-tree-mismatch FIXCH3 PR #42 -- squash $(cut -c1-7 < "$gh_state/merge-commit-sha") does not carry the tested head ${l670_head:0:7}" "$out"
+[ -f "$work/kanban/done/FIXCH3-x.md" ] && report "LOOP670 (c): ship-finish did NOT run (card still open)" 1 || report "LOOP670 (c): ship-finish did NOT run (card still open)" 0
+check_contains "LOOP670 (c): lane -> failed" '"state":"failed"' "$(cd "$work" && "$lane" get FIXCH3)"
+[ "$(grep -c 'merge-tree-mismatch card FIXCH3 ' "$gl" 2>/dev/null || true)" = "$(( ${gl_before:-0} + 1 ))" ] \
+    && report "LOOP670 (c): one line in merge-guard.log" 0 || report "LOOP670 (c): expected one merge-guard.log line ($(tail -1 "$gl" 2>/dev/null))" 1
+
+# (d) the squash cannot be read: a sha that is nowhere (not even after a fetch), then a failing REST read -> exit 20
+_l670_lane FIXCH4 lane-ch4 squash
+printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' > "$gh_state/squash-sha"
+_l670_run
+check_rc "LOOP670 (d): a squash commit that cannot be fetched exits 20" 20 "$rc"
+[ -f "$work/kanban/done/FIXCH4-x.md" ] && report "LOOP670 (d): ...and finishes nothing" 1 || report "LOOP670 (d): ...and finishes nothing" 0
+_l670_lane FIXCH5 lane-ch5 squash
+: > "$gh_state/squash-read-fail"
+_l670_run
+check_rc "LOOP670 (d): a failing merge_commit_sha read exits 20" 20 "$rc"
+[ -f "$work/kanban/done/FIXCH5-x.md" ] && report "LOOP670 (d): ...and finishes nothing" 1 || report "LOOP670 (d): ...and finishes nothing" 0
+
+# (e) ci-wait re-entry: the lane parked on a current main; main then squashes its first commit; the re-add takes the
+# fast path (no gate, no push) and merges
+_l670_lane FIXCH6 lane-ch6 current
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l670_run
+check_rc "LOOP670 (e): (fixture) the first pass parks in ci-wait (exit 17)" 17 "$rc"
+printf 'lane-ch6 one\n' > "$work/src/lane-ch6-1.txt"; git -C "$work" add -- src/lane-ch6-1.txt; git -C "$work" commit -q -m "squash of lane-ch6: one"
+git -C "$work" push -q origin main
+printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
+g_before=$(_l670_gates "$l670_head")
+run_mq add FIXCH6 lane-ch6 >/dev/null
+_l670_run
+check_rc "LOOP670 (e): the re-added lane merges (exit 0)" 0 "$rc"
+check_contains "LOOP670 (e): the fast path is taken on a moved, contained base" "re-entered from ci-wait (PR #42, head unchanged and contained in the moved base)" "$out"
+[ "$(_l670_gates "$l670_head")" = "$g_before" ] && report "LOOP670 (e): no gate ran on re-entry" 0 || report "LOOP670 (e): the gate ran again" 1
+[ -f "$work/kanban/done/FIXCH6-x.md" ] && report "LOOP670 (e): ship-finish moved the card to done/" 0 || report "LOOP670 (e): FIXCH6 should be in kanban/done" 1
+
+# (f) an ordinary lane (main is its ancestor) whose squash also carries a memory sync that landed on main between the
+# guard's fetch and the merge: only merge.allowedDrift differs, so it finishes
+_l670_lane FIXCH7 lane-ch7 current
+printf '.claude/memory/x.md' > "$gh_state/squash-extra"
+_l670_run
+check_rc "LOOP670 (f): a squash that also carries .claude/memory/x.md merges (exit 0)" 0 "$rc"
+[ -f "$work/kanban/done/FIXCH7-x.md" ] && report "LOOP670 (f): ...and ship-finish moved the card to done/" 0 || report "LOOP670 (f): FIXCH7 should be in kanban/done" 1
+
+# (g) the same, but main's extra change is outside merge.allowedDrift: exit 20, card open
+_l670_lane FIXCH8 lane-ch8 current
+printf 'src/x' > "$gh_state/squash-extra"
+_l670_run
+check_rc "LOOP670 (g): a squash that also carries src/x exits 20" 20 "$rc"
+[ -f "$work/kanban/done/FIXCH8-x.md" ] && report "LOOP670 (g): ...and finishes nothing" 1 || report "LOOP670 (g): ...and finishes nothing" 0
+grep -q 'merge-tree-mismatch card FIXCH8 .* first src/x$' "$gl" 2>/dev/null \
+    && report "LOOP670 (g): merge-guard.log names the first path outside merge.allowedDrift" 0 || report "LOOP670 (g): expected 'first src/x' in merge-guard.log ($(tail -1 "$gl" 2>/dev/null))" 1
+
+# (h) the first merge_commit_sha read answers the pre-merge sha (main's tip); the second read, after a pause, the squash
+_l670_lane FIXCH9 lane-ch9 current
+git -C "$work" rev-parse origin/main > "$gh_state/squash-sha-once"
+_l670_run
+check_rc "LOOP670 (h): a pre-merge sha on the first read is read again and merges (exit 0)" 0 "$rc"
+[ -f "$work/kanban/done/FIXCH9-x.md" ] && report "LOOP670 (h): ...and ship-finish moved the card to done/" 0 || report "LOOP670 (h): FIXCH9 should be in kanban/done" 1
+rm -f "$origin/hooks/update" "$gh_state/squash-differs" "$gh_state/squash-sha" "$gh_state/squash-read-fail" "$gh_state/squash-extra" "$gh_state/squash-sha-once"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-merge-queue: ok (all checks passed)"

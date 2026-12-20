@@ -890,7 +890,9 @@ fi
 # the full local gate (gate.merge, else gate.test) passed on exactly that head
 # with a clean tree (merge-gate), the merge command pins that head
 # (head-pinned), and CI is not red or pending (merge.ciChecks, unless off).
-#   main-current passes when origin/<default> is an ancestor of the head, OR
+#   main-current passes when origin/<default> is an ancestor of the head, OR the
+#   head is contained (lib/doc-only.sh devloop_contained_head: merging origin/<default>
+#   into it changes nothing, so the tree that merges is the tested tree), OR
 #   every file main changed since the merge-base matches merge.allowedDrift
 #   (default .claude/memory/*; NOT gate.docOnlyGlobs): the shared-memory hook pushes `memory: sync` commits
 #   to main constantly, which must not make every PR stale. A main commit
@@ -943,7 +945,8 @@ if has_req main-current || has_req merge-gate || has_req head-pinned || [ "$ci_m
             _grt_mblock merge-fetch-failed "git fetch $mg_rmt $mg_def failed or timed out, so main-current cannot be verified" \
                 "Restore network access to $mg_rmt and retry the merge."
         fi
-        if ! git merge-base --is-ancestor "refs/remotes/$mg_rmt/$mg_def" "$mg_head" 2>/dev/null; then
+        if ! git merge-base --is-ancestor "refs/remotes/$mg_rmt/$mg_def" "$mg_head" 2>/dev/null \
+            && ! devloop_contained_head "refs/remotes/$mg_rmt/$mg_def" "$mg_head"; then
             mg_mb=$(git merge-base "$mg_head" "refs/remotes/$mg_rmt/$mg_def" 2>/dev/null || true)
             if [ -n "$mg_mb" ]; then
                 mg_nondoc=$(devloop_first_non_allowed_path "$mg_mb" "refs/remotes/$mg_rmt/$mg_def")

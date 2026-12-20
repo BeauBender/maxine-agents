@@ -74,7 +74,7 @@ script/command), `model`, `tokens`, `tool_uses`, `rounds`, `pr`, `branch`,
 | `gate_fail` | mark | `merge-queue.sh` | The merge gate was red on the rebased head (exit 11); not emitted when the gate could not run (exit 14). |
 | `risk_tier` | mark | `merge-queue.sh` (FSD-1) | The change's risk tier on the rebased head (`tier=L\|M\|H`, `merge=auto\|human`); `human` means the queue held it for a person (exit 16). |
 | `ci_checks` | mark | `merge-queue.sh` (FSD D1 follow-up) | The PR's own checks as read before the merge (`state=pass\|fail\|pending\|none\|unavailable`, `pr=`); `fail` → exit 18, `pending` past `merge.ciTimeoutMinutes` → exit 17. |
-| `ci_reentry` | mark | `merge-queue.sh` (FSD D1 follow-up) | A `ci-wait` lane re-added with its local tip, pushed head and base unchanged: the run skipped rebase, gate, push, PR lookup and receipt and went straight to the checks read (`pr=`). |
+| `ci_reentry` | mark | `merge-queue.sh` (FSD D1 follow-up) | A `ci-wait` lane re-added with its local tip and pushed head unchanged and its base unchanged, or moved with the pushed head contained in it (LOOP670: merging the base changes nothing): the run skipped rebase, gate, push, PR lookup and receipt and went straight to the checks read (`pr=`). |
 | `merged` | mark | `ship-finish.sh` (post verify-merged) | PR confirmed merged (`pr=`). |
 | `done` | phase | `kanban.sh move <id> done` | Terminal residence; lead time = pull→done. |
 | `released` | mark | `ship-finish.sh` (post claim release) | Claim released — lane fully closed. |

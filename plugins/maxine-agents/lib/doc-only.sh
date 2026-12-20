@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # lib/doc-only.sh -- devloop_is_doc_only_diff and the default-branch resolver, shared by
-# hooks/check-pre-pr.sh and scripts/review-stamp.sh (the same doc-only grace).
+# hooks/check-pre-pr.sh and scripts/review-stamp.sh (the same doc-only grace), and
+# devloop_contained_head, the one "merging the default branch changes nothing" test.
 # SOURCED, not executed: no `set -e`/`set -u`. bash-3.2 safe. Requires
 # lib/config.sh to have been sourced (devloop_config).
 _dod_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)
@@ -410,4 +411,25 @@ devloop_first_non_allowed_path() {
     local globs
     globs=$(devloop_committed_config merge.allowedDrift '[".claude/memory/*"]')
     _devloop_first_non_doc_with "$1" "$2" "$globs"
+}
+
+# devloop_contained_head <base-ref> <head>
+#   rc 0 when <head> already holds everything <base-ref> has: `git merge-tree --write-tree <base-ref> <head>`
+#   exits 0 and the tree it prints is <head>'s own tree, so merging the base into the head changes nothing
+#   and the tree that merges is the tree that was tested. rc 1 for every other outcome: a conflict, any
+#   other exit, an empty or unparseable answer, a different tree, a ref that does not resolve, unrelated
+#   histories, a git too old to know --write-tree, or a merge-tree past its 60 s box (devloop_bounded, from
+#   lib/committed-config.sh; without it, rc 1). Runs in the current directory's repository, never fetches
+#   and writes no ref (merge-tree stores only the objects of the tree it builds).
+devloop_contained_head() {
+    local b h ht out first
+    [ -n "${1:-}" ] && [ -n "${2:-}" ] || return 1
+    command -v devloop_bounded >/dev/null 2>&1 || return 1
+    b=$(git rev-parse --verify -q "$1^{commit}" 2>/dev/null) || return 1
+    h=$(git rev-parse --verify -q "$2^{commit}" 2>/dev/null) || return 1
+    ht=$(git rev-parse --verify -q "$h^{tree}" 2>/dev/null) || return 1
+    out=$(devloop_bounded 60 git merge-tree --write-tree "$b" "$h" 2>/dev/null </dev/null) || return 1
+    first=${out%%$'\n'*}
+    case "$first" in (''|*[!0-9a-f]*) return 1 ;; esac
+    [ "$first" = "$ht" ]
 }
