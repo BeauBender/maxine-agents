@@ -189,7 +189,7 @@ cmd="${1:-}"
 [ -n "$cmd" ] || die "usage: risk-tier.sh {classify [opts]|cap|allows <tier>|max <a> <b>}"
 shift
 
-# classify: computes the tier of base...head (three-dot: the merge-base). --base defaults to the default branch as an exact full ref (origin/HEAD's
+# classify: computes the tier of base...head (three-dot: the merge-base; a head contained in the base, from the base's tip). --base defaults to the default branch as an exact full ref (origin/HEAD's
 # target, else refs/remotes/origin/main, else refs/heads/main with no remote at all), --head to HEAD; the merge guard passes its own --base (it asks
 # the remote when origin/HEAD is unset). --card/--card-file read the card body for a `Risk: <T>` line (the PLANNED tier, declared at breakdown time):
 # it can only RAISE the computed tier, never lower it. --files classifies a newline-separated path list instead of a diff (planning time: a card's
@@ -285,6 +285,9 @@ else
     fi
     if [ -n "$base" ] && git -C "$root" rev-parse --verify -q "$base" >/dev/null 2>&1 \
         && git -C "$root" rev-parse --verify -q "$head" >/dev/null 2>&1; then
+        # a head contained in the base (merging the base changes nothing, a lane whose lanes under it squash-merged) is
+        # measured from the base's tip: the older merge-base would count what the base already holds as this change
+        head=$(devloop_contained_tip "$base" "$head")
         # a numstat that fails is a classify error (exit 2), never an empty change: the scan below
         # runs only when files>0, so "no files" would let a secret through
         if ! _rt_numstat "$base...$head"; then

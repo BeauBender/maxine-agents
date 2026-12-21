@@ -13,6 +13,8 @@
 #      default branch exists only as origin/<default> reads the config there, not the plugin defaults.
 #   3. scripts/merge-queue.sh reads risk.gate and merge.ciChecks through devloop_committed_config and
 #      classifies with DL_RISK_FROM_COMMITTED=1 (scan).
+#   LOOP675: the tier leg measures a contained head from main's tip; a head the queue recorded as built on an
+#      unmerged lane blocks (merge-speculative).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution, no ${var^^}.
 set -u
@@ -1377,6 +1379,97 @@ git -C "$chp" rm -rq --cached . >/dev/null 2>&1
 printf 'x\n' > "$chp/lonely.txt"; git -C "$chp" add lonely.txt; git -C "$chp" commit -q -m "an unrelated root"
 ch_main "$(git -C "$chp" rev-parse HEAD)"
 ch_try "main shares no history with the head: blocks" block feat
+
+# LOOP675: the guard's tier leg measures a contained head from main's tip, so once the lane under a speculative head has
+# squash-merged its hook change, the head's own doc change is all that counts (tier L under cap L, risk.gate=block).
+# A head main moved past is still measured from the merge-base: the hook counts and the tier-cap leg blocks.
+tko="$tmp/l675g-origin.git"; tks="$tmp/l675g-seed"; tkd="$tmp/l675g-clone"; tkp="$tmp/l675g-pusher"
+make_fixture_repo "$tks" '{"enabled":true,"gate":{"prRequires":[]},"merge":{"requires":["main-current"],"ciChecks":"off"},"risk":{"gate":"block","autoMergeCap":"L","unattendedCap":"L"}}'
+git -C "$tks" add -A; git -C "$tks" commit -q -m "dev-loop config"
+git -C "$tks" branch -q -M main
+git init -q --bare "$tko"
+git -C "$tko" symbolic-ref HEAD refs/heads/main
+git -C "$tks" push -q "$tko" main
+git clone -q -b main "$tko" "$tkd" 2>/dev/null
+git clone -q -b main "$tko" "$tkp" 2>/dev/null
+git -C "$tkd" checkout -q -b feat
+mkdir -p "$tkd/hooks"; printf '#!/bin/sh\necho l675\n' > "$tkd/hooks/l675.sh"; git -C "$tkd" add -A; git -C "$tkd" commit -q -m "the lane under it: a hook (H)"
+printf 'own\n' > "$tkd/notes.md"; git -C "$tkd" add -A; git -C "$tkd" commit -q -m "the head's own change: a doc (L)"
+tk_h=$(git -C "$tkd" rev-parse HEAD)
+mkdir -p "$tkp/hooks"; printf '#!/bin/sh\necho l675\n' > "$tkp/hooks/l675.sh"; git -C "$tkp" add -A; git -C "$tkp" commit -q -m "squash of the lane under it"
+git -C "$tkp" push -q origin HEAD:main 2>/dev/null
+tk_try() { # tk_try <label> <want: pass|block> [env...]
+    local label="$1" want="$2" o c r
+    shift 2
+    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$tk_h" "$tkd" | (cd "$tkd" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS -u MAXINE_AGENTS_RISK_GATE -u MAXINE_AGENTS_RISK_AUTOMERGECAP -u MAXINE_AGENTS_RISK_UNATTENDEDCAP PATH="$gshim:$PATH" "$@" /bin/bash "$grt") 2>&1); c=$?
+    if [ "$want" = pass ]; then
+        { [ "$c" -eq 0 ] && case "$o" in *BLOCKED*) false ;; *) true ;; esac; }; r=$?
+    else
+        { [ "$c" -eq 2 ] && case "$o" in *"reason=tier-cap"*) true ;; *) false ;; esac; }; r=$?
+    fi
+    report "guard: (LOOP675) $label (rc $c; ${o:0:160})" "$r"
+}
+git -C "$tkd" fetch -q origin 2>/dev/null
+tk_try "a contained head is tiered from main's tip: its own doc change only, tier L under cap L" pass
+printf 'more\n' > "$tkp/more.txt"; git -C "$tkp" add -A; git -C "$tkp" commit -q -m "main moves past the head"
+git -C "$tkp" push -q origin HEAD:main 2>/dev/null
+git -C "$tkd" fetch -q origin 2>/dev/null
+tk_try "a head main moved past is tiered from the merge-base (main-current off): the hook counts, tier H above cap L blocks" block MAXINE_AGENTS_MERGE_REQUIRES='[]'
+
+# LOOP675: a hand-run merge of a head the merge queue built on a lane still waiting on CI (a spec-<card> record in the
+# queue's directory names it last) blocks as merge-speculative while main does not hold that lane's head, and passes once
+# main holds it (its squash landed). A record that cannot be read or parsed blocks; with no record the head is not
+# speculative and merges as before.
+spo="$tmp/l675s-origin.git"; sps="$tmp/l675s-seed"; spd="$tmp/l675s-clone"; spp="$tmp/l675s-pusher"
+make_fixture_repo "$sps" '{"enabled":true,"gate":{"prRequires":[]},"merge":{"requires":["main-current"],"ciChecks":"off"},"risk":{"gate":"advisory"}}'
+git -C "$sps" add -A; git -C "$sps" commit -q -m "dev-loop config"
+git -C "$sps" branch -q -M main
+git init -q --bare "$spo"
+git -C "$spo" symbolic-ref HEAD refs/heads/main
+git -C "$sps" push -q "$spo" main
+git clone -q -b main "$spo" "$spd" 2>/dev/null
+git clone -q -b main "$spo" "$spp" 2>/dev/null
+git -C "$spd" checkout -q -b lane-k
+printf 'k\n' > "$spd/k.txt"; git -C "$spd" add -A; git -C "$spd" commit -q -m "lane k"
+sp_k=$(git -C "$spd" rev-parse HEAD)
+printf 'k1\n' > "$spd/k1.txt"; git -C "$spd" add -A; git -C "$spd" commit -q -m "lane k+1, built on k"
+sp_h=$(git -C "$spd" rev-parse HEAD)
+# anchored in the clone, never on a failed rev-parse's empty answer (that would be /maxine-agents/swarm)
+sp_dir="${spd:?}/.git/maxine-agents/swarm"
+[ "$(git -C "$spd" rev-parse --absolute-git-dir 2>/dev/null)" = "$spd/.git" ] && mkdir -p "$sp_dir"
+report "guard: (LOOP675) (fixture) the record directory sits in the clone's git dir" $?
+sp_rec() { printf 'FIXK\t%s\nFIXK1\t%s\n' "$sp_k" "$sp_h" > "$sp_dir/spec-FIXK1"; }
+sp_try() { # sp_try <label> <want: pass|block>
+    local o c r
+    o=$(printf '{"tool_input":{"command":"gh pr merge --squash --match-head-commit %s"},"cwd":"%s"}' "$sp_h" "$spd" | (cd "$spd" && env -u MAXINE_AGENTS_GATE_PRREQUIRES -u MAXINE_AGENTS_MERGE_REQUIRES -u MAXINE_AGENTS_MERGE_CICHECKS -u MAXINE_AGENTS_RISK_GATE PATH="$gshim:$PATH" /bin/bash "$grt") 2>&1); c=$?
+    sp_out=$o
+    if [ "$2" = pass ]; then
+        { [ "$c" -eq 0 ] && case "$o" in *BLOCKED*) false ;; *) true ;; esac; }; r=$?
+    else
+        { [ "$c" -eq 2 ] && case "$o" in *"reason=merge-speculative"*) true ;; *) false ;; esac; }; r=$?
+    fi
+    report "guard: (LOOP675) $1 (rc $c; ${o:0:160})" "$r"
+}
+sp_rec
+sp_try "a recorded speculative head whose lane under it is unmerged blocks" block
+printf 'k\n' > "$spp/k.txt"; git -C "$spp" add -A; git -C "$spp" commit -q -m "squash of lane k"
+git -C "$spp" push -q origin HEAD:main 2>/dev/null
+sp_try "...the same head passes once main holds that lane (its squash landed)" pass
+mkdir -p "$sp_dir/spec-FIXBAD"
+sp_try "a record that cannot be read (a directory at its path) blocks" block
+rm -rf "${sp_dir:?}/spec-FIXBAD"
+printf 'not a record\n' > "$sp_dir/spec-FIXBAD"
+sp_try "a record that cannot be parsed blocks" block
+case "$sp_out" in *"$sp_dir/spec-FIXBAD"*) true ;; *) false ;; esac
+report "guard: (LOOP675) ...and names that record's path" $?
+mv "$sp_dir/spec-FIXBAD" "$sp_dir/spec-FIXBAD.tmp"
+sp_try "a half-written .tmp record is not read yet (main holds lane k: passes)" pass
+rm -f "$sp_dir"/spec-*
+git -C "$spp" push -q -f origin "$(git -C "$spp" rev-parse HEAD^):refs/heads/main" 2>/dev/null
+sp_try "no record: the same head merges as before, lane k unmerged" pass
+sp_rec; mv "$sp_dir/spec-FIXK1" "$sp_dir/spec-FIXK1.prev.1.1"
+sp_try "a record the queue set aside while it rebuilds the lane still blocks that head" block
+rm -f "$sp_dir"/spec-*
 
 if [ "$fail" -gt 0 ]; then
     echo "check-merge-knobs-committed: $fail check(s) FAILED" >&2

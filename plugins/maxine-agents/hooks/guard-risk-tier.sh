@@ -964,6 +964,27 @@ if has_req main-current || has_req merge-gate || has_req head-pinned || [ "$ci_m
         fi
     fi
 
+    # A head the merge queue built on lanes waiting on CI (the last line of a spec-<card> record names it) carries their
+    # commits: it merges only once the default branch holds each lane head under it. No record: not speculative. A
+    # record that cannot be read or parsed blocks; the queue's half-written .tmp is not one yet. Reads the queue's own
+    # records only (a set-aside spec-<card>.prev.* included); writes nothing.
+    mg_sre=$'^[A-Za-z0-9_-]+\t([0-9a-f]{40})$'
+    mg_sfix="Let the merge queue merge it once the lanes under it have merged (merge-queue.sh add <card> <branch>), or rebuild the branch on $mg_rmt/$mg_def."
+    for mg_sf in "$mg_gc"/maxine-agents/swarm/spec-*; do
+        case "$mg_sf" in (*.tmp) continue ;; esac
+        [ -e "$mg_sf" ] || continue
+        mg_sr=$(cat "$mg_sf" 2>/dev/null) || mg_sr=""; mg_sl=""
+        while IFS= read -r mg_l; do
+            [[ "$mg_l" =~ $mg_sre ]] && mg_sl="$mg_sl ${BASH_REMATCH[1]}" || { mg_sl=""; break; }
+        done <<< "$mg_sr"
+        [ -n "$mg_sl" ] || _grt_mblock merge-speculative "the merge queue's record $(cd "${mg_sf%/*}" 2>/dev/null && pwd)/${mg_sf##*/} cannot be read, so $mg_h7 cannot be shown to carry no unmerged lane" "Re-add the lane its name carries to the merge queue (merge-queue.sh add <card> <branch>: it rebuilds that lane and drops the record), or remove the file if that lane has no open PR, then retry."
+        [ "${mg_sl##* }" = "$mg_head" ] || continue
+        for mg_sh in ${mg_sl% *}; do
+            devloop_contained_head "$mg_sh" "refs/remotes/$mg_rmt/$mg_def" \
+                || _grt_mblock merge-speculative "head $mg_h7 was built by the merge queue on lane head ${mg_sh:0:7}, which $mg_rmt/$mg_def does not hold yet" "$mg_sfix"
+        done
+    done
+
     if has_req merge-gate; then
         if [ -z "$mg_suite" ]; then
             _grt_mblock merge-gate-unconfigured "merge-gate is required but neither gate.merge nor gate.test is set, so no head can have a merge stamp" \

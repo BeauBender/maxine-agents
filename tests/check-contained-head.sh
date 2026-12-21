@@ -4,6 +4,7 @@
 # head changes nothing). Every other shape is rc 1: the base adds a file the head lacks, a clean merge of edits
 # to different parts of one file (a different tree), a conflict (exit 1), a failing or unreadable merge-tree
 # (a PATH-shimmed git), unrelated histories, an unresolvable ref. It never fetches and writes no ref.
+# devloop_contained_tip prints the commit a contained head is measured from (its tree on the base tip).
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution, no ${var^^}.
 set -u
@@ -130,6 +131,18 @@ grep -qE '(^| )(fetch|pull|ls-remote)( |$)' "$STUB_LOG"; report "the test never 
 # the same shim, passing merge-tree through, still finds the contained head (the shim alone does not refuse)
 (cd "$r" && STUB_MT=pass PATH="$stub:$PATH" devloop_contained_head "$SQ" "$H"); got=$?
 report "the shim passing merge-tree through: contained (rc $got)" "$([ "$got" -eq 0 ] && echo 0 || echo 1)"
+
+# devloop_contained_tip <base> <head>: a contained head is printed as a commit with its tree on the base tip (parents:
+# the base, the head), so base...<it> is the head's own change only; a head that descends from the base, or that is
+# not contained, is printed as given
+ct=$(cd "$r" && devloop_contained_tip "$SQ" "$H")
+{ [ "$(git -C "$r" rev-parse "$ct^{tree}")" = "$(git -C "$r" rev-parse "$H^{tree}")" ] && [ "$(git -C "$r" rev-parse "$ct^1")" = "$SQ" ] \
+    && [ "$(git -C "$r" rev-parse "$ct^2")" = "$H" ]; }; report "contained_tip: a contained head -> its tree on the base tip" $?
+[ "$(git -C "$r" diff --name-only "$SQ...$ct")" = "src/two.txt" ]; report "contained_tip: ...so base...tip is the head's own change only" $?
+[ "$(cd "$r" && devloop_contained_tip "$M0" "$H")" = "$H" ]; report "contained_tip: a head that descends from the base is printed as given" $?
+git -C "$r" checkout -q -b l675-past "$SQ"
+cmt src/past.txt "past\n" "main moves past the head"
+[ "$(cd "$r" && devloop_contained_tip "$(git -C "$r" rev-parse HEAD)" "$H")" = "$H" ]; report "contained_tip: a head that is not contained is printed as given" $?
 
 if [ "$fail" -gt 0 ]; then
     echo "check-contained-head: $fail check(s) FAILED" >&2

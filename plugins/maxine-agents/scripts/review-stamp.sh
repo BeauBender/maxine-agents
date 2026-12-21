@@ -646,7 +646,9 @@ write)
 # directory; an unanchored `CHANGELOG.md` matches at any depth), never the head's own, with the system and global attributes files switched off.
 # $GIT_DIR/info/attributes cannot be switched off, so the doc-only requirement is the backstop: a code path is never compared as a multiset,
 # whatever an attribute source says. Also refused when the stamp's recorded `fork` is not merge-base(old, base): the default branch was rewritten
-# (use --old-base). A replay whose only conflict is the `version` line of a plugin manifest (.claude-plugin/plugin.json), which the change leaves
+# (use --old-base). A head contained in the default branch that does not descend from it (merging the branch changes nothing: a lane built
+# on lanes that have since squash-merged) has the old change replayed onto the branch's tip instead of the merge-base; the fork stays the merge-base.
+# A replay whose only conflict is the `version` line of a plugin manifest (.claude-plugin/plugin.json), which the change leaves
 # alone and the new base bumped, is resolved to the new base's line (see _rs_version_replay) and the stamp's amend_diffstat names the manifests;
 # any other conflict refuses.
 # amend --rebased --old-base <sha> ...: the same carry across a HISTORY REWRITE of the default branch, where <old> and the rewritten base share
@@ -727,8 +729,15 @@ amend)
             [ -z "$rec" ] || [ "$mbo" = "$rec" ] \
                 || die "amend --rebased refused: the fork point moved ($(printf '%s' "$rec" | cut -c1-7) reviewed, $(printf '%s' "$mbo" | cut -c1-7) now) -- $rb was rewritten; replay the branch's own commits onto it and use --old-base $(printf '%s' "$rec" | cut -c1-7), or run /maxine-agents:review on $head7"
         fi
+        # the replay target: the merge-base, except for a head contained in the default branch that does not descend from it (a
+        # lane built on lanes that have since squash-merged), whose change is replayed onto the branch's tip; the fork stays mbn
+        mbr="$mbn"
+        if [ -z "$old_base" ] && _rs_is_default "$rb" && ! git merge-base --is-ancestor "$rb" "$head" 2>/dev/null \
+            && devloop_contained_head "$rb" "$head"; then
+            mbr=$(git rev-parse --verify -q "$rb^{commit}" 2>/dev/null) || die "amend --rebased: $rb does not resolve to a commit"
+        fi
         if git -c diff.relative=false diff --quiet --no-relative --ignore-submodules=none "$mbo" "$from" 2>/dev/null \
-            || git -c diff.relative=false diff --quiet --no-relative --ignore-submodules=none "$mbn" "$head" 2>/dev/null; then
+            || git -c diff.relative=false diff --quiet --no-relative --ignore-submodules=none "$mbr" "$head" 2>/dev/null; then
             die "amend --rebased refused: the branch diff is empty on one side (nothing to compare)"
         fi
         # TREE IDENTITY, not a text digest: replay the old change (mb_old..old)
@@ -748,8 +757,8 @@ amend)
             cmp -s "$tmpd/patch_old" "$tmpd/patch_new" \
                 || die "amend --rebased refused: the branch patch changed across the rewrite ($(printf '%s' "$mbo" | cut -c1-7)..$(printf '%s' "$from" | cut -c1-7) vs $(printf '%s' "$mbn" | cut -c1-7)..$head7) -- run /maxine-agents:review on $head7"
         else
-        if ! mt=$(git merge-tree --write-tree --merge-base="$mbo" "$mbn" "$from" 2>/dev/null); then
-            mt=$(_rs_version_replay "$mbo" "$mbn" "$from") \
+        if ! mt=$(git merge-tree --write-tree --merge-base="$mbo" "$mbr" "$from" 2>/dev/null); then
+            mt=$(_rs_version_replay "$mbo" "$mbr" "$from") \
                 || die "amend --rebased refused: the old change does not replay cleanly onto the new base (conflict, or git too old for merge-tree --write-tree --merge-base) -- run /maxine-agents:review on $head7"
             version_paths=$(tr '\n' ' ' < "$tmpd/vr_paths" | sed 's/ $//')
         fi
@@ -867,7 +876,7 @@ show)
 # tip. Hooks pass the default branch. check and both amend forms also refuse a head that reaches a commit the default branch once held and no longer
 # contains (a merge of a ref from before a rewrite, which keeps the fork unchanged): "once held" is a tip the stamp recorded (`dtip`, written by write
 # and amend) or a tip in the default ref's reflog; merges of the advanced default branch, a stacked parent or unpushed local commits are unaffected.
-# The fresh tier of a head contained in the base (lib/doc-only.sh devloop_contained_head) is measured from the base's tip, not the merge-base.
+# The fresh tier of a head contained in the base (lib/doc-only.sh devloop_contained_tip) is measured from the base's tip, not the merge-base.
 # Otherwise ONE reason line and rc 1.
 check)
     sp=$(_rs_stamp_path "$head")
@@ -941,15 +950,9 @@ RSE2
     if [ -z "$tier" ]; then
         [ -n "$base" ] || base=$(devloop_default_base_ref)
         # a head contained in the base (merging the base changes nothing) is classified from the base's tip, not from an
-        # older merge-base that would count changes the base already holds: a commit with the head's tree whose parents
-        # are the base and the head makes the three-dot diff exactly base-tip..head-tree
-        ch="$head"
-        if [ -n "$base" ] && ! git merge-base --is-ancestor "$base" "$head" 2>/dev/null && devloop_contained_head "$base" "$head"; then
-            ch=$(GIT_AUTHOR_NAME=review-stamp GIT_AUTHOR_EMAIL=review-stamp@localhost GIT_AUTHOR_DATE='@0 +0000' \
-                GIT_COMMITTER_NAME=review-stamp GIT_COMMITTER_EMAIL=review-stamp@localhost GIT_COMMITTER_DATE='@0 +0000' \
-                git commit-tree "$head^{tree}" -p "$base" -p "$head" -m "contained head on the base tip" </dev/null 2>/dev/null) || ch="$head"
-        fi
-        _rs_compute_tier "$base" "$ch" "$card"
+        # older merge-base that would count changes the base already holds (lib/doc-only.sh devloop_contained_tip)
+        ch=$(devloop_contained_tip "$base" "$head")
+        _rs_compute_tier "$base" "${ch:-$head}" "$card"
         tier=$(_rs_tier_max "$(_devloop_getpath "$sj" tier)" "$RS_TIER")
         base_note="$RS_TIER_NOTE"
     fi

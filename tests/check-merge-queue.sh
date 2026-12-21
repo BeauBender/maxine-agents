@@ -1592,6 +1592,281 @@ check_rc "LOOP670 (h): a pre-merge sha on the first read is read again and merge
 [ -f "$work/kanban/done/FIXCH9-x.md" ] && report "LOOP670 (h): ...and ship-finish moved the card to done/" 0 || report "LOOP670 (h): FIXCH9 should be in kanban/done" 1
 rm -f "$origin/hooks/update" "$gh_state/squash-differs" "$gh_state/squash-sha" "$gh_state/squash-read-fail" "$gh_state/squash-extra" "$gh_state/squash-sha-once"
 
+# =============================================================================
+# 19. LOOP675: speculation (merge.speculationDepth). While lane k waits on CI, the next lane is rebased onto k's pushed
+# head, gated and pushed there, and parks in ci-wait until k merges; once k's squash is on main its head holds main
+# (contained), so its re-add merges with no second gate run and no push. A lane under it that is dropped or sent to rework
+# rebuilds it from its own tip on main, never merged carrying k's commits. A red gate on a speculative head runs once
+# more, then the lane is rebuilt on main, and so is a conflict onto k's head or a candidate that would be held. The depth
+# caps how many lanes a head may carry. A re-added k still counts as waiting; a rebuild cut short keeps its old record.
+# =============================================================================
+unset MAXINE_AGENTS_MERGE_SPECULATIONDEPTH
+l675_pushlog="$tmp/l675-push.log"
+: > "$l675_pushlog"
+printf '#!/bin/bash\nprintf "%%s %%s %%s\\n" "$1" "$2" "$3" >> "%s"\nexit 0\n' "$l675_pushlog" > "$origin/hooks/update"
+chmod +x "$origin/hooks/update"
+_l675_start() { # _l675_start <card>...: the cards committed to main in one push (main moves, so no older ci-wait lane is current)
+    local c
+    git -C "$work" checkout -q main
+    git -C "$work" fetch -q origin main && git -C "$work" reset -q --hard refs/remotes/origin/main
+    for c in "$@"; do printf -- '---\nid: %s\n---\n# %s -- speculation\n' "$c" "$c" > "$work/kanban/backlog/$c-x.md"; git -C "$work" add "kanban/backlog/$c-x.md"; done
+    git -C "$work" commit -q -m "LOOP675 cards: $*"
+    git -C "$work" push -q origin main
+    git -C "$work" fetch -q origin main
+    : > "$mq_qf"
+    _ci_reset
+    rm -f "$gh_state/squash-differs" "$gh_state/squash-sha" "$gh_state/squash-read-fail" "$gh_state/squash-extra" "$gh_state/squash-sha-once"
+}
+_l675_branch() { # _l675_branch <branch> <file>: one commit off main adding <file>
+    git -C "$work" checkout -q -b "$1" main
+    printf '%s\n' "$1" > "$work/$2"; git -C "$work" add -- "$2"; git -C "$work" commit -q -m "$1"
+    git -C "$work" checkout -q main
+}
+_l675_run() { # _l675_run <card> <branch> [env...]: add + process-one
+    local c="$1" b="$2"
+    shift 2
+    run_mq add "$c" "$b" >/dev/null
+    out=$(cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files "$@" "$mq" process-one 2>&1); rc=$?
+}
+_l675_remote() { git -C "$origin" rev-parse --verify -q "refs/heads/$1" 2>/dev/null; }
+_l675_has() { git -C "$work" merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # _l675_has <commit> <head>
+_l675_gates() { grep -c "at $1" "$GATE_LOG" 2>/dev/null || true; }
+_l675_squash() { # _l675_squash <head> <path>: GitHub's squash of a merged lane lands on main (the fake only flips the PR state)
+    git -C "$work" checkout -q main
+    git -C "$work" fetch -q origin main && git -C "$work" reset -q --hard refs/remotes/origin/main
+    git -C "$work" checkout -q "$1" -- "$2"; git -C "$work" commit -q -m "squash of $1"
+    git -C "$work" push -q origin main
+    git -C "$work" fetch -q origin main
+    printf 'OPEN' > "$gh_state/pr-state"
+}
+l675_rev=$(git -C "$work" rev-parse --absolute-git-dir)/maxine-agents/swarm
+_l675_report() { # _l675_report <file> <pass> <head7>: a clean review report
+    printf '## review-%s -- LOOP675 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Notes (max 5)\nCounted: 0 notes total, 0 unproven observations dropped\n' "$2" "$3" > "$1"
+}
+_l675_stamp() { # _l675_stamp <card> <head>: a clean three-pass review stamp for <head> against main
+    local h7 r="$tmp/l675-reports"
+    h7=$(printf '%s' "$2" | cut -c1-7)
+    mkdir -p "$r"
+    _l675_report "$r/c-$h7.md" correctness "$h7"; _l675_report "$r/s-$h7.md" security "$h7"; _l675_report "$r/p-$h7.md" spec "$h7"
+    (cd "$work" && "$plugin_root/scripts/review-stamp.sh" write --head "$2" --base "$(git rev-parse refs/remotes/origin/main)" --card "$1" \
+        --pass correctness="$r/c-$h7.md" --pass security="$r/s-$h7.md" --pass spec="$r/p-$h7.md") >/dev/null 2>&1
+}
+l675_review='["tests-green","review-clean"]'
+
+# (a) k (FIXSA, an M shell file) parks in ci-wait; k+1 (FIXSB, an L text file) is built on k's head and parks too; k merges,
+# its squash lands on main; k+1's re-add merges with no gate run and no push. The review leg is on throughout.
+_l675_start FIXSA FIXSB
+_l675_branch lane-sa src/lane-sa.sh
+_l675_branch lane-sb src/lane-sb.txt
+sa_tip=$(git -C "$work" rev-parse lane-sa); sb_tip=$(git -C "$work" rev-parse lane-sb)
+_l675_stamp FIXSA "$sa_tip" && _l675_stamp FIXSB "$sb_tip"; report "LOOP675 (a): (fixture) clean review stamps for both lane tips" $?
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSA lane-sa MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
+check_rc "LOOP675 (a): k parks in ci-wait (exit 17)" 17 "$rc"
+sa_head=$(_l675_remote lane-sa)
+_l675_run FIXSB lane-sb MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
+check_rc "LOOP675 (a): k+1 built on k parks in ci-wait (exit 17)" 17 "$rc"
+check_contains "LOOP675 (a): ...the message names the lane under it" "is built on FIXSA, not merged yet" "$out"
+sb_head=$(_l675_remote lane-sb)
+_l675_has "$sa_head" "$sb_head"; report "LOOP675 (a): k+1's pushed head is built on k's pushed head" $?
+[ "$(git -C "$work" rev-parse "$sb_head^")" = "$sa_head" ]; report "LOOP675 (a): ...its own commit right on top of it" $?
+l675_n=$(_l675_gates "$sb_head")
+[ "$l675_n" = 1 ]; report "LOOP675 (a): k+1 was gated once on that head ($l675_n)" $?
+grep -q "^pr merge lane-s[ab] " "$gh_state/calls.log" && report "LOOP675 (a): nothing was merged yet" 1 || report "LOOP675 (a): nothing was merged yet" 0
+[ "$(cat "$gh_state/pr-checks-calls" 2>/dev/null || echo 0)" = 1 ]; report "LOOP675 (a): k+1's checks were not read while k is unmerged (one read: k's)" $?
+check_contains "LOOP675 (a): k+1's tier is its own change (L), not k's shell file" '"tier":"L"' "$(cd "$work" && "$lane" get FIXSB)"
+printf '%s\t%s\n%s\t%s\n' FIXSA "$sa_head" FIXSB "$sb_head" > "$tmp/l675-rec"
+cmp -s "$tmp/l675-rec" "$l675_rev/spec-FIXSB"; report "LOOP675 (a): the record names the lane under it and the head" $?
+printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSA lane-sa MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
+check_rc "LOOP675 (a): k merges once its checks pass (exit 0)" 0 "$rc"
+_l675_squash "$sa_head" src/lane-sa.sh
+_l675_pushes() { grep "refs/heads/$1 " "$l675_pushlog" | grep -vc ' 0000000000000000000000000000000000000000$'; }   # the branch delete aside
+g_before=$(grep -c . "$GATE_LOG"); p_before=$(_l675_pushes lane-sb)
+: > "$gh_state/calls.log"
+_l675_run FIXSB lane-sb MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
+check_rc "LOOP675 (a): k+1 merges after k's squash (exit 0)" 0 "$rc"
+check_contains "LOOP675 (a): ...on the ci-wait fast path (contained in the moved base)" "head unchanged and contained in the moved base" "$out"
+[ "$(grep -c . "$GATE_LOG")" = "$g_before" ]; report "LOOP675 (a): ...with no gate run" $?
+[ "$(_l675_pushes lane-sb)" = "$p_before" ]; report "LOOP675 (a): ...and no push to its branch (the delete aside)" $?
+grep -q "^pr merge lane-sb .*--match-head-commit $sb_head" "$gh_state/calls.log"; report "LOOP675 (a): the merge pins the speculative head" $?
+(cd "$work" && "$plugin_root/scripts/review-stamp.sh" show --head "$sb_head") >/dev/null 2>&1; report "LOOP675 (a): k+1's review stamp was carried to the speculative head" $?
+[ -f "$work/kanban/done/FIXSB-x.md" ]; report "LOOP675 (a): ship-finish moved FIXSB to done/" $?
+[ ! -e "$l675_rev/spec-FIXSB" ]; report "LOOP675 (a): the record is gone once merged" $?
+
+# (b) k is sent to rework (its CI goes red): k+1's re-add rebuilds it from its own tip on main and merges that, never the
+# head carrying k's commits
+_l675_start FIXSC FIXSD
+_l675_branch lane-sc src/lane-sc.txt
+_l675_branch lane-sd src/lane-sd.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSC lane-sc
+check_rc "LOOP675 (b): (fixture) k parks in ci-wait" 17 "$rc"
+sc_head=$(_l675_remote lane-sc)
+_l675_run FIXSD lane-sd
+check_rc "LOOP675 (b): (fixture) k+1 parks on k" 17 "$rc"
+_l675_has "$sc_head" "$(_l675_remote lane-sd)"; report "LOOP675 (b): (fixture) k+1's head carries k's commit" $?
+printf '[{"name":"test-linux","bucket":"fail"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSC lane-sc
+check_rc "LOOP675 (b): (fixture) k's CI goes red: exit 18, rework" 18 "$rc"
+printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
+: > "$gh_state/calls.log"
+_l675_run FIXSD lane-sd
+check_rc "LOOP675 (b): k+1 is rebuilt and merged (exit 0)" 0 "$rc"
+check_contains "LOOP675 (b): ...the run says it rebuilds" "rebuilding it from its own tip" "$out"
+sd_merged=$(sed -n 's/^pr merge lane-sd .*--match-head-commit \([0-9a-f]*\).*/\1/p' "$gh_state/calls.log" | tail -1)
+[ -n "$sd_merged" ] && ! _l675_has "$sc_head" "$sd_merged"; report "LOOP675 (b): the merged head does not carry k's commit (${sd_merged:-no merge})" $?
+[ -n "$sd_merged" ] && _l675_has "$(git -C "$work" rev-parse refs/remotes/origin/main)" "$sd_merged"; report "LOOP675 (b): ...it is built on main" $?
+
+# (b2) k is held for a person (human-gate) instead: k+1's re-add likewise rebuilds it on main
+_l675_start FIXSV FIXSW
+_l675_branch lane-sv src/lane-sv.txt
+_l675_branch lane-sw src/lane-sw.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSV lane-sv
+check_rc "LOOP675 (b2): (fixture) k parks in ci-wait" 17 "$rc"
+sv_head=$(_l675_remote lane-sv)
+_l675_run FIXSW lane-sw
+_l675_has "$sv_head" "$(_l675_remote lane-sw)"; report "LOOP675 (b2): (fixture) k+1 parks on k (rc $rc)" $?
+(cd "$work" && "$lane" set FIXSV state=human-gate) >/dev/null 2>&1
+_l675_run FIXSW lane-sw
+check_rc "LOOP675 (b2): with k held for a person, k+1 is rebuilt and parks on its own (exit 17)" 17 "$rc"
+check_contains "LOOP675 (b2): ...the run says it rebuilds" "rebuilding it from its own tip" "$out"
+sw_head=$(_l675_remote lane-sw)
+! _l675_has "$sv_head" "$sw_head" && _l675_has "$(git -C "$work" rev-parse refs/remotes/origin/main)" "$sw_head"; report "LOOP675 (b2): ...its pushed head is built on main, without k's commit" $?
+
+# (c) a red gate on a speculative head runs once more, then the lane is rebuilt on main (where its gate is green)
+_l675_start FIXSE FIXSF
+_l675_branch lane-se src/lane-se.txt
+_l675_branch lane-sf src/lane-sf.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSE lane-se
+check_rc "LOOP675 (c): (fixture) k parks in ci-wait" 17 "$rc"
+se_head=$(_l675_remote lane-se)
+g_before=$(grep -c . "$GATE_LOG")
+_l675_run FIXSF lane-sf MAXINE_AGENTS_GATE_TEST='echo "gate ran in $(pwd) at $(git rev-parse HEAD)" >> "$GATE_LOG"; test ! -e src/lane-se.txt'
+check_rc "LOOP675 (c): rebuilt on main, the lane parks in ci-wait (exit 17)" 17 "$rc"
+check_contains "LOOP675 (c): the red gate ran once more" "running it once more" "$out"
+check_contains "LOOP675 (c): ...then the lane was built on the default branch" "red again on FIXSF's head built on FIXSE -- building it on the default branch" "$out"
+sf_head=$(_l675_remote lane-sf)
+! _l675_has "$se_head" "$sf_head"; report "LOOP675 (c): the pushed head does not carry k's commit" $?
+l675_n=$(( $(grep -c . "$GATE_LOG") - g_before ))
+[ "$(_l675_gates "$sf_head")" = 1 ] && [ "$l675_n" = 3 ]; report "LOOP675 (c): two gate runs on the speculative head, one on the rebuilt head ($l675_n in all)" $?
+[ ! -e "$l675_rev/spec-FIXSF" ]; report "LOOP675 (c): no record for a lane built on main" $?
+grep -q "built on FIXSE, run once more:" "$l675_rev/gate-FIXSF.log" 2>/dev/null; report "LOOP675 (c): the first red output on the speculative head is kept in the gate log" $?
+
+# (d) the depth: k (FIXSG) on main and k+1 (FIXSH) on k wait on CI; FIXSI is built on main at 0, on k at 1 (default) and on
+# a malformed value, on k+1 at 2 and at 3 (read as 2)
+_l675_start FIXSG FIXSH FIXSI
+_l675_branch lane-sg src/lane-sg.txt
+_l675_branch lane-sh src/lane-sh.txt
+_l675_branch lane-si src/lane-si.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSG lane-sg
+sg_head=$(_l675_remote lane-sg)
+_l675_run FIXSH lane-sh
+sh_head=$(_l675_remote lane-sh)
+_l675_has "$sg_head" "$sh_head"; report "LOOP675 (d): (fixture) k+1 is built on k" $?
+for l675_d in 0:main 1:k abc:k 2:k+1 3:k+1; do
+    (cd "$work" && "$lane" clear FIXSI) >/dev/null 2>&1
+    _l675_run FIXSI lane-si MAXINE_AGENTS_MERGE_SPECULATIONDEPTH="${l675_d%%:*}"
+    si_head=$(_l675_remote lane-si)
+    case "${l675_d#*:}" in
+        main) ! _l675_has "$sg_head" "$si_head" && ! _l675_has "$sh_head" "$si_head" ;;
+        k) _l675_has "$sg_head" "$si_head" && ! _l675_has "$sh_head" "$si_head" ;;
+        k+1) _l675_has "$sh_head" "$si_head" ;;
+    esac
+    report "LOOP675 (d): depth ${l675_d%%:*} builds on ${l675_d#*:} (rc $rc)" $?
+done
+
+_l675_pop() { out=$(cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files "$mq" process-one 2>&1); rc=$?; }
+# (e) the orchestrator re-adds the waiting lanes, k+1 first, then a new lane, then k: k sits queued with its head unchanged,
+# so it still counts as waiting. k+1 parks again with no rebuild and no gate run, the new lane is built on k, and k
+# re-enters from ci-wait as before.
+_l675_start FIXSJ FIXSK FIXSX
+_l675_branch lane-sj src/lane-sj.txt
+_l675_branch lane-sk src/lane-sk.txt
+_l675_branch lane-sx src/lane-sx.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSJ lane-sj
+sj_head=$(_l675_remote lane-sj)
+_l675_run FIXSK lane-sk
+sk_head=$(_l675_remote lane-sk)
+_l675_has "$sj_head" "$sk_head"; report "LOOP675 (e): (fixture) k+1 parks on k (rc $rc)" $?
+g_before=$(grep -c . "$GATE_LOG")
+run_mq add FIXSK lane-sk >/dev/null; run_mq add FIXSX lane-sx >/dev/null; run_mq add FIXSJ lane-sj >/dev/null
+_l675_pop
+check_rc "LOOP675 (e): k+1, popped while k sits queued, parks again (exit 17)" 17 "$rc"
+check_contains "LOOP675 (e): ...still built on k" "is built on FIXSJ, not merged yet" "$out"
+[ "$(_l675_remote lane-sk)" = "$sk_head" ]; report "LOOP675 (e): ...its pushed head unchanged" $?
+l675_n=$(( $(grep -c . "$GATE_LOG") - g_before ))
+[ "$l675_n" = 0 ]; report "LOOP675 (e): ...with no gate run ($l675_n)" $?
+_l675_pop
+sx_head=$(_l675_remote lane-sx)
+_l675_has "$sj_head" "$sx_head" && ! _l675_has "$sk_head" "$sx_head"; report "LOOP675 (e): a new lane popped while k sits queued is built on k (rc $rc)" $?
+_l675_pop
+check_rc "LOOP675 (e): k re-enters from ci-wait (exit 17)" 17 "$rc"
+check_contains "LOOP675 (e): ...with no rebuild" "FIXSJ re-entered from ci-wait" "$out"
+
+# (f) a speculative candidate that would be held for a person (risk.gate=block, caps L, k+1 adds a shell file) is rebuilt on
+# main in the same run and held there
+_l675_start FIXSP FIXSQ
+_l675_branch lane-sp src/lane-sp.txt
+_l675_branch lane-sq src/lane-sq.sh
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSP lane-sp
+check_rc "LOOP675 (f): (fixture) k parks in ci-wait" 17 "$rc"
+sp_head=$(_l675_remote lane-sp)
+_l675_run FIXSQ lane-sq MAXINE_AGENTS_RISK_GATE=block MAXINE_AGENTS_RISK_AUTOMERGECAP=L MAXINE_AGENTS_RISK_UNATTENDEDCAP=L
+check_rc "LOOP675 (f): k+1 is held for a person (exit 16)" 16 "$rc"
+check_contains "LOOP675 (f): ...after the speculative candidate was turned down" "FIXSQ's head built on FIXSP would be held for a person -- building it on the default branch" "$out"
+sq_head=$(_l675_remote lane-sq)
+! _l675_has "$sp_head" "$sq_head" && _l675_has "$(git -C "$work" rev-parse refs/remotes/origin/main)" "$sq_head"; report "LOOP675 (f): ...the held head is built on main, without k's commit" $?
+[ ! -e "$l675_rev/spec-FIXSQ" ]; report "LOOP675 (f): ...and has no record" $?
+
+# (g) k and k+1 add the same file: k+1 does not rebase onto k's head, so it is built on main in the same run
+_l675_start FIXSR FIXSS
+_l675_branch lane-sr src/l675-same.txt
+_l675_branch lane-ss src/l675-same.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXSR lane-sr
+check_rc "LOOP675 (g): (fixture) k parks in ci-wait" 17 "$rc"
+sr_head=$(_l675_remote lane-sr)
+_l675_run FIXSS lane-ss
+check_rc "LOOP675 (g): k+1 parks in ci-wait (exit 17)" 17 "$rc"
+check_contains "LOOP675 (g): ...after the rebase onto k's head conflicted" "FIXSS does not rebase cleanly onto FIXSR's head -- building it on the default branch" "$out"
+ss_head=$(_l675_remote lane-ss)
+! _l675_has "$sr_head" "$ss_head" && _l675_has "$(git -C "$work" rev-parse refs/remotes/origin/main)" "$ss_head"; report "LOOP675 (g): ...its pushed head is built on main, without k's commit" $?
+
+# (h) a rebuild that ends before its push (a red gate: exit 11) leaves the PR at the speculative head; the record naming
+# it stays where the merge guard reads it, so a hand-run merge of that head is still refused. A later push drops it.
+_l675_start FIXST FIXSU
+_l675_branch lane-st src/lane-st.txt
+_l675_branch lane-su src/lane-su.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXST lane-st
+st_head=$(_l675_remote lane-st)
+_l675_run FIXSU lane-su
+su_head=$(_l675_remote lane-su)
+_l675_has "$st_head" "$su_head"; report "LOOP675 (h): (fixture) k+1 parks on k (rc $rc)" $?
+git -C "$work" checkout -q lane-su
+printf 'more\n' > "$work/src/lane-su-2.txt"; git -C "$work" add src/lane-su-2.txt; git -C "$work" commit -q -m "lane-su: one more commit"
+git -C "$work" checkout -q main
+_l675_run FIXSU lane-su MAXINE_AGENTS_GATE_TEST='echo "gate ran in $(pwd) at $(git rev-parse HEAD)" >> "$GATE_LOG"; exit 1'
+check_rc "LOOP675 (h): (fixture) k+1's rebuild is red: exit 11" 11 "$rc"
+[ "$(_l675_remote lane-su)" = "$su_head" ]; report "LOOP675 (h): (fixture) its PR is still at the speculative head" $?
+_l675_guard() { # _l675_guard <head>: the merge guard on a hand-run merge of <head>; sets gout, grc
+    gout=$(printf '{"tool_name":"Bash","tool_input":{"command":"gh pr merge %s --squash --match-head-commit %s"},"cwd":"%s"}' "$1" "$1" "$work" \
+        | (cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" MAXINE_AGENTS_MERGE_CICHECKS=off "$plugin_root/hooks/guard-risk-tier.sh") 2>&1); grc=$?
+}
+_l675_guard "$su_head"
+[ "$grc" -eq 2 ] && case "$gout" in *"reason=merge-speculative"*) true ;; *) false ;; esac
+report "LOOP675 (h): a hand-run merge of that head is still refused as merge-speculative (rc $grc; ${gout:0:160})" $?
+_l675_run FIXSU lane-su
+check_rc "LOOP675 (h): (fixture) its next run pushes a new head and parks (exit 17)" 17 "$rc"
+! ls "$l675_rev"/spec-FIXSU.prev.* >/dev/null 2>&1; report "LOOP675 (h): ...the set-aside record is gone once a new head is pushed" $?
+rm -f "$origin/hooks/update"
+
 if [ "$fail" -eq 0 ]; then
     echo "check-merge-queue: ok (all checks passed)"
     exit 0

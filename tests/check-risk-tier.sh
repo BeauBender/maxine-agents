@@ -623,6 +623,27 @@ out=$(cd "$work" && "$rt" classify --files "$tmp/cov-files.txt" 2>&1)
 case "$out" in *coverage-floor-lowered*) report "LOOP127: --files mode never reports a lowered floor (no content)" 1 ;; *) report "LOOP127: --files mode never reports a lowered floor (no content)" 0 ;; esac
 git -C "$work" checkout -q main
 
+# LOOP675: a head contained in the default branch (main holds a squash of its first commit, as a lane built on another
+# leaves it once that lane merges) is measured from main's tip, so only its own files count; a head main moved past
+# is still measured from the merge-base.
+branch_from_main l675-feat
+mkdir -p "$work/hooks"; printf '#!/bin/sh\necho l675\n' > "$work/hooks/l675.sh"; commit_all "l675: the lane under it adds a hook (H)"
+l675_under=$(git -C "$work" rev-parse HEAD)
+printf 'l675 own\n' >> "$work/docs/guide.md"; commit_all "l675: its own doc change (L)"
+git -C "$work" checkout -q -B l675-main origin/main
+git -C "$work" checkout -q "$l675_under" -- hooks/l675.sh; commit_all "squash of the lane under it"
+git -C "$work" push -q origin l675-main:main; git -C "$work" fetch -q origin main
+out=$(classify --head l675-feat)
+check_contains "LOOP675: a contained head counts only its own files (tier L)" "tier=L " "$out"
+check_contains "LOOP675: ...one file" " files=1 " "$out"
+out=$(classify --base refs/remotes/origin/main --head l675-feat)
+check_contains "LOOP675: ...with the base named, as the merge guard and the queue pass it" "tier=L " "$out"
+printf 'more\n' > "$work/src/l675-main.txt"; commit_all "main moves past the head"
+git -C "$work" push -q origin l675-main:main; git -C "$work" fetch -q origin main
+out=$(classify --head l675-feat)
+check_contains "LOOP675: a head main moved past is measured from the merge-base (the hook counts: tier H)" "tier=H " "$out"
+git -C "$work" checkout -q main
+
 # ---------------------------------------------------------------------------
 if [ "$fail" -eq 0 ]; then
     echo "check-risk-tier: ok"

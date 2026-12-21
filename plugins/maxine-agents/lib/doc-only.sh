@@ -433,3 +433,19 @@ devloop_contained_head() {
     case "$first" in (''|*[!0-9a-f]*) return 1 ;; esac
     [ "$first" = "$ht" ]
 }
+
+# devloop_contained_tip <base-ref> <head>
+#   The commit a change is measured from. For a <head> contained in <base-ref> that does not descend from it, prints a
+#   commit with <head>'s tree whose parents are the base and the head, so the three-dot diff <base>...<printed> is
+#   exactly base-tip..head-tree and a change the base already holds is not counted again. Any other head is printed
+#   as given. Writes one commit object and no ref; always rc 0.
+devloop_contained_tip() {
+    local ch
+    if [ -n "${1:-}" ] && [ -n "${2:-}" ] && ! git merge-base --is-ancestor "$1" "$2" 2>/dev/null && devloop_contained_head "$1" "$2"; then
+        ch=$(GIT_AUTHOR_NAME=maxine-agents GIT_AUTHOR_EMAIL=maxine-agents@localhost GIT_AUTHOR_DATE='@0 +0000' \
+            GIT_COMMITTER_NAME=maxine-agents GIT_COMMITTER_EMAIL=maxine-agents@localhost GIT_COMMITTER_DATE='@0 +0000' \
+            git commit-tree "$2^{tree}" -p "$1" -p "$2" -m "contained head on the base tip" </dev/null 2>/dev/null) && [ -n "$ch" ] \
+            && { printf '%s\n' "$ch"; return 0; }
+    fi
+    printf '%s\n' "${2:-}"
+}

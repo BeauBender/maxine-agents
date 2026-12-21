@@ -268,7 +268,17 @@ Loop until the queue is empty and no lanes are active. Each pass:
    nothing), the re-run skips rebase, gate, push and receipt and reads
    the checks again;
    the default `merge.ciTimeoutMinutes: 0` never sleeps inside your tool
-   call, so each drain stays seconds long;
+   call, so each drain stays seconds long. With `merge.speculationDepth`
+   (default 1, at most 2, `0` off) the queue builds the next lane on the
+   pushed head of a lane in `ci-wait` instead of on `origin/main`: it is
+   gated and pushed there and also exits `17`, its message saying
+   `is built on <ID>, not merged yet` -- its checks are not read and it is
+   never merged or held while a lane under it has not merged. Re-`add` it
+   with the others each pass: once the lanes under it have squash-merged it
+   merges with no new gate or push, and if one of them leaves `ci-wait`
+   without merging (rework, held, dropped, rebuilt) its re-add rebuilds it
+   from its own tip by itself. Never merge it by hand: its PR still carries
+   the commits of the lanes under it;
    `18` (CI RED — a check on the PR head failed; the message names it; lane
    `rework`) → when the named check covers the lane's change, back through
    rework as for `11`; when it cannot have (a stack-wide outage, an

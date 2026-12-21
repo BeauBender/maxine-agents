@@ -296,7 +296,8 @@
     "ciChecks": "wait",
     "ciTimeoutMinutes": 0,
     "ciPollSeconds": 30,
-    "ciGraceSeconds": 90
+    "ciGraceSeconds": 90,
+    "speculationDepth": 1
   },
   "readiness": {
     "floor": 0,

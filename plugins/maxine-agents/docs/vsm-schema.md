@@ -67,7 +67,7 @@ script/command), `model`, `tokens`, `tool_uses`, `rounds`, `pr`, `branch`,
 | `test_run` | loop-telemetry event, NOT a vsm mark | `stamp-tests-green.sh` (V2) | A gate/test run finished (`suite=`, `outcome=pass\|fail`, `sha=`). It lands in `.claude/.loop-telemetry.jsonl`, which `vsm-report.sh` joins alongside this stream — so the pass-rate is reported, but do not look for it in `.vsm.jsonl`. |
 | `progress_sync_failed` | loop-telemetry event, NOT a vsm mark | `pr-progress.sh` | A PR progress sync could not finish (`card=`, `pr=`, `why=`: no repository, no progress data, body read or write failed, deadline spent, start marker without an end marker, block missing or stale after merge). It lands in `.claude/.loop-telemetry.jsonl`; the sync never fails its caller. |
 | `pr_open` | mark | command prose / merge-queue | PR opened (`pr=`). |
-| `rebase` / `conflict` | mark | `merge-queue.sh` (S4) | Integration rebase ran / hit conflicts. |
+| `rebase` / `conflict` | mark | `merge-queue.sh` (S4) | Integration rebase ran / hit conflicts. A rebase onto the pushed head of a lane waiting on CI (`merge.speculationDepth`) carries `on=<card>` (LOOP675). |
 | `merge_queued` | phase | `merge-queue.sh add` (S4) | Waiting in the integration queue. |
 | `gate_start` | mark | `merge-queue.sh` | The merge gate is about to run on the rebased head; gate time = `gate_start` to `ci_pass` or `gate_fail`, queue wait = `merge_queued` to `gate_start`. |
 | `ci_pass` | mark | `merge-queue.sh` (S4) | Integration gate green on the rebased head. |

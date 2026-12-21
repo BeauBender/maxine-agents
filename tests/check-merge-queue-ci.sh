@@ -76,6 +76,10 @@ eq "a leading-zero 30-digit value is still capped" 3600 "$(devloop_mq_ci_knob 0$
 if [ "$(devloop_mq_cap 1440 1440)" = 1440 ] && [ "$(devloop_mq_cap 1441 1440)" = 1440 ] && [ "$(devloop_mq_cap 1439 1440)" = 1439 ] \
     && [ "$(devloop_mq_cap 0 1440)" = 0 ] && [ "$(devloop_mq_cap 3601 3600)" = 3600 ] && [ "$(devloop_mq_cap 99999 3600)" = 3600 ] \
     && [ "$(devloop_mq_cap $big 3600)" = 3600 ]; then report "devloop_mq_cap clamps at, below and above the cap" 0; else report "devloop_mq_cap boundary values" 1; fi
+# merge.speculationDepth (LOOP675): default 1, at most 2, 0 off -- the queue reads it as devloop_mq_ci_knob <raw> 1 2 0
+for _sd in '0:0' '1:1' '2:2' '3:2' '02:2' "$big:2" 'abc:1' ':1' '-1:1' '1.5:1'; do
+    eq "speculation depth '${_sd%%:*}' reads as ${_sd#*:}" "${_sd#*:}" "$(devloop_mq_ci_knob "${_sd%%:*}" 1 2 0)"
+done
 if [ "$(devloop_mq_decimal 08)" = 8 ] && [ "$(devloop_mq_decimal 00)" = 0 ] && [ "$(devloop_mq_decimal 0)" = 0 ] && [ "$(devloop_mq_decimal 120)" = 120 ]; then
     report "devloop_mq_decimal strips leading zeros only" 0; else report "devloop_mq_decimal" 1; fi
 
@@ -119,6 +123,7 @@ pin() { if grep -qF -- "$2" "$mqs"; then report "merge-queue.sh pins: $1" 0; els
 pin "timeout knob call" 'devloop_mq_ci_knob "$ci_timeout_min" 0 1440 0'
 pin "poll knob call" 'devloop_mq_ci_knob "$ci_poll" 30 3600 1'
 pin "grace knob call" 'devloop_mq_ci_knob "$ci_grace" 90 3600 0'
+pin "the speculation depth is read through devloop_mq_ci_knob with default 1, cap 2, floor 0" 'devloop_mq_ci_knob "$(devloop_committed_config merge.speculationDepth 1)" 1 2 0'
 pin "sleep call argument order" 'devloop_mq_ci_sleep "$ci_state" "$ci_mode" "$ci_now" "$ci_start" "$ci_deadline" "$ci_grace" "$ci_poll"'
 pin "sourcing the lib is guarded" 'merge-queue-ci.sh" || {'
 pin "unknown ci action refuses" 'die "unknown ci action for PR'

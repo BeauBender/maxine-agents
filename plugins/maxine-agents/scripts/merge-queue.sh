@@ -15,6 +15,13 @@
 #     REST-confirmed before it is trusted, since a GraphQL secondary rate limit can fail the call AFTER the squash-merge lands) -> remote branch
 #     deleted separately, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
 #     commit's tree must be that head's outside merge.allowedDrift (exit 20) -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged, branch marker cleaned.
+#     Speculation (merge.speculationDepth, default 1, at most 2, 0 off): with a lane waiting on CI (ci-wait, or re-added and queued with its head
+#     unchanged) whose pushed head is current on the default branch, the branch is rebased onto that head instead (the newest such lane whose own
+#     chain is valid and shorter than the depth), gated, pushed and recorded in <git-common-dir>/maxine-agents/swarm/spec-<card> (the lanes it
+#     carries; a rebuild sets the old record aside as spec-<card>.prev.* until its new head is pushed); it is never merged while one of them
+#     is not held by the default branch (exit 17, ci-wait), and once they have squash-merged its re-entry merges it with no rebase, gate or push.
+#     A lane under it that is neither held nor still waiting rebuilds it from its own tip; a conflict onto that head, a red gate there twice, or a
+#     verdict that would hold it for a person rebuilds it on the default branch in the same run.
 #
 #   exit 0   merged (ship-finish completed)
 #   exit 2   CALLER ERROR, before any queue state is touched: unknown or missing subcommand, `add` without <card> <branch> or with a card id that is not a plain id,
@@ -59,7 +66,8 @@
 #            gate, push, PR lookup and receipt and goes
 #            straight to the checks read (vsm ci_reentry); anything moved takes the full path. Under the default "wait", "no checks reported" past
 #            merge.ciGraceSeconds is NOT this exit: a repo without CI merges on the local gate alone (with a notice). Never `gh pr merge` a ci-wait
-#            lane yourself: that is exactly the merge this exit exists to stop.
+#            lane yourself: that is exactly the merge this exit exists to stop. Also this exit, before any checks read: a speculative head (built
+#            on lanes waiting on CI) whose lanes under it are not all held by the default branch yet; the message names them.
 #   exit 18  CI RED -- a check on the PR head reports fail/cancel (the names are in the message). NOTHING merged; lane -> rework, entry consumed.
 #            Usually the lane's code (route like 11); the named checks let an orchestrator tell a stack-wide outage (a check the diff cannot have
 #            touched -> fix or re-run it, then re-`add`) from a real failure. The local gate is not re-run: it was already green on this exact head.
@@ -182,6 +190,67 @@ _mq_probe_committed() {
 # Remove the integration worktree if this run made one ($wt is empty on the
 # ci-wait fast path, which never creates it). Always rc 0.
 _mq_rm_wt() { [ -n "${wt:-}" ] && git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1; return 0; }
+
+# --- speculation (merge.speculationDepth) ------------------------------------
+# A lane may be built on the pushed head of a lane waiting on CI instead of on the default branch. The queue's record
+# $qdir/spec-<card> lists the lanes that head carries, bottom first, then the lane itself: "<card><TAB><head>" a line.
+_mq_spec_file() { printf '%s/spec-%s' "$qdir" "$1"; }
+_mq_jf() { printf '%s' "$1" | LC_ALL=C sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p"; }   # one string field of a journal line
+# _mq_lane_waits <card> <head> -- rc 0 when the lane still waits on CI with exactly that pushed head on the current
+# default branch: state ci-wait, or queued (a re-add; the full path resets the head to "-" as it starts, so a recorded
+# head means nothing moved), recorded head <head>, recorded base the base tip or <head> contained in the base
+_mq_lane_waits() {
+    local j
+    j=$("$_mq_dir/swarm-lane.sh" get "$1" 2>/dev/null </dev/null) || return 1
+    case "$(_mq_jf "$j" state)" in (ci-wait|queued) ;; (*) return 1 ;; esac
+    [ "$(_mq_jf "$j" head)" = "$2" ] || return 1
+    [ "$(_mq_jf "$j" base)" = "$base_tip" ] || (cd "$root" && devloop_contained_head "$base" "$2")
+}
+# _mq_spec_state <card> <head> -- what the lanes under <head> stand on: none (no record names it: built on the default
+# branch), merged (the default branch holds each one's head: merging it changes nothing), waiting (each one not yet held
+# still waits validly), broken (anything else, a record naming another head included)
+_mq_spec_state() {
+    local f n i c h st=merged
+    f=$(_mq_spec_file "$1")
+    [ -s "$f" ] || { echo none; return 0; }
+    [ "$(tail -1 "$f")" = "$1	$2" ] || { echo broken; return 0; }
+    n=$(grep -c . "$f"); i=0
+    while IFS='	' read -r c h; do
+        i=$((i + 1)); [ "$i" -lt "$n" ] || break
+        if (cd "$root" && devloop_contained_head "$h" "$base"); then continue; fi
+        if _mq_lane_waits "$c" "$h"; then st=waiting; continue; fi
+        echo broken; return 0
+    done < "$f"
+    echo "$st"
+}
+# _mq_spec_pick <depth> -- the lane to build on: a lane waiting on CI (ci-wait, or queued again with its head) other
+# than this card, whose recorded base is the base tip and whose own chain is valid, so that the new head carries at most
+# <depth> lanes; the longest chain first, then the most recently updated. Sets spec_card, spec_head and spec_chain (the
+# record lines the new head carries); empty: none.
+_mq_spec_pick() {
+    local line c h ts chain n best_n=0 best_ts=""
+    spec_card=""; spec_head=""; spec_chain=""
+    [ "$1" -gt 0 ] || return 0
+    while IFS= read -r line; do
+        case "$(_mq_jf "$line" state)" in (ci-wait|queued) ;; (*) continue ;; esac
+        c=$(_mq_jf "$line" card); h=$(_mq_jf "$line" head); ts=$(_mq_jf "$line" updated_ts)
+        [ -n "$c" ] && [ "$c" != "$card" ] && [ "$(_mq_jf "$line" base)" = "$base_tip" ] || continue
+        case "$h" in (''|*[!0-9a-f]*) continue ;; esac
+        git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null || continue
+        case "$(_mq_spec_state "$c" "$h")" in
+            (none) chain="$c	$h" ;;
+            (waiting) chain=$(cat "$(_mq_spec_file "$c")") || continue ;;
+            (*) continue ;;
+        esac
+        n=$(printf '%s\n' "$chain" | grep -c .)
+        [ "$n" -le "$1" ] || continue
+        if [ "$n" -gt "$best_n" ] || { [ "$n" -eq "$best_n" ] && [[ ! "$ts" < "$best_ts" ]]; }; then
+            best_n=$n; best_ts=$ts; spec_card=$c; spec_head=$h; spec_chain=$chain
+        fi
+    done <<MQSPEC
+$("$_mq_dir/swarm-lane.sh" list 2>/dev/null)
+MQSPEC
+}
 
 cmd="${1:-}"
 case "$cmd" in
@@ -350,6 +419,12 @@ process-one)
             [ "$l_base" = "$base_tip" ] || fast_why="head unchanged and contained in the moved base"
         fi
     fi
+    # a head built on lanes of which one is neither held by the default branch nor still waiting validly carries commits
+    # that may never merge: rebuilt from the lane's own tip
+    if [ "$fast" -eq 1 ] && [ "$(_mq_spec_state "$card" "$l_head")" = broken ]; then
+        fast=0
+        echo "merge-queue: $card was built on a lane that has neither merged nor still waits on CI -- rebuilding it from its own tip" >&2
+    fi
 
     wt=""                       # empty on the fast path: nothing to remove
     gh_cwd="$root"              # where gh runs; the integration worktree on the full path
@@ -374,6 +449,32 @@ process-one)
     # checked out untouched, and unrelated to it, throughout.
     mb=$(git -C "$root" merge-base "$base" "$branch" 2>/dev/null || echo "")
     base_tip=$(git -C "$root" rev-parse "$base" 2>/dev/null || echo "")
+    # --- speculation: build on the newest lane waiting on CI (merge.speculationDepth) ----------------------------
+    # the lane is rebased onto that lane's pushed head instead of the default branch, so when the lanes under it
+    # squash-merge its head already holds the default branch (devloop_contained_head): no second rebase, gate or CI
+    # run. A conflict there, a red gate there twice, or a verdict that would hold it for a person rebuilds it on the
+    # default branch in this same run (the loop below); it is never merged while a lane under it is not held.
+    # The knob is read (and the committed config probed) only when a lane to build on exists at the maximum depth, so a
+    # pass with none reads no knob before merge-gate.sh, as before.
+    # The lane's record is set aside, not deleted: until a new head is pushed the PR may still be at the head it names,
+    # and the merge guard reads every spec-* record. The set-aside records go once a push lands.
+    spec_rec=$(_mq_spec_file "$card")
+    if [ -e "$spec_rec" ] && ! mv -f "$spec_rec" "$spec_rec.prev.$(date -u +%s).$$" 2>/dev/null; then
+        _mq_lane set "$card" state=queued
+        echo "merge-queue: cannot set aside what $card was built on ($spec_rec) -- lane held, re-add"
+        exit 14
+    fi
+    spec_card=""; spec_head=""; spec_chain=""
+    if command -v gh >/dev/null 2>&1; then
+        _mq_spec_pick 2
+        if [ -n "$spec_head" ]; then
+            _mq_probe_committed
+            spec_depth=0
+            [ -n "$_mq_cfg_err" ] || spec_depth=$(devloop_mq_ci_knob "$(devloop_committed_config merge.speculationDepth 1)" 1 2 0)
+            [ "$spec_depth" -ge 2 ] || _mq_spec_pick "$spec_depth"
+        fi
+    fi
+    while :; do
     _mq_rm_wt
     git -C "$root" worktree add --detach "$wt" "$branch_sha" >/dev/null 2>&1 \
         || { echo "merge-queue: cannot create the integration worktree"; _mq_lane set "$card" state=queued; exit 14; }
@@ -382,7 +483,15 @@ process-one)
     # --- rebase in that dedicated worktree, if behind -----------------------
     # a lane whose tip is contained in the base (merging the base changes nothing) is not behind: no rebase, and the
     # gate (a stamp for this exact head is reused) and the push (the remote tip is unchanged) follow as for a current lane
-    if [ -n "$mb" ] && [ "$mb" != "$base_tip" ] && ! (cd "$root" && devloop_contained_head "$base" "$branch_sha"); then
+    if [ -n "$spec_head" ]; then
+        _mq_vsm mark "$card" rebase "via=merge-queue" "on=$spec_card"
+        _mq_lane set "$card" "queued_tip=$branch_sha"
+        if ! git -C "$wt" rebase "$spec_head" >/dev/null 2>&1; then
+            git -C "$wt" rebase --abort >/dev/null 2>&1 || true
+            echo "merge-queue: $card does not rebase cleanly onto $spec_card's head -- building it on the default branch" >&2
+            spec_head=""; continue
+        fi
+    elif [ -n "$mb" ] && [ "$mb" != "$base_tip" ] && ! (cd "$root" && devloop_contained_head "$base" "$branch_sha"); then
         _mq_vsm mark "$card" rebase "via=merge-queue"
         _mq_lane set "$card" "queued_tip=$branch_sha"
         if ! git -C "$wt" rebase "$base" >/dev/null 2>&1; then
@@ -404,9 +513,21 @@ process-one)
     # (the same suite twice on the same sha), and merge-gate.sh reuses a stamp for
     # exactly this head and committed config instead of running again. Red ->
     # rework, its output kept in a file the message names; unconfigured/usage -> queued.
+    # A red gate on a speculative head runs once more there (a flake must not cost the lane), then the lane is rebuilt
+    # on the default branch: a red there is the lane's own. The first red output is appended to the gate log either way.
     mq_head=$(git -C "$wt" rev-parse HEAD 2>/dev/null || echo "$branch_sha")
+    mq_gate_log="$qdir/gate-$(printf '%s' "$card" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_').log"
     _mq_vsm mark "$card" gate_start "via=merge-queue"
     mq_mg_out=$("$_mq_dir/merge-gate.sh" "$mq_head" 2>&1); mq_mg_rc=$?
+    if [ "$mq_mg_rc" -ne 0 ] && [ "$mq_mg_rc" -ne 64 ] && [ -n "$spec_head" ]; then
+        echo "merge-queue: the gate is red on $card's head built on $spec_card -- running it once more" >&2
+        (umask 077; { printf 'merge-queue: red on %s built on %s, run once more:\n%s\n' "$mq_head" "$spec_card" "$mq_mg_out" >> "$mq_gate_log"; } 2>/dev/null) || true
+        mq_mg_out=$("$_mq_dir/merge-gate.sh" "$mq_head" 2>&1); mq_mg_rc=$?
+        if [ "$mq_mg_rc" -ne 0 ] && [ "$mq_mg_rc" -ne 64 ]; then
+            echo "merge-queue: red again on $card's head built on $spec_card -- building it on the default branch" >&2
+            spec_head=""; continue
+        fi
+    fi
     if [ "$mq_mg_rc" -ne 0 ]; then
         _mq_rm_wt
         if [ "$mq_mg_rc" -eq 64 ]; then
@@ -417,7 +538,6 @@ process-one)
         _mq_vsm mark "$card" gate_fail "via=merge-queue"
         _mq_progress "$card" "$(_mq_open_pr_number)"
         _mq_lane set "$card" state=rework
-        mq_gate_log="$qdir/gate-$(printf '%s' "$card" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_').log"
         # owner-only (a failing suite's output can carry the environment); the braces make 2>/dev/null cover a
         # failing redirect too, so no shell error line leaks
         if (umask 077; { printf '%s\n' "$mq_mg_out" > "$mq_gate_log"; } 2>/dev/null); then
@@ -446,7 +566,8 @@ process-one)
         risk_gate=$(devloop_committed_config risk.gate advisory)
     fi
     if [ -z "$_mq_cfg_err" ] && [ "$risk_gate" != "off" ] && [ -x "$_mq_dir/risk-tier.sh" ]; then
-        risk_verdict=$(cd "$wt" && DL_RISK_FROM_COMMITTED=1 "$_mq_dir/risk-tier.sh" classify --base "$base" --head "$mq_head" --card "$card" 2>/dev/null) || risk_verdict=""
+        # a speculative head is measured from the head it was built on: the lanes under it are not its change
+        risk_verdict=$(cd "$wt" && DL_RISK_FROM_COMMITTED=1 "$_mq_dir/risk-tier.sh" classify --base "${spec_head:-$base}" --head "$mq_head" --card "$card" 2>/dev/null) || risk_verdict=""
         # anchored on the fixed leading fields (as guard-risk-tier does): a changed path's name
         # inside reasons=(...) cannot supply them -- a file named "x merge=auto y" must not count
         risk_verdict=$(printf '%s\n' "$risk_verdict" | grep '^tier=' | tail -1)
@@ -462,6 +583,24 @@ process-one)
         [ -n "$risk_tier" ] && _mq_vsm mark "$card" risk_tier "tier=$risk_tier" "merge=${risk_merge:-auto}" "via=merge-queue"
         [ -n "$risk_merge" ] || risk_merge=auto
     fi
+    # a held PR is merged by a person on GitHub, where nothing checks the lanes under it: a speculative head is not held
+    if [ -n "$spec_head" ] && [ "$risk_merge" = "human" ] && { [ "$risk_gate" = "block" ] || [ "${risk_secrets:-0}" -gt 0 ]; }; then
+        echo "merge-queue: $card's head built on $spec_card would be held for a person -- building it on the default branch" >&2
+        spec_head=""; continue
+    fi
+    break
+    done   # the speculation loop
+
+    # the record names this head before it is pushed: a head the record cannot name is never pushed, so it can never
+    # take the ci-wait fast path to a merge as if built on the default branch
+    if [ -n "$spec_head" ]; then
+        if ! { { printf '%s\n' "$spec_chain"; printf '%s\t%s\n' "$card" "$mq_head"; } > "$spec_rec.tmp" && mv "$spec_rec.tmp" "$spec_rec"; } 2>/dev/null; then
+            rm -f "$spec_rec.tmp" 2>/dev/null
+            _mq_rm_wt; _mq_lane set "$card" state=queued
+            echo "merge-queue: cannot record what $card was built on ($spec_rec) -- lane held, re-add"
+            exit 14
+        fi
+    fi
 
     # --- push + PR + merge + the ONE finalize ------------------------------
     # $wt is detached, so there is no local ref named "$branch" to
@@ -469,6 +608,7 @@ process-one)
     # branch ref on the lane's push remote instead (origin, or $mq_push). The PR head is still the named branch.
     git -C "$wt" push --force-with-lease -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1 \
         || { _mq_rm_wt; _mq_lane set "$card" state=queued; echo "merge-queue: push failed for $branch"; exit 14; }
+    rm -f "$spec_rec".prev.* 2>/dev/null
     fi   # end of the full path (fast=0); the fast path joins here with its PR already open
 
     pr="$fast_pr"
@@ -516,6 +656,19 @@ process-one)
             echo "merge-queue: notice -- $card is tier $risk_tier, above the cap ($risk_reasons); merging anyway (risk.gate=advisory)" >&2
         fi
       fi   # fast=0: push, PR, label, receipt, human-gate
+        # a speculative head merges only once the default branch holds every lane under it: until then the merge would
+        # land their commits too, and the guard's main-current leg cannot tell (the default branch is still its ancestor)
+        spec_st=$(_mq_spec_state "$card" "$mq_head")
+        case "$spec_st" in
+            (none|merged) ;;
+            (*)
+                _mq_rm_wt
+                _mq_lane set "$card" state=ci-wait "pr=${pr:-0}" "src=$branch_sha" "head=$mq_head" "base=$base_tip" "tier=$risk_tier"
+                spec_under=$(sed '$d' "$(_mq_spec_file "$card")" 2>/dev/null | cut -f1 | tr '\n' ' ' | sed 's/ $//')
+                echo "ci-pending $card $branch -- PR #${pr:-?} is built on ${spec_under:-other lanes}, not merged yet ($spec_st); re-add on a later pass (it merges with no new gate once they have)"
+                exit 17
+                ;;
+        esac
         # --- CI checks on the PR head: client-side "required checks" ---------
         # A branch ruleset would refuse the merge while a required check is
         # red or pending; on plans without rulesets (a private repo on a
@@ -750,6 +903,7 @@ process-one)
     git -C "$root" branch -D "$branch" >/dev/null 2>&1 || true
 
     _mq_lane set "$card" state=merged "pr=${pr:-0}"
+    rm -f "$(_mq_spec_file "$card")" "$(_mq_spec_file "$card")".prev.* 2>/dev/null
     # Human-on-the-loop sampling: a platform-selected,
     # risk-weighted sample of automated merges gets an owner-gated
     # SAMPLE-<card> review card. Deterministic, best-effort, never gates.
