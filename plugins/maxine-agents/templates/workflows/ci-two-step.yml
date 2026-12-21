@@ -7,6 +7,9 @@
 #   push to the default branch: ci-same-tree.sh skips the full suite when a pull_request run of this workflow passed the
 #     full-suite job on the same tree, from this repository's own PR into the default branch; anything else, an error
 #     included, runs it.
+# The skip on the push assumes that everyone with push rights is trusted: branch and PR changes by a writer could make a
+# run that tested something weaker look like the merged PR's own. If you take changes from untrusted writers, leave it
+# off: delete the elif branch that calls ci-same-tree.sh, and every push to the default branch runs the full suite.
 # Require ci-ok alone: it reports on every run, a full suite skipped by decision included.
 name: ci
 

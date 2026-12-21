@@ -3,10 +3,11 @@
 # A fake `gh` on PATH serves canned run, job, commit, PR and PR-event pages and logs every call. Exit 0 only for a
 # completed, successful pull_request run whose head commit's tree is the pushed commit's tree, whose named job concluded
 # success, and which is trusted (the one PR ever opened from its head branch, in this repository, based on --branch, no
-# base-change event); a later run on the tree counts when an earlier one does not, at most 5 runs are looked at. A different
-# tree, the job skipped/cancelled/neutral/absent, another event, a fork run, a side-branch base, a retargeted PR, an API
-# error, malformed JSON and a timeout exit 1; a malformed sha, workflow, job or branch exits 1 before any API call; a
-# commit that is not local is read through the REST commit endpoint; names are compared as data, never run as jq.
+# base-change event, still at the run's branch and sha, opened before the run); a later run on the tree counts when an
+# earlier one does not, at most 5 runs are looked at. A different tree, the job skipped/cancelled/neutral/absent, another
+# event, a fork run, a side-branch base, a retargeted PR, an API error, malformed JSON and a timeout exit 1; a malformed
+# sha, workflow, job or branch exits 1 before any API call; a commit that is not local is read through the REST commit
+# endpoint; names are compared as data, never run as jq.
 # The mutants at the end each remove one guard from a scratch copy; the row that covers it must go red.
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution, no ${var^^}.
 set -u
@@ -60,7 +61,7 @@ printf '%s\n' '#!/bin/bash' \
 chmod +x "${bin:?}/gh"
 
 run_row() { # <id> <event> <conclusion> <tree> [head repository]: one workflow run object of repository o/r
-    printf '{"id":%s,"event":"%s","status":"completed","conclusion":"%s","head_sha":"%s","head_branch":"lane-x","head_commit":{"id":"%s","tree_id":"%s"},"repository":{"full_name":"o/r"},"head_repository":{"full_name":"%s"}}' \
+    printf '{"id":%s,"event":"%s","status":"completed","conclusion":"%s","created_at":"2026-01-02T00:00:00Z","head_sha":"%s","head_branch":"lane-x","head_commit":{"id":"%s","tree_id":"%s"},"repository":{"full_name":"o/r"},"head_repository":{"full_name":"%s"}}' \
         "$1" "$2" "$3" "$PR_HEAD" "$PR_HEAD" "$4" "${5:-o/r}"
 }
 runs_json() { # <run object>...: the runs page
@@ -70,8 +71,8 @@ runs_json() { # <run object>...: the runs page
 jobs_json() { # <full-suite conclusion>: a jobs page
     printf '{"total_count":3,"jobs":[{"name":"cheap","conclusion":"success"},{"name":"full-suite","conclusion":"%s"},{"name":"ci-ok","conclusion":"success"}]}' "$1"
 }
-pr_row() { # <number> <head sha> <base>: one PR of the head branch lane-x
-    printf '{"number":%s,"head":{"ref":"lane-x","sha":"%s"},"base":{"ref":"%s"}}' "$1" "$2" "$3"
+pr_row() { # <number> <head sha> <base> [head branch] [opened at]: one PR, opened a day before run_row's runs by default
+    printf '{"number":%s,"created_at":"%s","head":{"ref":"%s","sha":"%s"},"base":{"ref":"%s"}}' "$1" "${5:-2026-01-01T00:00:00Z}" "${4:-lane-x}" "$2" "$3"
 }
 reset() {
     rm -f "${fix:?}"/*
@@ -102,6 +103,13 @@ _row_fork() {
     reset; runs_json "$(run_row 8 pull_request success "$TREE" someone/r)" > "${fix:?}/runs.json"; run "$SHA"
     expect "equal tree, job success, but a run from a fork -> run (1)" 1
 }
+_row_pr() { # <label> <head sha> [head branch] [opened at]: the one PR the lookup returns, into main
+    reset; printf '[%s]' "$(pr_row 12 "$2" main "${3:-}" "${4:-}")" > "${fix:?}/pulls.json"; run "$SHA"; expect "$1" 1
+}
+_row_head_branch() { _row_pr "the PR's head branch is not the run's -> run (1)" "$PR_HEAD" lane-y; }
+_row_head_sha() { _row_pr "the PR's head sha is not the run's -> run (1)" 5555555555555555555555555555555555555555; }
+_row_opened_after() { _row_pr "the PR was opened after the run (its head branch renamed and made again) -> run (1)" "$PR_HEAD" "" 2026-01-03T00:00:00Z; }
+_row_opened_unknown() { _row_pr "the PR's opening time cannot be read -> run (1)" "$PR_HEAD" "" -; }
 
 RUN_ENV=""
 reset; run "$SHA"; expect "equal tree, run success, job success, own PR into main -> skip (0)" 0
@@ -148,7 +156,8 @@ expect "a run with no head commit tree -> run (1)" 1
 reset; runs_json > "${fix:?}/runs.json"; run "$SHA"
 expect "no run at all -> run (1)" 1
 
-# trust: the one PR ever opened from the run's head branch, in this repository, into --branch, with no base-change event
+# trust: the one PR ever opened from the run's head branch, in this repository, into --branch, with no base-change event,
+# at the run's branch and sha, opened before the run
 _row_fork
 reset; printf '[%s]' "$(pr_row 12 "$PR_HEAD" side)" > "${fix:?}/pulls.json"; run "$SHA"
 expect "the PR at the head is based on a side branch -> run (1)" 1
@@ -162,6 +171,10 @@ reset; printf '[{"event":"base_ref_changed"},{"event":"merged"}]' > "${fix:?}/ev
 expect "the PR's base was changed -> run (1)" 1
 reset; printf '[{"event":"merged"},{"event":"automatic_base_change_succeeded"}]' > "${fix:?}/events-12.json"; run "$SHA"
 expect "GitHub changed the PR's base itself (automatic_base_change_succeeded) -> run (1)" 1
+_row_head_branch
+_row_head_sha
+_row_opened_after
+_row_opened_unknown
 reset; run "$SHA" ci.yml full-suite develop; expect "--branch names another branch than the PR's base -> run (1)" 1
 reset; runs_json "$(run_row 8 pull_request success "$TREE" | sed 's/"head_branch":"lane-x"/"head_branch":"lane x\&y"/')" > "${fix:?}/runs.json"; run "$SHA"
 expect "a run whose head branch is not a plain branch name -> run (1)" 1
@@ -223,8 +236,16 @@ _cst_mutant job-conclusion 's/^        \[ "\$concl" = success \] || ok=0$/      
 _cst_probe job-conclusion _row_job_skipped
 _cst_mutant error-as-match 's/"the job lookup for run \$id") || exit 1$/"the job lookup for run $id") || exit 0/'
 _cst_probe error-as-match _row_jobs_lookup_fails
-_cst_mutant trust '/^    _cst_trusted "\$repo" "\$hbranch" ||/d'
+_cst_mutant trust '/^    _cst_trusted "\$repo" "\$hbranch" /d'
 _cst_probe trust _row_fork
+_cst_mutant head-branch '/^    \[ "\$pref" = "\$2" \] || return 1$/d'
+_cst_probe head-branch _row_head_branch
+_cst_mutant head-sha '/^    \[ "\$psha" = "\$3" \] || return 1$/d'
+_cst_probe head-sha _row_head_sha
+_cst_mutant opened-after '/^    \[\[ \$4 > \$opened \]\] || return 1$/d'
+_cst_probe opened-after _row_opened_after
+_cst_mutant opened-unknown '/^    \[\[ "\$4 \$opened" =~ \$_cst_times_re \]\] || return 1$/d'
+_cst_probe opened-unknown _row_opened_unknown
 
 if [ "$fail" -eq 0 ]; then
     echo "check-ci-same-tree: ok (all checks passed)"

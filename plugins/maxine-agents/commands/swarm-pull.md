@@ -316,7 +316,12 @@ Loop until the queue is empty and no lanes are active. Each pass:
    merges with no new gate or push, and if one of them leaves `ci-wait`
    without merging (rework, held, dropped, rebuilt) its re-add rebuilds it
    from its own tip by itself. Never merge it by hand: its PR still carries
-   the commits of the lanes under it;
+   the commits of the lanes under it. When it has a lane in `ci-wait` to
+   build on, the queue prefers the first queued lane whose files do not
+   overlap that lane's (for C-family sources, the quoted headers they
+   include count as files); it looks at the head and the next nine lanes,
+   skips lanes already waiting on CI, and stops comparing past a budget of
+   10000 file pairs; when all overlap, the head goes first, as before;
    `18` (CI RED — a check on the PR head failed; the message names it; lane
    `rework`) → when the named check covers the lane's change, back through
    rework as for `11`; when it cannot have (a stack-wide outage, an

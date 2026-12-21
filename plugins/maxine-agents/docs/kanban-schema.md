@@ -526,6 +526,10 @@ later prose paths in their set; entries may be exact paths, `dir/` prefixes, or 
   prefix (names that merely contain dots, such as `a..b.md`, `.github/` or `x/..y/z`, keep theirs).
   `swarm.overlapExempt` globs (e.g. a changelog every card
   appends to) are excluded — the merge queue resolves those serially.
+  An append-only table that many lanes add rows to (a runbook index, say),
+  guarded by a check that catches a duplicate row, can take `merge=union` in the
+  consumer's `.gitattributes`, so two lanes' rows merge without a conflict.
+  Never use it for a file whose rows are edited in place.
 - Declared sets are **admission control, not law**: at review time
   `verify <id> <branch>` diffs the branch against the declared set; an
   out-of-set file is a review finding (rework it out, or accept and

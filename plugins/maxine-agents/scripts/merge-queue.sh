@@ -23,6 +23,9 @@
 #     is not held by the default branch (exit 17, ci-wait), and once they have squash-merged its re-entry merges it with no rebase, gate or push.
 #     A lane under it that is neither held nor still waiting rebuilds it from its own tip; a conflict onto that head, a red gate there twice, or a
 #     verdict that would hold it for a person rebuilds it on the default branch in the same run.
+#     With a lane to build on, the first of the head and the next nine queued lanes whose changed files (plus the quoted includes of their C-family
+#     sources, one level) do not overlap that lane's (swarm-touchset.sh overlap) goes first; a source over 1 MiB, one git cannot read or over 2000
+#     changed files falls back to the plain file set and prints one line saying so. All overlapping, or none to build on: the head, as before. The comparison stops, keeping the head, past 10000 compared pairs.
 #   drain [--max-minutes N] [--poll-seconds S]   process-one in a loop, its output relayed. Each run is boxed (lib/bounded.sh's watcher,
 #     a child of the drain itself): its own process group, TERMed then KILLed whole past a per-run ceiling (3 x MERGE_GATE_TIMEOUT, default
 #     3600, + merge.ciTimeoutMinutes + 15 min) or when the drain dies, a SIGKILL of its pid alone included. Without perl only the ceiling
@@ -282,6 +285,113 @@ $("$_mq_dir/swarm-lane.sh" list 2>/dev/null)
 MQSPEC
 }
 
+# _mq_push_remote -- sets mq_push for $branch (the default remote, else branch.<lane>.pushRemote, remote.pushDefault); a name that
+# starts with "-" is never handed to git (it would read as an option): the lane is held, exit 14. Called again for a lane taken ahead.
+_mq_push_remote() {
+    mq_push="$mq_rmt"
+    if [ "$mq_rmt" != "origin" ]; then
+        mq_push=$(git -C "$root" config --get "branch.$branch.pushRemote" 2>/dev/null) || mq_push=""
+        [ -n "$mq_push" ] || mq_push=$(git -C "$root" config --get remote.pushDefault 2>/dev/null) || mq_push=""
+        [ -n "$mq_push" ] || mq_push="$mq_rmt"
+    fi
+    case "$mq_push" in
+        (-*) echo "merge-queue: the lane's push remote starts with '-' -- lane held" >&2; _mq_lane set "$card" state=queued; exit 14 ;;
+    esac
+}
+# _mq_wset <sha> <out> <label> -- <out> lists the files <sha> changes against the base tip, plus (one level) every quoted
+# include of its C-family sources that exists in <sha>'s tree, resolved beside the including file first, then at the root.
+# A source over 1 MiB, one git cannot read, or more than 2000 changed files leaves the plain file set and prints one line.
+_mq_norm() { printf '%s\n' "$1" | awk -F/ '{ n = 0; for (i = 1; i <= NF; i++) { if ($i == "" || $i == ".") continue; if ($i == "..") { if (n == 0) { print ""; exit } n--; continue } p[++n] = $i } s = ""; for (i = 1; i <= n; i++) s = s (i > 1 ? "/" : "") p[i]; print s }'; }
+_mq_wset() {
+    local f d inc cand n src why=""
+    rm -f "$2.plain"
+    if ! git -C "$root" -c core.quotePath=false diff --no-renames --name-only "$base_tip...$1" > "$2" 2>/dev/null </dev/null; then
+        : > "$2"
+        echo "merge-queue: $3: include graph unreadable (its changed files cannot be listed) -- treated as overlapping"
+        return 1
+    fi
+    n=$(grep -c . "$2")
+    if [ "$n" -gt 2000 ]; then
+        why="$n changed files"
+    else
+        cp "$2" "$2.plain"
+        while IFS= read -r f; do
+            case "$f" in (*.c|*.h|*.cc|*.cpp|*.hpp|*.m|*.mm) ;; (*) continue ;; esac
+            [ "$SECONDS" -lt "$_mq_ord_end" ] || return 2
+            git -C "$root" cat-file -e "$1:$f" 2>/dev/null </dev/null || continue
+            n=$(git -C "$root" cat-file -s "$1:$f" 2>/dev/null </dev/null || echo 9999999)
+            [ "$n" -le 1048576 ] || { why="$f is over 1 MiB"; break; }
+            src=$(git -C "$root" show "$1:$f" 2>/dev/null </dev/null) || { why="cannot read $f"; break; }
+            d=""; case "$f" in (*/*) d="${f%/*}/" ;; esac
+            while IFS= read -r inc; do
+                [ "$SECONDS" -lt "$_mq_ord_end" ] || return 2
+                [ -n "$inc" ] || continue
+                for cand in "$d$inc" "$inc"; do
+                    cand=$(_mq_norm "$cand"); [ -n "$cand" ] || continue
+                    if git -C "$root" cat-file -e "$1:$cand" 2>/dev/null </dev/null; then printf '%s\n' "$cand" >> "$2"; break; fi
+                done
+            done <<MQINC
+$(printf '%s\n' "$src" | sed -En 's/^[[:space:]]*#[[:space:]]*(include|import)[[:space:]]*"([^"]*)".*/\2/p' | LC_ALL=C sort -u)
+MQINC
+        done < "$2.plain"
+    fi
+    if [ -n "$why" ]; then
+        if [ -f "$2.plain" ]; then cp "$2.plain" "$2"; fi
+        echo "merge-queue: $3: include graph unreadable ($why) -- comparing plain file sets"
+    fi
+    LC_ALL=C sort -u "$2" > "$2.s" && mv "$2.s" "$2"
+    return 0
+}
+# _mq_prefer_disjoint -- with a lane to build on (spec_card, spec_head, spec_chain), the first of the popped head and the
+# first nine queued lanes, in queue order, whose widened set does not overlap that lane's takes the head's place; the
+# popped one goes back in front of the queue. None disjoint (or the head itself is): nothing changes. Ordering only.
+_mq_prefer_disjoint() {
+    local sd c b s pc pb ps="" first=1 rc ln cn budget=10000
+    [ -s "$qfile" ] || return 0
+    case "${MAXINE_AGENTS_MQ_ORDER_SECONDS:-}" in (''|*[!0-9]*) _mq_ord_end=$((SECONDS + 30)) ;; (*) _mq_ord_end=$((SECONDS + MAXINE_AGENTS_MQ_ORDER_SECONDS)) ;; esac
+    sd=$(mktemp -d "${TMPDIR:-/tmp}/mq-wset.XXXXXX" 2>/dev/null) || return 0
+    { printf '%s\n' "$head_line"; head -9 "$qfile"; } > "$sd/cands"
+    rc=0; _mq_wset "$spec_head" "$sd/lane" "$spec_card" || rc=$?
+    if [ "$rc" -eq 2 ]; then echo "merge-queue: ordering stopped at $spec_card: past its deadline -- keeping the head"; fi
+    [ "$rc" -eq 0 ] || { rm -rf "${sd:?}"; return 0; }
+    ln=$(grep -c . "$sd/lane")
+    while IFS='	' read -r c b; do
+        [ -n "$c" ] && [ -n "$b" ] || continue
+        if [ "$SECONDS" -ge "$_mq_ord_end" ]; then echo "merge-queue: ordering stopped at $c: past its deadline -- keeping the head"; ps=""; break; fi
+        if [ "$c" = "$spec_card" ] || printf '%s\n' "$spec_chain" | cut -f1 | grep -qx "$c"; then first=0; continue; fi
+        # a lane that already waits on CI (a pushed head recorded) belongs to the cheap re-entry, never to a rebuild
+        if [ "$first" -eq 0 ]; then
+            s=$(_mq_jf "$("$_mq_dir/swarm-lane.sh" get "$c" 2>/dev/null </dev/null)" head)
+            case "$s" in (''|-) ;; (*) continue ;; esac
+        fi
+        if [ "$first" -eq 1 ]; then s=$branch_sha; else s=$(git -C "$root" rev-parse --verify -q "$b^{commit}" 2>/dev/null) || continue; fi
+        rc=0; _mq_wset "$s" "$sd/cand" "$c" || rc=$?
+        if [ "$rc" -eq 2 ]; then echo "merge-queue: ordering stopped at $c: past its deadline -- keeping the head"; ps=""; break; fi
+        if [ "$rc" -ne 0 ]; then first=0; continue; fi
+        cn=$(grep -c . "$sd/cand")
+        if [ $((ln * cn)) -gt "$budget" ]; then
+            echo "merge-queue: ordering stopped at $c: its file list is too long to compare within the budget of 10000 pairs -- keeping the head"
+            ps=""; break
+        fi
+        budget=$((budget - ln * cn))
+        rc=0; (cd "$root" && "$_mq_dir/swarm-touchset.sh" overlap "$sd/lane" "$sd/cand") >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -eq 0 ]; then
+            [ "$first" -eq 1 ] || { pc=$c; pb=$b; ps=$s; }
+            break
+        fi
+        first=0
+    done < "$sd/cands"
+    rm -rf "${sd:?}"
+    [ -n "$ps" ] || return 0
+    { printf '%s\n' "$head_line"; awk -F'\t' -v c="$pc" '$1 != c' "$qfile"; } > "$qfile.new" && mv "$qfile.new" "$qfile" || return 0
+    echo "merge-queue: $pc taken ahead of $card: its files do not overlap $spec_card's, which is waiting on CI"
+    _mq_lane set "$card" state=queued
+    card=$pc; branch=$pb; branch_sha=$ps
+    _mq_lane set "$card" state=merging src=- head=- base=-
+    wt="$root/$wt_root/mq-$card"; gh_cwd="$wt"
+    _mq_push_remote
+}
+
 cmd="${1:-}"
 case "$cmd" in
 add)
@@ -403,15 +513,7 @@ process-one)
     # the lane's push remote: with origin as the default remote, origin; otherwise (e.g. a
     # git clone -o upstream) branch.<lane>.pushRemote, else remote.pushDefault, else the default branch's remote.
     # A name that starts with "-" is never handed to git (it would read as an option)
-    mq_push="$mq_rmt"
-    if [ "$mq_rmt" != "origin" ]; then
-        mq_push=$(git -C "$root" config --get "branch.$branch.pushRemote" 2>/dev/null) || mq_push=""
-        [ -n "$mq_push" ] || mq_push=$(git -C "$root" config --get remote.pushDefault 2>/dev/null) || mq_push=""
-        [ -n "$mq_push" ] || mq_push="$mq_rmt"
-    fi
-    case "$mq_push" in
-        -*) echo "merge-queue: the lane's push remote starts with '-' -- lane held" >&2; _mq_lane set "$card" state=queued; exit 14 ;;
-    esac
+    _mq_push_remote
     base=$(cd "$root" && devloop_default_base_ref)
     if [ -z "$base" ]; then
         echo "merge-queue: no default-branch ref resolves (set one: git remote set-head $mq_rmt -a) -- entry dropped"
@@ -479,8 +581,19 @@ process-one)
     # already-resolved tip sha sidesteps that entirely: it is not "checking
     # out" the branch at all, so a lane's own worktree may keep the branch
     # checked out untouched, and unrelated to it, throughout.
-    mb=$(git -C "$root" merge-base "$base" "$branch" 2>/dev/null || echo "")
     base_tip=$(git -C "$root" rev-parse "$base" 2>/dev/null || echo "")
+    # with a lane to build on, the lane that does not overlap it goes first (_mq_prefer_disjoint); the default is the head
+    if command -v gh >/dev/null 2>&1; then
+        _mq_spec_pick 2
+        if [ -n "$spec_head" ]; then  # GUARD:mqlane
+            _mq_probe_committed
+            spec_depth=0
+            [ -n "$_mq_cfg_err" ] || spec_depth=$(devloop_mq_ci_knob "$(devloop_committed_config merge.speculationDepth 1)" 1 2 0)
+            [ "$spec_depth" -ge 2 ] || _mq_spec_pick "$spec_depth"
+            [ -z "$spec_head" ] || _mq_prefer_disjoint  # GUARD:mqprefer
+        fi
+    fi
+    mb=$(git -C "$root" merge-base "$base" "$branch" 2>/dev/null || echo "")
     # --- speculation: build on the newest lane waiting on CI (merge.speculationDepth) ----------------------------
     # the lane is rebased onto that lane's pushed head instead of the default branch, so when the lanes under it
     # squash-merge its head already holds the default branch (devloop_contained_head): no second rebase, gate or CI
@@ -1131,6 +1244,8 @@ MQDRAIN
                 _mq_drain_requeue || exit 14
                 ;;
             (124)
+                dr_tk=$(sed -n 's/^merge-queue: \([A-Za-z0-9_-]*\) taken ahead of .*/\1/p' "$dr_out" 2>/dev/null | tail -1)
+                [ -z "$dr_tk" ] || dr_head=$dr_tk
                 echo "merge-queue: drain -- process-one ran past its ${dr_ceil}s ceiling and its process group was stopped (TERM, then KILL); it had taken ${dr_head:-the head of the queue}: check merge-queue.sh status and that lane's state, then re-add it"
                 exit 14
                 ;;

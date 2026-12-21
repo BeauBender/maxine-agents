@@ -451,6 +451,23 @@ _dr_row_ceiling() {
 }
 _dr_go _dr_row_ceiling
 
+# (h2) a run stopped at the ceiling after a lane was taken ahead of the head names the lane really taken
+_dr_row_ceiling_swap() {
+    local k="FIXDK$dr_n" a="FIXDA$dr_n" b="FIXDB$dr_n"
+    _l675_start "$k" "$a" "$b"
+    _l675_branch "lane-dk$dr_n" "src/lane-dk$dr_n.txt"
+    _l675_branch "lane-da$dr_n" "src/lane-dk$dr_n.txt"
+    _l675_branch "lane-db$dr_n" "src/lane-db$dr_n.txt"
+    printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+    run_mq add "$k" "lane-dk$dr_n" >/dev/null
+    (cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files "$dr_mq" process-one) >/dev/null 2>&1
+    run_mq add "$a" "lane-da$dr_n" >/dev/null; run_mq add "$b" "lane-db$dr_n" >/dev/null
+    _dr_run 60 MAXINE_AGENTS_MERGE_SPECULATIONDEPTH=1 MAXINE_AGENTS_MQ_DRAIN_RUN_SECONDS=6 MAXINE_AGENTS_GATE_TEST="exec sleep 600" "$dr_mq" drain --poll-seconds 1
+    check_rc "drain (h2): a run past its ceiling after a swap ends the drain with exit 14" 14 "$rc"
+    check_contains "drain (h2): ...naming the lane taken ahead, not the head" "it had taken $b:" "$(_dr_last)"
+}
+_dr_go _dr_row_ceiling_swap
+
 # (i) a malformed queue entry ahead of a good lane: process-one drops it (exit 12) and the drain goes on to merge the lane
 _dr_row_more() {
     local l="FIXDM$dr_n"

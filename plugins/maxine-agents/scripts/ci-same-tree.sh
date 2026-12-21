@@ -3,12 +3,12 @@
 # request already passed on the same tree. Usage: ci-same-tree.sh <sha> --workflow <file> --job <name> --branch <default>
 # Exit 0 (skip the suite) only when a completed, successful pull_request run of <file> has a head commit whose tree is
 # <sha>'s, its job <name> concluded success, and the run is trusted: its head repository is this repository, its head
-# branch has exactly one PR (open or closed), that PR's base is <default>, and none of its events names a base change.
+# branch has exactly one PR (open or closed), opened before the run into <default> with no base change since, and that PR
+# still names the run's head branch and sha. This assumes everyone with push rights is trusted: do not use it otherwise.
 # Exit 1 (run the suite) for everything else, a bad argument, an API or parse error and a timeout included, with one line
 # saying which. The job must test the PR head itself, as templates/workflows/ci-two-step.yml does. <sha>'s tree comes from
 # git when the commit is local, else from the REST commit endpoint. REST only (`gh api`, no --paginate): one page of at
 # most 100 runs, at most 5 runs on the tree looked at, each call bounded by CI_SAME_TREE_TIMEOUT seconds (default 30).
-# Names (the job, the branches) are compared as data in the shell, never placed in a jq program.
 # Selftest: tests/check-ci-same-tree.sh
 set -u
 
@@ -55,19 +55,32 @@ _cst_api() {
     printf '%s\n' "$out"
 }
 
-# _cst_trusted <repo> <head branch>: rc 0 when the run came from this repository (<repo> is "-" otherwise) and exactly one
-# PR, open or closed, was opened from its head branch, with base <branch> and no event naming a base change. A PR never
-# changes its head branch, so this holds whatever sha the branch or a closed PR names now. The run's own pull_requests
-# list is not used: it names open PRs only, so it is empty once the PR has merged.
+# _cst_trusted <repo> <head branch> <head sha> <created at>: rc 0 when the run came from this repository (<repo> is "-"
+# otherwise) and exactly one PR, open or closed, was opened from its head branch, with base <branch>, no event naming a
+# base change, the run's own head branch and sha, and an opening time before the run's: a pull_request run is never older
+# than its PR, so an older run belongs to another PR (its head branch could have been renamed and the name used again).
+# A tie counts as older. The run's own pull_requests list is not used: it names open PRs only, so it is empty once the PR
+# has merged. Names are compared as data in the shell, never placed in a jq program.
+_cst_time='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
+_cst_times_re="^$_cst_time $_cst_time\$"
 _cst_trusted() {
-    local rows ev
+    local rows ev num base pref psha opened
     [[ $1 =~ $_cst_repo_re ]] && _cst_is_ref "$2" || return 1
     rows=$(_cst_api "repos/{owner}/{repo}/pulls?state=all&head=${1%%/*}:$2&per_page=100" \
-        '.[]? | "\(.number)\t\(.base.ref // "-" | gsub("[\t\n\r]"; "?"))"' "the PR lookup for $2") || exit 1
-    [ "$(printf '%s\n' "$rows" | grep -c .)" -eq 1 ] && [ "${rows#*	}" = "$branch" ] || return 1
-    case "${rows%%	*}" in (''|*[!0-9]*) return 1 ;; esac
-    ev=$(_cst_api "repos/{owner}/{repo}/issues/${rows%%	*}/events?per_page=100" '.[]? | .event // "-"' \
-        "the event lookup for PR ${rows%%	*}") || exit 1
+        '.[]? | [.number, .base.ref // "?", .head.ref // "?", .head.sha // "?", .created_at // "?"] | map(tostring | gsub("[\t\n\r]"; "?")) | join("\t")' \
+        "the PR lookup for $2") || exit 1
+    [ "$(printf '%s\n' "$rows" | grep -c .)" -eq 1 ] || return 1
+    IFS='	' read -r num base pref psha opened <<EOT
+$rows
+EOT
+    [ "$base" = "$branch" ] || return 1
+    [ "$pref" = "$2" ] || return 1
+    [ "$psha" = "$3" ] || return 1
+    [[ "$4 $opened" =~ $_cst_times_re ]] || return 1
+    [[ $4 > $opened ]] || return 1
+    case "$num" in (''|*[!0-9]*) return 1 ;; esac
+    ev=$(_cst_api "repos/{owner}/{repo}/issues/$num/events?per_page=100" '.[]? | .event // "-"' \
+        "the event lookup for PR $num") || exit 1
     [ "$(printf '%s\n' "$ev" | grep -c .)" -lt 100 ] || return 1
     ! printf '%s\n' "$ev" | grep -q 'base_'
 }
@@ -80,11 +93,11 @@ _cst_is_sha "$tree" || run_suite "no tree sha for $sha"
 
 runs=$(_cst_api "repos/{owner}/{repo}/actions/workflows/$wf/runs?event=pull_request&status=success&per_page=100" \
     '.workflow_runs[]? | select(.event == "pull_request" and .status == "completed" and .conclusion == "success")
-     | "\(.id)\t\(.head_commit.tree_id // "-")\t\(if (.head_repository.full_name // "") != "" and .head_repository.full_name == .repository.full_name then .repository.full_name | gsub("[\t\n\r]"; "?") else "-" end)\t\(.head_branch // "-" | gsub("[\t\n\r]"; "?"))"' \
+     | "\(.id)\t\(.head_commit.tree_id // "-")\t\(if (.head_repository.full_name // "") != "" and .head_repository.full_name == .repository.full_name then .repository.full_name | gsub("[\t\n\r]"; "?") else "-" end)\t\(.head_branch // "-" | gsub("[\t\n\r]"; "?"))\t\(.head_sha // "-")\t\(.created_at // "-")"' \
     "the run lookup for $wf") || exit 1
 
 n=0; why="no successful pull_request run of $wf on tree $tree"
-while IFS='	' read -r id rtree repo hbranch; do
+while IFS='	' read -r id rtree repo hbranch hsha created; do
     case "$id" in (''|*[!0-9]*) continue ;; esac
     [ "$rtree" = "$tree" ] || continue
     n=$((n + 1))
@@ -102,7 +115,7 @@ $jrows
 EOT
     if [ "$found" -eq 0 ]; then why="run $id on tree $tree has no job named $job"; continue; fi
     if [ "$ok" -eq 0 ]; then why="run $id on tree $tree: job $job did not conclude success"; continue; fi
-    _cst_trusted "$repo" "$hbranch" || { why="run $id on tree $tree is not from the one PR of its head branch in this repository into $branch, or that PR's base changed"; continue; }
+    _cst_trusted "$repo" "$hbranch" "$hsha" "$created" || { why="run $id on tree $tree is not from the one PR of its head branch in this repository into $branch, or that PR changed its base, names another head, or was opened after the run"; continue; }
     printf 'ci-same-tree: skip the suite: pull_request run %s of %s passed job %s on tree %s\n' "$id" "$wf" "$job" "$tree"
     exit 0
 done <<EOT
