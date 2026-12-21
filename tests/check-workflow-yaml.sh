@@ -1,6 +1,6 @@
 #!/bin/bash
-# tests/check-workflow-yaml.sh -- every .github/workflows/*.yml must parse as
-# YAML (LOOP80). GitHub reports an unparseable workflow as an instant
+# tests/check-workflow-yaml.sh -- every .github/workflows/*.yml, and every workflow template a plugin ships under
+# plugins/*/templates/workflows/ (LOOP673), must parse as YAML (LOOP80). GitHub reports an unparseable workflow as an instant
 # "failure" run named after the file path, with no job to read, so the class
 # is cheap to miss and expensive to debug. Two legs:
 #   1. parse: python3 + PyYAML when present, else ruby's psych, else SKIP with
@@ -34,7 +34,8 @@ elif command -v ruby >/dev/null 2>&1 && ruby -ryaml -e '' >/dev/null 2>&1; then
 fi
 [ -n "$parser" ] || echo "check-workflow-yaml: SKIP the parse leg — neither python3+PyYAML nor ruby+psych is available; the run: rule still applies"
 
-files=$(git ls-files '.github/workflows/*.yml' '.github/workflows/*.yaml' 2>/dev/null)
+files=$(git ls-files '.github/workflows/*.yml' '.github/workflows/*.yaml' \
+    'plugins/*/templates/workflows/*.yml' 'plugins/*/templates/workflows/*.yaml' 2>/dev/null)
 [ -n "$files" ] || { echo "check-workflow-yaml: no workflows tracked, ok"; exit 0; }
 
 _saved_ifs=$IFS

@@ -84,7 +84,8 @@ check-merge-gate.sh 263
 check-merge-knobs-committed.sh 95
 check-merge-own-command.sh 27
 check-merge-queue-ci.sh 0
-check-merge-queue.sh 400
+check-merge-queue-drain.sh 416
+check-merge-queue.sh 809
 check-model-routing.sh 0
 check-model-telemetry.sh 2
 check-no-gh-path.sh 2

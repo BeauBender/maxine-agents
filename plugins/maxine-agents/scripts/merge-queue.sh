@@ -10,10 +10,11 @@
 #     worktree (never the main checkout, never a lane's own worktree), created DETACHED at the branch's tip sha (never a second checkout of the
 #     branch NAME), so a lane's own worktree may still have the branch checked out -> run merge-gate.sh on that head FOREGROUND (the one full gate
 #     per head: a clean detached worktree at the sha; a stamp for that sha and committed config is reused, never a second run in mq-<card>) -> tier
-#     the change (risk-tier.sh, exit 16 above the cap once the PR exists) -> push the detached HEAD to the branch ref with --force-with-lease -> gh pr
+#     the change (risk-tier.sh, exit 16 above the cap once the PR exists) -> push the detached HEAD to the branch ref with --force-with-lease
+#     (merge.gatedRef true: with refs/maxine-agents/gated/<card> at that head in the same atomic push, so CI can tell the gated head) -> gh pr
 #     create (if none yet) + gh pr merge --squash (never --delete-branch here: $wt is a LIVE worktree and that strands/fails it; a failed merge is
 #     REST-confirmed before it is trusted, since a GraphQL secondary rate limit can fail the call AFTER the squash-merge lands) -> remote branch
-#     deleted separately, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
+#     (and the gated ref, leased on the merged head) deleted separately, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
 #     commit's tree must be that head's outside merge.allowedDrift (exit 20) -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged, branch marker cleaned.
 #     Speculation (merge.speculationDepth, default 1, at most 2, 0 off): with a lane waiting on CI (ci-wait, or re-added and queued with its head
 #     unchanged) whose pushed head is current on the default branch, the branch is rebased onto that head instead (the newest such lane whose own
@@ -22,6 +23,24 @@
 #     is not held by the default branch (exit 17, ci-wait), and once they have squash-merged its re-entry merges it with no rebase, gate or push.
 #     A lane under it that is neither held nor still waiting rebuilds it from its own tip; a conflict onto that head, a red gate there twice, or a
 #     verdict that would hold it for a person rebuilds it on the default branch in the same run.
+#   drain [--max-minutes N] [--poll-seconds S]   process-one in a loop, its output relayed. Each run is boxed (lib/bounded.sh's watcher,
+#     a child of the drain itself): its own process group, TERMed then KILLed whole past a per-run ceiling (3 x MERGE_GATE_TIMEOUT, default
+#     3600, + merge.ciTimeoutMinutes + 15 min) or when the drain dies, a SIGKILL of its pid alone included. Without perl only the ceiling
+#     holds, and only where timeout or gtimeout exists; with neither, nothing bounds a run. 0 (merged) goes on; 17 parks the lane and goes
+#     on; 12 (queue empty; a malformed entry dropped with others behind it goes on) with lanes parked waits S seconds (default 60, at most
+#     3600) in the shell, adds them back in their order and goes on, and with none parked exits 0 with one "drained -- merged: <cards>"
+#     line; 13 (the lock is held: by a live process, or by one that died before it wrote its pid) waits S seconds the same way and tries
+#     again, never exit 0. Every other code ends the drain with that code, process-one's own output last; a run past its ceiling or one that
+#     cannot start ends it with 14. Every lane merged on the way shows as process-one's own "merged <card>" line, whatever the exit, and the
+#     0, 21 and signal lines name them all. The parked lanes go back in the queue on every way out but a SIGKILL; a lane that cannot is
+#     named on the last line, with the exit the drain was ending with, and the drain exits 14 (never reported drained). The bound N
+#     (default 60; a non-number or 0 is 60; at most 600) is checked before each run and during the wait, never by stopping a run (one run
+#     may add up to its ceiling): reaching it is exit 21. No lock is held across the wait. HUP/INT/TERM to the drain's pid stop the wait at
+#     once, or TERM the running process-one's process group, give it 10 s, then end its box; the same signal to the drain's whole process
+#     group also reaches the box's watcher, which ends the run (TERM, then KILL 1 s later) at once. Test-only:
+#     MAXINE_AGENTS_MQ_DRAIN_BOUND_SECONDS sets the bound, MAXINE_AGENTS_MQ_DRAIN_RUN_SECONDS the per-run ceiling, in seconds. Each run is
+#     `process-one --pid-file <file in the drain's private directory>` (drain-internal: the run writes its pid there first, so a stop
+#     reaches its whole process group).
 #
 #   exit 0   merged (ship-finish completed)
 #   exit 2   CALLER ERROR, before any queue state is touched: unknown or missing subcommand, `add` without <card> <branch> or with a card id that is not a plain id,
@@ -81,8 +100,12 @@
 #            once more after a short pause). ship-finish did NOT run (no card close, no release); lane -> failed; one line in
 #            .claude/.pr-checks/merge-guard.log names the first differing path. Check origin/main's tree, run the gate on it,
 #            and finish the card by hand with ship-finish.sh <PR> <card> only once it is green. Never re-`add` it.
+#   exit 21  DRAIN BOUND (drain only) -- the drain's --max-minutes passed between two runs or during its wait on CI. Nothing is half-done: the
+#            lanes it had parked on CI are back in the queue, and the line names the lanes merged and every lane still queued. Re-run the drain. A drain also exits
+#            14 when a run passed its per-run ceiling (the line names the lane it had taken: check `status`, then re-add it), when a run could
+#            not start, or when a parked lane could not be put back in the queue (named), at its bound too.
 #   exit 129 KILLED by HUP (process-one): the integration worktree and the lock are removed on the way out; the popped entry is consumed,
-#            so the orchestrator re-`add`s the card.
+#            so the orchestrator re-`add`s the card. A drain stopped by the signal exits the same way (see drain above).
 #   exit 130 KILLED by INT, the same as 129.
 #   exit 143 KILLED by TERM, the same as 129.
 # The gate (gate.merge, else gate.test) runs only through merge-gate.sh, from the default branch's committed config (fail-closed when unset: exit 14);
@@ -190,6 +213,13 @@ _mq_probe_committed() {
 # Remove the integration worktree if this run made one ($wt is empty on the
 # ci-wait fast path, which never creates it). Always rc 0.
 _mq_rm_wt() { [ -n "${wt:-}" ] && git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1; return 0; }
+# _mq_gated_on -- rc 0 when merge.gatedRef reads true in the committed config and the card id can name a ref. Called
+# only after _mq_probe_committed, and never past a committed config git could not read.
+_mq_gated_on() {
+    [ -z "$_mq_cfg_err" ] || return 1
+    case "$card" in (''|-*|*[!A-Za-z0-9_-]*) return 1 ;; esac
+    [ "$(devloop_committed_config merge.gatedRef false)" = true ]
+}
 
 # --- speculation (merge.speculationDepth) ------------------------------------
 # A lane may be built on the pushed head of a lane waiting on CI instead of on the default branch. The queue's record
@@ -265,7 +295,7 @@ add)
         echo "merge-queue: $card already queued"
         exit 0
     fi
-    printf '%s\t%s\n' "$card" "$branch" >> "$qfile"
+    printf '%s\t%s\n' "$card" "$branch" >> "$qfile" 2>/dev/null || die "cannot write $qfile"
     _mq_lane set "$card" state=queued "branch=$branch"
     _mq_vsm phase "$card" merge_queued "branch=$branch" "via=merge-queue"
     echo "queued $card ($branch) -- position $(grep -c . "$qfile")"
@@ -285,6 +315,8 @@ status)
     exit 0
     ;;
 process-one)
+    # a drain's run: its pid is its own process group (the box's command), which the drain signals to stop it whole
+    [ "${2:-}" != --pid-file ] || [ -z "${3:-}" ] || printf '%s\n' "$$" > "$3" 2>/dev/null
     [ -s "$qfile" ] || { echo "merge-queue: empty"; exit 12; }
 
     # --- lock (mkdir mutex; steal only proven-stale) -----------------------
@@ -606,8 +638,13 @@ process-one)
     # $wt is detached, so there is no local ref named "$branch" to
     # push FROM there -- push the detached HEAD commit straight to the
     # branch ref on the lane's push remote instead (origin, or $mq_push). The PR head is still the named branch.
-    git -C "$wt" push --force-with-lease -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1 \
-        || { _mq_rm_wt; _mq_lane set "$card" state=queued; echo "merge-queue: push failed for $branch"; exit 14; }
+    # merge.gatedRef: refs/maxine-agents/gated/<card> rides in the SAME atomic push, at the head the gate just passed, so
+    # a pull-request run that starts on this push, or on the PR opened below, can already read it; a refused push sets neither
+    if _mq_gated_on; then
+        git -C "$wt" push --atomic --force-with-lease="refs/heads/$branch" -- "$mq_push" "HEAD:refs/heads/$branch" "+$mq_head:refs/maxine-agents/gated/$card" >/dev/null 2>&1
+    else
+        git -C "$wt" push --force-with-lease -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1
+    fi || { _mq_rm_wt; _mq_lane set "$card" state=queued; echo "merge-queue: push failed for $branch"; exit 14; }
     rm -f "$spec_rec".prev.* 2>/dev/null
     fi   # end of the full path (fast=0); the fast path joins here with its PR already open
 
@@ -849,6 +886,10 @@ process-one)
         # the branch's continued existence).
         git -C "$root" push --delete -- "$mq_push" "$branch" >/dev/null 2>&1 \
             || echo "merge-queue: warning -- could not delete remote branch $branch (non-fatal)" >&2
+        if _mq_gated_on; then
+            git -C "$root" push --force-with-lease="refs/maxine-agents/gated/$card:$mq_head" -- "$mq_push" ":refs/maxine-agents/gated/$card" >/dev/null 2>&1 \
+                || echo "merge-queue: warning -- could not delete refs/maxine-agents/gated/$card (absent, or not at ${mq_head:0:7}; non-fatal)" >&2
+        fi
     fi
 
     _mq_rm_wt
@@ -916,7 +957,192 @@ process-one)
     echo "merged $card (PR #${pr:-?}, branch $branch)"
     exit 0
     ;;
+drain)
+    shift
+    dr_max=""; dr_poll=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            (--max-minutes|--poll-seconds)
+                [ $# -ge 2 ] || die "drain: $1 needs a value"
+                if [ "$1" = --max-minutes ]; then dr_max=$2; else dr_poll=$2; fi
+                shift 2 ;;
+            (*) die "drain: unknown argument '$1' (usage: drain [--max-minutes N] [--poll-seconds S])" ;;
+        esac
+    done
+    dr_max=$(devloop_mq_ci_knob "$dr_max" 60 600 0); [ "$dr_max" -gt 0 ] || dr_max=60
+    dr_poll=$(devloop_mq_ci_knob "$dr_poll" 60 3600 1)
+    dr_bound=$(( dr_max * 60 ))
+    case "${MAXINE_AGENTS_MQ_DRAIN_BOUND_SECONDS:-}" in
+        (''|*[!0-9]*) ;;
+        (*) dr_bound=$(devloop_mq_ci_knob "$MAXINE_AGENTS_MQ_DRAIN_BOUND_SECONDS" 60 36000 1) ;;
+    esac
+    dr_end=$(( $(date -u +%s) + dr_bound ))
+    # the per-run ceiling: every gate run process-one may make (a speculative head twice, then its rebuild), its CI wait
+    # and 15 minutes for the rest; only a run that hangs reaches it
+    dr_gate=$(devloop_mq_ci_knob "${MERGE_GATE_TIMEOUT:-}" 3600 86400 1)
+    dr_ci=$(devloop_mq_ci_knob "$(devloop_committed_config merge.ciTimeoutMinutes 0 2>/dev/null)" 0 1440 0)
+    dr_ceil=$(( 3 * dr_gate + 60 * dr_ci + 900 ))
+    case "${MAXINE_AGENTS_MQ_DRAIN_RUN_SECONDS:-}" in
+        (''|*[!0-9]*) ;;
+        (*) dr_ceil=$(devloop_mq_ci_knob "$MAXINE_AGENTS_MQ_DRAIN_RUN_SECONDS" 60 400000 1) ;;
+    esac
+    dr_self="$_mq_dir/${0##*/}"
+    # a private directory, so no other user can plant the output or the pid file the drain later reads and kills by
+    dr_dir=$(mktemp -d "${TMPDIR:-/tmp}/merge-queue-drain.XXXXXX") || die "drain: cannot create a scratch directory"
+    dr_out="$dr_dir/out"; dr_pidf="$dr_dir/pid"
+    dr_child=""; dr_sleep=""; dr_wait=""; dr_merged=""; dr_sig=""; dr_termed=""; dr_rc=0
+    dr_nl='
+'
+    # the lanes parked on CI go back in the queue, in their order; rc 1 when one could not be, each one named
+    # (with [why], what the drain was ending on)
+    _mq_drain_requeue() {
+        local c b rc=0
+        while IFS='	' read -r c b; do
+            [ -n "$c" ] || continue
+            "$dr_self" add "$c" "$b" </dev/null >/dev/null 2>&1 && continue
+            echo "merge-queue: drain could not put $c back in the queue (left ci-wait) -- re-add it: merge-queue.sh add $c $b${1:+ ($1)}"
+            rc=1
+        done <<MQDRAIN
+$dr_wait
+MQDRAIN
+        dr_wait=""
+        return "$rc"
+    }
+    _mq_drain_bound() {
+        _mq_drain_requeue || exit 14
+        echo "drain-bound -- the drain's ${dr_bound}s bound was reached; merged:${dr_merged:- nothing}; lanes still waiting: $(cut -f1 "$qfile" 2>/dev/null | tr '\n' ' ')-- re-run the drain" # GUARD:drainboundmerged
+        exit 21
+    }
+    # the running process-one's pid (its process group), or nothing: only a plain number above 1 is ever signalled
+    _mq_drain_run_pid() {
+        local p
+        p=$(cat "$dr_pidf" 2>/dev/null)
+        case "$p" in (''|0*|*[!0-9]*|??????????*) return 0 ;; esac
+        [ "$p" -gt 1 ] && printf '%s\n' "$p"
+        return 0
+    }
+    # one TERM to the running process-one's own process group, once its pid is known: a second TERM would cut its cleanup
+    _mq_drain_term_run() {
+        local p
+        [ -z "$dr_termed" ] || return 0
+        p=$(_mq_drain_run_pid)
+        [ -n "$p" ] || return 0
+        dr_termed=1
+        kill -TERM -- "-$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null
+        return 0
+    }
+    # a signal is only recorded and ends the waits; the loop stops at its next step, so no fork and no exit 17 is lost
+    _mq_drain_sig() {
+        [ -n "$dr_sig" ] || dr_sig=$1
+        [ -z "$dr_sleep" ] || kill "$dr_sleep" 2>/dev/null
+        [ -z "$dr_child" ] || _mq_drain_term_run
+    }
+    # sets dr_rc to the run's own exit. Stopping on a signal to the drain alone, process-one has 10 s for its own TERM path,
+    # then its box TERMs and KILLs its whole group (a signal to the drain's whole group reaches the box's watcher too, which
+    # does so about 1 s later); a run its box ended is waited for (3 s at most) so nothing of it outlives the drain
+    _mq_drain_wait_run() {
+        local n=0 p w=""
+        while kill -0 "$dr_child" 2>/dev/null; do
+            if [ -z "$dr_sig" ]; then wait "$dr_child"; w=$?; continue; fi
+            _mq_drain_term_run
+            [ "$n" -lt 100 ] || kill -TERM "$dr_child" 2>/dev/null
+            sleep 0.1; n=$((n + 1))
+        done
+        # a wait no signal cut short holds the run's status; newer bash answers a second wait on that pid with 127
+        if [ -n "$w" ] && [ -z "$dr_sig" ]; then
+            dr_rc=$w
+        else
+            wait "$dr_child"; dr_rc=$?
+            [ "$dr_rc" -ne 127 ] || [ -z "$w" ] || dr_rc=$w
+        fi
+        [ -n "$dr_sig" ] || [ "$dr_rc" -eq 124 ] || return 0
+        p=$(_mq_drain_run_pid); n=0
+        [ -n "$p" ] || return 0
+        while kill -0 "$p" 2>/dev/null && [ "$n" -lt 30 ]; do sleep 0.1; n=$((n + 1)); done
+        return 0
+    }
+    _mq_drain_stop() {
+        [ -n "$dr_sig" ] || return 0
+        echo "merge-queue: drain stopped by a signal; merged:${dr_merged:- nothing}"
+        exit "$dr_sig"
+    }
+    # on every way out: a parked lane that cannot be put back turns the exit into 14, its line last
+    _mq_drain_exit() {
+        local x="$1"
+        _mq_drain_requeue "the drain was ending with exit $x" || x=14 # GUARD:drainlost
+        rm -rf "${dr_dir:?}"
+        exit "$x"
+    }
+    trap '_mq_drain_exit "$?"' EXIT # GUARD:drainrequeue
+    trap '_mq_drain_sig 129' HUP
+    trap '_mq_drain_sig 130' INT
+    trap '_mq_drain_sig 143' TERM
+    while :; do
+        _mq_drain_stop
+        [ "$(date -u +%s)" -lt "$dr_end" ] || _mq_drain_bound # GUARD:drainbound
+        dr_head=$(head -1 "$qfile" 2>/dev/null | cut -f1)
+        rm -f "$dr_pidf"; dr_termed=""
+        # a box: its own process group, TERMed then KILLed whole at the ceiling and whenever the drain dies, a SIGKILL
+        # included. The watcher is the drain's own child (no subshell between), so its parent-died check sees the drain.
+        # process-one records its pid (its group) first; stdin closed, so a terminal never stops it
+        if command -v perl >/dev/null 2>&1 && [ -n "${_DL_BOX_PERL:-}" ]; then
+            perl -e "$_DL_BOX_PERL" "$dr_ceil" "$dr_self" process-one --pid-file "$dr_pidf" </dev/null >"$dr_out" 2>&1 & # GUARD:drainceiling
+        else
+            devloop_bounded "$dr_ceil" "$dr_self" process-one --pid-file "$dr_pidf" </dev/null >"$dr_out" 2>&1 &
+        fi
+        dr_child=$!
+        _mq_drain_wait_run
+        dr_child=""
+        cat "$dr_out"
+        case "$dr_rc" in
+            (0) dr_merged="$dr_merged $(sed -n 's/^merged \([^ ]*\) .*/\1/p' "$dr_out" | tail -1)" ;;
+            (17)
+                dr_line=$(grep '^ci-pending ' "$dr_out" | tail -1)
+                dr_c=$(printf '%s' "$dr_line" | cut -d' ' -f2); dr_b=$(printf '%s' "$dr_line" | cut -d' ' -f3)
+                # a lane the drain cannot name cannot be put back: the caller gets process-one's own answer
+                [ -n "$dr_c" ] && [ -n "$dr_b" ] || exit "$dr_rc"
+                dr_wait="$dr_wait$dr_c	$dr_b$dr_nl" # GUARD:drainpark
+                ;;
+        esac
+        _mq_drain_stop
+        case "$dr_rc" in
+            (0|17) ;;
+            (12|13)
+                # a malformed entry dropped (12) may leave others behind it
+                [ "$dr_rc" -ne 12 ] || [ ! -s "$qfile" ] || continue # GUARD:drainmore
+                # 13 is the lock held (by a live process, or by one that died before it wrote its pid), never an empty queue:
+                # wait and try again
+                [ "$dr_rc" -eq 13 ] || [ -n "$dr_wait" ] || { echo "drained -- merged:${dr_merged:- nothing}"; exit 0; } # GUARD:drainlock
+                dr_left=$(( dr_end - $(date -u +%s) ))
+                [ "$dr_left" -gt 0 ] || _mq_drain_bound # GUARD:drainbound
+                dr_nap=$dr_poll; [ "$dr_nap" -le "$dr_left" ] || dr_nap=$dr_left
+                sleep "$dr_nap" >/dev/null 2>&1 &
+                dr_sleep=$!
+                [ -z "$dr_sig" ] || kill "$dr_sleep" 2>/dev/null
+                if [ "$dr_rc" -eq 13 ]; then
+                    echo "merge-queue: drain -- waiting ${dr_nap}s for the queue lock another process holds"
+                else
+                    echo "merge-queue: drain -- waiting ${dr_nap}s on CI for: $(printf '%s' "$dr_wait" | cut -f1 | tr '\n' ' ')"
+                fi
+                wait "$dr_sleep"
+                dr_sleep=""
+                _mq_drain_stop
+                # a lane that could not be put back must never be reported drained
+                _mq_drain_requeue || exit 14
+                ;;
+            (124)
+                echo "merge-queue: drain -- process-one ran past its ${dr_ceil}s ceiling and its process group was stopped (TERM, then KILL); it had taken ${dr_head:-the head of the queue}: check merge-queue.sh status and that lane's state, then re-add it"
+                exit 14
+                ;;
+            (125|127)
+                echo "merge-queue: drain -- process-one could not be started (rc $dr_rc)"
+                exit 14
+                ;;
+            (*) exit "$dr_rc" ;; # GUARD:drainexit
+        esac
+    done
+    ;;
 *)
-    die "usage: merge-queue.sh {add <card> <branch>|status|process-one}"
+    die "usage: merge-queue.sh {add <card> <branch>|status|process-one|drain [--max-minutes N] [--poll-seconds S]}"
     ;;
 esac

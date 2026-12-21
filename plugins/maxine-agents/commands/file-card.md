@@ -95,14 +95,20 @@ kind: <feature | fix | harness | docs | chore | decision>
 <one-paragraph body>
 
 ## Acceptance criteria
-- [ ] <observable outcome>
+- [ ] <observable outcome, or a stated design / code-quality property>
 - [ ] the repo's gate command green (`devloop_config gate.test`)
+
+## Approach (not binding)
+<function names, code shapes>
 
 ## Notes
 <any relevant context, constraints, or links>
 EOF
 echo "$SCRATCH"
 ```
+
+A finding's proposed fix goes under Approach; the criterion is the outcome
+the fix must produce, so it survives a redesign.
 
 For an **implementer-ready card** (one you or the orchestrator has fully
 decomposed), use the implementer-ready template from

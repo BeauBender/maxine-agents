@@ -187,6 +187,8 @@ docs/reviewer-preamble.md
 # (scriptPath), never executed by a shell: no :x.
 scripts/lane-task.sh:x
 templates/workflows/swarm-wave.js
+# LOOP673: the consumer CI template that runs the full suite once per landed change (copied, never executed: no :x).
+templates/workflows/ci-two-step.yml
 
 # LOOP127: the generic coverage gate -- the repo-owned scripts/coverage.sh that
 # init-generate.sh renders for a detected toolchain (read by init-generate, never
@@ -203,3 +205,5 @@ scripts/gh-transport.sh:x
 # orchestrate step 1 and /maxine-agents:pull on run.
 lib/plugin-version.sh
 scripts/plugin-update.sh:x
+scripts/release-verified.sh:x
+scripts/ci-same-tree.sh:x

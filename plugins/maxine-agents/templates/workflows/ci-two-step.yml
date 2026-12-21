@@ -1,0 +1,113 @@
+# A consumer CI template: cheap checks on every run, the full suite once per landed change.
+# To adopt it: copy it to .github/workflows/, replace the two REPLACE steps with your commands, set the branch under
+# push to your default branch, set merge.gatedRef to true in .claude/maxine-agents.json, and copy the plugin's
+# scripts/ci-same-tree.sh and lib/bounded.sh to .github/maxine-agents/scripts/ and .github/maxine-agents/lib/.
+#   pull_request: the full suite runs when a refs/maxine-agents/gated/* ref names the PR's head sha, or when that lookup
+#     fails. merge-queue.sh pushes the ref in the same atomic push as the branch, after its merge gate passed on that sha.
+#   push to the default branch: ci-same-tree.sh skips the full suite when a pull_request run of this workflow passed the
+#     full-suite job on the same tree, from this repository's own PR into the default branch; anything else, an error
+#     included, runs it.
+# Require ci-ok alone: it reports on every run, a full suite skipped by decision included.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cheap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Cheap checks
+        run: |
+          echo "REPLACE with the cheap checks (lint, build, fast tests)"
+
+  decide:
+    runs-on: ubuntu-latest
+    # ci-same-tree.sh makes at most 17 calls (a commit, the runs, then the jobs, PRs and PR events of 5 runs), each bounded
+    # by CI_SAME_TREE_TIMEOUT below: 17 x 15 s stays well inside this limit
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+    outputs:
+      full: ${{ steps.decide.outputs.full }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide whether the full suite runs
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PUSH_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CI_SAME_TREE_TIMEOUT: 15
+        run: |
+          wf=${GITHUB_WORKFLOW_REF%%@*}; wf=${wf##*/}
+          full=true
+          if [ "$EVENT" = pull_request ]; then
+            full=false
+            gated=$(gh api "repos/$PR_HEAD_REPO/git/matching-refs/maxine-agents/gated" \
+              --jq '.[] | select(.ref | startswith("refs/maxine-agents/gated/")) | .object.sha') || gated="$PR_HEAD_SHA"
+            for s in $gated; do
+              if [ "$s" = "$PR_HEAD_SHA" ]; then full=true; fi
+            done
+          elif /bin/bash .github/maxine-agents/scripts/ci-same-tree.sh "$PUSH_SHA" --workflow "$wf" --job full-suite --branch "$DEFAULT_BRANCH"; then
+            full=false
+          fi
+          echo "full suite: $full"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+
+  full-suite:
+    name: full-suite
+    needs: decide
+    if: needs.decide.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Full suite
+        run: |
+          echo "REPLACE with the full suite"
+
+  ci-ok:
+    needs: [cheap, decide, full-suite]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job succeeded, the full suite skipped only by decision
+        env:
+          CHEAP: ${{ needs.cheap.result }}
+          DECIDE: ${{ needs.decide.result }}
+          FULL: ${{ needs.full-suite.result }}
+          WANT_FULL: ${{ needs.decide.outputs.full }}
+        run: |
+          echo "cheap=$CHEAP decide=$DECIDE full-suite=$FULL (wanted: $WANT_FULL)"
+          [ "$CHEAP" = success ] && [ "$DECIDE" = success ] || exit 1
+          [ "$FULL" = success ] && exit 0
+          [ "$FULL" = skipped ] && [ "$WANT_FULL" = false ] && exit 0
+          exit 1

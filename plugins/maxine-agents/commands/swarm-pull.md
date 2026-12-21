@@ -229,9 +229,44 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `escalate`: file the pickup once with `escalate-card.sh` (it stages the pickup card itself — never stage its
    output again) + `swarm-lane.sh set <ID> state=escalated`; the pickup re-enters the queue for a topTier
    implementer spawn, single-lane, later, and gets one panel: if that panel blocks, run the hold steps.
-2. **Drain one.** `merge-queue.sh process-one`; dispatch on its exit
-   code: `0` → lane merged, log `model-telemetry.sh spend`, one row per spawn with its role
+2. **Drain.** When no drain of yours is running, run `merge-queue.sh drain`
+   as ONE background command and arm a timed check-in on it before you go
+   on (it lasts as long as CI does; never wait on it in the foreground).
+   It runs `process-one` in a loop with
+   no model turn in between: a merged lane goes on to the next, a lane whose
+   CI is still running (`17`) is parked, and once nothing is queued it waits
+   `--poll-seconds` (default 60) in the shell, adds the parked lanes back
+   itself and goes on; lanes you `add` meanwhile are picked up too. When
+   the queue lock is held (`13`: another session's `process-one` or drain,
+   or one that died before it recorded its pid) it waits `--poll-seconds`
+   the same way and tries again; it never reads that as an empty queue. It holds no lock while it
+   waits. It returns only when nothing is left to
+   merge (exit `0`, last line `drained -- merged: <cards>`), on the first
+   other exit of a `process-one` (that same code, `process-one`'s own output
+   last), or at its bound (`--max-minutes`, default 60, at most 600). The
+   bound is checked between runs, never inside one, and one run may take up
+   to its own ceiling (three times `MERGE_GATE_TIMEOUT`, default 3600 s, plus
+   `merge.ciTimeoutMinutes`, plus 15 minutes), so time the check-in to the
+   bound plus that ceiling. A run past its ceiling has its whole process
+   group stopped and ends the drain with `14`, naming the lane it had taken:
+   run `merge-queue.sh status`, check that lane, re-`add` it. On every way
+   out but a SIGKILL the parked lanes go back in the queue; one that cannot
+   is named on the last line, with the exit the drain was ending with, and
+   the drain exits `14`: re-`add` that lane, then handle that exit's lane
+   from the output above as its row below says. Whatever the exit, each
+   `merged <card>` line in its output is a lane that merged: log its spend
+   as in the `0` row. A signal (`129`/`130`/`143`)
+   to the drain's pid stops its wait at once, or TERMs the running
+   `process-one` (and stops it whole 10 s later; a signal to its whole
+   process group, or a SIGKILL, stops the run at once); re-`add` the lane
+   it left `merging`, as after a stopped `process-one`. Dispatch on its
+   exit code exactly as on a single `process-one`'s:
+   `0` → each lane the summary names merged, log `model-telemetry.sh spend`, one row per spawn with its role
    (`implement`, `review`, `rework`, `plumbing`);
+   `21` (DRAIN BOUND — the bound passed between two runs or during the
+   wait; nothing is half-done, its parked lanes are queued again and the
+   line names the lanes merged and every lane still queued) → log the
+   merged lanes' spend as for `0`, then run the drain again;
    `10` (conflict) → resolve (SendMessage the lane's implementer with
    the named files, or a fresh trivial-tier spawn), then re-`add`; `11`
    (gate-red — the lane's CODE is wrong) → back through rework as above
@@ -261,14 +296,17 @@ Loop until the queue is empty and no lanes are active. Each pass:
    once it says MERGED, `ship-finish.sh <pr> <ID>` to finalize the card;
    `17` (CI PENDING — the PR is open but its checks had not finished within
    `merge.ciTimeoutMinutes`, or it reports none yet under
-   `merge.ciChecks: require`; lane `ci-wait`, nothing merged) → do NOT
+   `merge.ciChecks: require`; lane `ci-wait`, nothing merged; the drain
+   parks and re-adds these itself, so it reaches you only from a single
+   `process-one`, or from a drain that could not name the lane) → do NOT
    merge it yourself; re-`add` on a later pass — re-entry is cheap: while
    the lane's tip and its pushed head are unchanged and `origin/main` is
    too (or the pushed head is contained in it: merging it changes
    nothing), the re-run skips rebase, gate, push and receipt and reads
    the checks again;
-   the default `merge.ciTimeoutMinutes: 0` never sleeps inside your tool
-   call, so each drain stays seconds long. With `merge.speculationDepth`
+   the default `merge.ciTimeoutMinutes: 0` never sleeps inside a
+   `process-one`, so each run stays seconds long and the drain does the
+   waiting between runs. With `merge.speculationDepth`
    (default 1, at most 2, `0` off) the queue builds the next lane on the
    pushed head of a lane in `ci-wait` instead of on `origin/main`: it is
    gated and pushed there and also exits `17`, its message saying
@@ -296,7 +334,8 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `.claude/.pr-checks/merge-guard.log`) → do NOT re-`add`; check the
    default branch's tree, run the gate on it, and finish the card by hand
    with `ship-finish.sh <pr> <ID>` only once it is green;
-   `12`/`13` → nothing to drain this pass.
+   `12`/`13` (a single `process-one` only: the drain exits `0` on an empty
+   queue and waits out a held lock) → nothing to drain this pass.
 3. **Probe every wait.** `agent-liveness.sh scan`; dispatch per line
    exactly as orchestrate's "Waiting on an implementer" section and
    `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/dead-wait.md` (quiet → one
@@ -312,6 +351,16 @@ blocks another's review or merge. If this harness only supports
 BLOCKING parallel Agent calls, degrade to wave-pipelining — spawn wave
 N, and between waves review + queue + drain wave N−1 with the same
 steps — the scripts are identical in both modes.
+
+A consumer whose CI runs its full suite twice per merge (on the pull request, then on the push to the default branch)
+can run it once: with `merge.gatedRef: true` the queue pushes `refs/maxine-agents/gated/<ID>` at the gated head in the
+same atomic push as the branch, only after `merge-gate.sh` passed on that sha, and deletes it once the merge is
+confirmed. `templates/workflows/ci-two-step.yml` runs cheap checks on every pull-request run and the full suite only on
+that head; on the push to the default branch it calls `scripts/ci-same-tree.sh` and skips the full suite when a
+pull-request run already passed it on the same tree. When the queue's push leaves the branch where it was (already at
+the gated head, its PR already open) and only adds the gated ref, no new pull-request run starts, so the full suite runs
+after the merge, on the default branch, instead of before it. Both are opt-in: nothing changes until the key is set and
+the template adopted.
 
 ## 4. Drain and report
 

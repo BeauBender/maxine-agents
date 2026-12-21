@@ -429,7 +429,9 @@ model: ""
 ## Context / rationale
 ## Scope (directional, not line-pinned)
 ## Acceptance criteria (outcome-level)
-- [ ] <observable outcome>
+- [ ] <observable outcome, or a stated design / code-quality property>
+## Approach (not binding)
+<function names, code shapes, a finding's proposed fix>
 ```
 
 ### Implementer-ready card (decomposed, zero-scope-reasoning-required)
@@ -449,6 +451,10 @@ kind: <feature | fix | harness | docs | chore | decision>
 
 ## Exact files to touch
 ## Acceptance test to write FIRST (red → green)
+## Acceptance criteria
+- [ ] <observable outcome, or a stated design / code-quality property such as "process control lives only in the supervisor">
+## Approach (not binding)
+<function names, code shapes, a finding's proposed fix>
 ## Expected behavior
 ## NOT to touch
 ## Test / gate command

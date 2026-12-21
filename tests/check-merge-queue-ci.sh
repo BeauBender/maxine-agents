@@ -127,6 +127,12 @@ pin "the speculation depth is read through devloop_mq_ci_knob with default 1, ca
 pin "sleep call argument order" 'devloop_mq_ci_sleep "$ci_state" "$ci_mode" "$ci_now" "$ci_start" "$ci_deadline" "$ci_grace" "$ci_poll"'
 pin "sourcing the lib is guarded" 'merge-queue-ci.sh" || {'
 pin "unknown ci action refuses" 'die "unknown ci action for PR'
+pin "the drain's bound: default 60, at most 600, 0 read as the default" 'dr_max=$(devloop_mq_ci_knob "$dr_max" 60 600 0); [ "$dr_max" -gt 0 ] || dr_max=60'
+pin "the drain's poll: default 60, at most 3600, at least 1" 'dr_poll=$(devloop_mq_ci_knob "$dr_poll" 60 3600 1)'
+for _db in '0:60' '60:60' '600:600' '601:600' "$big:600" 'abc:60' ':60' '07:7'; do
+    _dv=$(devloop_mq_ci_knob "${_db%%:*}" 60 600 0); [ "$_dv" -gt 0 ] || _dv=60
+    eq "drain bound '${_db%%:*}' reads as ${_db#*:} minutes" "${_db#*:}" "$_dv"
+done
 
 if [ "$fail" -eq 0 ]; then echo "check-merge-queue-ci: all checks passed"; exit 0; fi
 echo "check-merge-queue-ci: $fail check(s) failed" >&2

@@ -34,7 +34,9 @@ against the PR title/body the caller passes and say so in `Coverage:`.
 2. **Acceptance, criterion by criterion.** For each `- [ ]` line: which
    hunk satisfies it, and how would you prove it (a test name, a command)?
    An unmet criterion is a finding; a criterion with no possible proof is
-   a finding about the card.
+   a finding about the card. A criterion that prescribes code rather than an
+   outcome is a Note; a change that meets an outcome by a different mechanism
+   than the card's Approach suggests is not a finding.
 3. **Scope.** `git diff --name-only <base>...<head>` against the declared
    touch-set and the NOT-to-touch list: every out-of-set file is a finding
    (Important if it is a deliberate necessity the report should record;

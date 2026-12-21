@@ -283,6 +283,9 @@
       "*lock.json"
     ]
   },
+  "release": {
+    "verifiedRun": ""
+  },
   "merge": {
     "requires": [
       "main-current",
@@ -297,7 +300,8 @@
     "ciTimeoutMinutes": 0,
     "ciPollSeconds": 30,
     "ciGraceSeconds": 90,
-    "speculationDepth": 1
+    "speculationDepth": 1,
+    "gatedRef": false
   },
   "readiness": {
     "floor": 0,

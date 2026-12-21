@@ -107,6 +107,7 @@ if [ "${1:-}" = pr ] && [ "${2:-}" = merge ] && [ "$(cat "$st/pr-state" 2>/dev/n
         rm -f "$ix"
     fi
     c=$(git commit-tree "$t" -m "squash of $h" </dev/null 2>/dev/null) && printf '%s' "$c" > "$st/merge-commit-sha"
+    [ ! -x "$st/on-merge" ] || "$st/on-merge"   # LOOP673: a scenario's own step right after the merge lands
 fi
 exit "$rc"
 GHWRAP
@@ -1866,6 +1867,128 @@ _l675_run FIXSU lane-su
 check_rc "LOOP675 (h): (fixture) its next run pushes a new head and parks (exit 17)" 17 "$rc"
 ! ls "$l675_rev"/spec-FIXSU.prev.* >/dev/null 2>&1; report "LOOP675 (h): ...the set-aside record is gone once a new head is pushed" $?
 rm -f "$origin/hooks/update"
+
+# =============================================================================
+# 20. LOOP673: merge.gatedRef. With it true, the push after a passing merge gate carries refs/maxine-agents/gated/<card>
+# at the gated head in the same atomic push, so a pull-request run that starts on that push can already read which head
+# the gate passed; a red gate pushes none, a refused push sets none, and once the lane merges (at once, or from ci-wait)
+# the ref is gone from the remote. With the key unset the push carries the branch alone and nothing is deleted. A stale
+# ref for the card is overwritten; a ref moved off the merged head is not deleted (the delete is leased). One mutant.
+# =============================================================================
+l673_log="$tmp/l673-receive.log"
+: > "$l673_log"
+# pre-receive reads every ref of one push on its stdin: a "push" line, then "<old> <new> <ref>" lines
+printf '#!/bin/bash\n{ echo push; cat; } >> "%s"\nexit 0\n' "$l673_log" > "$origin/hooks/pre-receive"
+chmod +x "$origin/hooks/pre-receive"
+l673_on="MAXINE_AGENTS_MERGE_GATEDREF=true"
+_l673_gated() { git -C "$origin" rev-parse --verify -q "refs/maxine-agents/gated/$1" 2>/dev/null; }
+_l673_merged() { sed -n "s/^pr merge $1 .*--match-head-commit \\([0-9a-f]*\\).*/\\1/p" "$gh_state/calls.log" | tail -1; }
+_l673_lines() { grep -c " refs/maxine-agents/gated/$1\$" "$l673_log" 2>/dev/null || true; }
+_l673_one_push() { # _l673_one_push <branch> <card> <head>: rc 0 when one push set both the branch and the gated ref to <head>
+    awk -v b="refs/heads/$1" -v g="refs/maxine-agents/gated/$2" -v h="$3" '
+        $0 == "push" { if (hb && hg) ok = 1; hb = 0; hg = 0; next }
+        $3 == b && $2 == h { hb = 1 }
+        $3 == g && $2 == h { hg = 1 }
+        END { if (hb && hg) ok = 1; exit !ok }' "$l673_log"
+}
+
+# (a) a green gate: the branch and the gated ref land in one push at the gated head; the merge deletes the ref
+_l675_start FIXGA
+_l675_branch lane-ga src/lane-ga.txt
+_l675_run FIXGA lane-ga "$l673_on"
+check_rc "LOOP673 (a): a green lane with merge.gatedRef merges (exit 0)" 0 "$rc"
+ga_head=$(_l673_merged lane-ga)
+[ -n "$ga_head" ] && _l673_one_push lane-ga FIXGA "$ga_head"
+report "LOOP673 (a): one push set the branch and refs/maxine-agents/gated/FIXGA to the gated head (${ga_head:-no merge})" $?
+[ -z "$(_l673_gated FIXGA)" ]; report "LOOP673 (a): after the merge the gated ref is gone from the remote" $?
+grep -q "^$ga_head 0000000000000000000000000000000000000000 refs/maxine-agents/gated/FIXGA\$" "$l673_log"
+report "LOOP673 (a): ...deleted from the head it named" $?
+
+# (b) a red gate: exit 11 and no gated ref anywhere
+_l675_start FIXGB
+_l675_branch lane-gb src/lane-gb.txt
+_l675_run FIXGB lane-gb "$l673_on" MAXINE_AGENTS_GATE_TEST='echo "gate ran in $(pwd) at $(git rev-parse HEAD)" >> "$GATE_LOG"; exit 1'
+check_rc "LOOP673 (b): (fixture) a red gate exits 11" 11 "$rc"
+gb_lines=$(_l673_lines FIXGB)
+[ -z "$(_l673_gated FIXGB)" ] && [ "$gb_lines" = 0 ]; report "LOOP673 (b): a red gate pushes no gated ref ($gb_lines line(s))" $?
+
+# (c) a refused push (the remote branch moved off the queue's lease): exit 14 and no gated ref, the push is atomic
+_l675_start FIXGC
+_l675_branch lane-gc src/lane-gc.txt
+git -C "$work" push -q origin lane-gc
+git -C "$work" fetch -q origin
+gc_other=$(git -C "$work" commit-tree "$(git -C "$work" rev-parse 'lane-gc^{tree}')" -p lane-gc -m "someone else" </dev/null)
+git -C "$work" push -q origin "$gc_other:refs/heads/lane-gc"
+git -C "$work" update-ref refs/remotes/origin/lane-gc "$(git -C "$work" rev-parse lane-gc)"
+_l675_run FIXGC lane-gc "$l673_on"
+check_rc "LOOP673 (c): (fixture) a push refused by its lease exits 14" 14 "$rc"
+[ -z "$(_l673_gated FIXGC)" ]; report "LOOP673 (c): a refused push sets no gated ref" $?
+
+# (d) ci-wait: the gated ref stays while CI runs; the re-add merges on the fast path (no push) and deletes it
+_l675_start FIXGD
+_l675_branch lane-gd src/lane-gd.txt
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXGD lane-gd "$l673_on"
+check_rc "LOOP673 (d): (fixture) the lane parks in ci-wait (exit 17)" 17 "$rc"
+gd_head=$(_l675_remote lane-gd)
+[ -n "$gd_head" ] && [ "$(_l673_gated FIXGD)" = "$gd_head" ]; report "LOOP673 (d): the gated ref names the pushed head while CI runs" $?
+printf '[{"name":"test-linux","bucket":"pass"}]' > "$gh_state/pr-checks.json"
+gd_lines=$(_l673_lines FIXGD)
+_l675_run FIXGD lane-gd "$l673_on"
+check_rc "LOOP673 (d): the re-added lane merges (exit 0)" 0 "$rc"
+check_contains "LOOP673 (d): ...on the ci-wait fast path" "re-entered from ci-wait" "$out"
+[ -z "$(_l673_gated FIXGD)" ] && [ "$(_l673_lines FIXGD)" = "$((gd_lines + 1))" ]
+report "LOOP673 (d): the fast path pushes no new gated ref and deletes the one it merged" $?
+
+# (e) the key unset: the push carries the branch alone, and nothing is deleted
+_l675_start FIXGE
+_l675_branch lane-ge src/lane-ge.txt
+_l675_run FIXGE lane-ge
+check_rc "LOOP673 (e): a lane without merge.gatedRef merges (exit 0)" 0 "$rc"
+[ "$(_l673_lines FIXGE)" = 0 ]; report "LOOP673 (e): no gated ref was pushed or deleted for it" $?
+ge_head=$(_l673_merged lane-ge)
+awk -v h="$ge_head" '$0 == "push" { if (n == 1 && hit) ok = 1; n = 0; hit = 0; next } { n++ } $2 == h && $3 == "refs/heads/lane-ge" { hit = 1 }
+    END { if (n == 1 && hit) ok = 1; exit !ok }' "$l673_log"
+report "LOOP673 (e): ...its push carried the branch ref alone" $?
+
+# (f) a stale gated ref for the card (a lane re-gated after exit 14, 18 or a rebuild), not an ancestor of the new head,
+# is overwritten in the same push, and deleted after the merge
+_l673_row_stale() { # _l673_row_stale <card> <branch>
+    local c="$1" b="$2" stale head
+    _l675_start "$c"
+    _l675_branch "$b" "src/$b.txt"
+    stale=$(git -C "$work" commit-tree "$(git -C "$work" rev-parse 'HEAD^{tree}')" -m "an older gated head" </dev/null)
+    git -C "$work" push -q origin "+$stale:refs/maxine-agents/gated/$c"
+    _l675_run "$c" "$b" "$l673_on"
+    check_rc "LOOP673 (f): a lane whose card has a stale gated ref merges (exit 0)" 0 "$rc"
+    head=$(_l673_merged "$b")
+    [ -n "$head" ] && _l673_one_push "$b" "$c" "$head"; report "LOOP673 (f): ...the ref moved to the gated head in the branch's push" $?
+    [ -z "$(_l673_gated "$c")" ]; report "LOOP673 (f): ...and is gone after the merge" $?
+}
+_l673_row_stale FIXGF lane-gf
+
+# (g) the ref moved off the merged head before the delete: the leased delete is refused, says so, and leaves it
+_l675_start FIXGG
+_l675_branch lane-gg src/lane-gg.txt
+gg_other=$(git -C "$origin" rev-parse refs/heads/main)
+printf '#!/bin/bash\ngit -C "%s" update-ref refs/maxine-agents/gated/FIXGG "%s"\n' "$origin" "$gg_other" > "$gh_state/on-merge"
+chmod +x "$gh_state/on-merge"
+_l675_run FIXGG lane-gg "$l673_on"
+rm -f "$gh_state/on-merge"
+check_rc "LOOP673 (g): a lane whose gated ref moved during the merge still merges (exit 0)" 0 "$rc"
+check_contains "LOOP673 (g): ...the refused delete prints a warning" "could not delete refs/maxine-agents/gated/FIXGG" "$out"
+[ "$(_l673_gated FIXGG)" = "$gg_other" ]; report "LOOP673 (g): ...and the moved ref is left where it is" $?
+
+# mutant: the gated refspec without its +, so a stale ref refuses the whole atomic push; row (f) must go red
+l673_mut="$tmp/l673-mut"
+rm -rf "${l673_mut:?}"
+cp -R "$_mq_pp_copy" "$l673_mut"
+sed 's/"+\$mq_head:refs\/maxine-agents\/gated\//"$mq_head:refs\/maxine-agents\/gated\//' "$_mq_pp_copy/scripts/merge-queue.sh" > "$l673_mut/scripts/merge-queue.sh"
+chmod +x "$l673_mut/scripts/merge-queue.sh"
+! cmp -s "$_mq_pp_copy/scripts/merge-queue.sh" "$l673_mut/scripts/merge-queue.sh"; report "LOOP673 mutant: the sed drops the + from the gated refspec" $?
+( fail=0; mq="$l673_mut/scripts/merge-queue.sh"; _l673_row_stale FIXGM lane-gm >/dev/null 2>&1; [ "$fail" -eq 0 ] ); l673_r=$?
+[ "$l673_r" -ne 0 ]; report "LOOP673 mutant: without the +, row (f) goes red" $?
+rm -f "$origin/hooks/pre-receive"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-merge-queue: ok (all checks passed)"
