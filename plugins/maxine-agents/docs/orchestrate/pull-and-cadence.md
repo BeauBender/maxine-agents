@@ -72,6 +72,16 @@ A `due:` line runs the skill. A `nudge:` line (the cadence's `cadence.<name>.mod
   the same due window from both firing.) The names: `groom` → `/maxine-agents:groom` (dedupe, stale triage,
   spec upgrades); `archReview` → `/maxine-agents:arch-review` (the every-N-merges / N-lines adversarial
   architecture pass); `harvest` → `/maxine-agents:harvest-feedback` (PR review comments → durable lessons).
+- `drift` runs no command. Claim it, do what the lines that `claim` prints ask for, then record it (exit 3: not
+  known now, so there is nothing to do or to record this pass):
+  - **pile**: take the finished fix cards through the last test run and the merge, oldest first, before you
+    start a new card. Record a long run before `cadence.lockStaleMinutes` is over, so that no second session takes
+    the alarm.
+  - **family**: file one card for the whole family, with the open members, the thing they share and a search
+    that finds more, and do it next. Members that nobody has started wait for it.
+  - A card for a fault that harms a user now is never held, in either case.
+  - A line that starts with `drift:` (not known, nothing to count) is neither an alarm nor an all-clear: put it
+    in the run summary.
 - `access-apply` keeps the repository interaction limit that `access.interactionLimit` names, renewing it
   before GitHub's six-month expiry (LOOP118). It prints one line and always exits 0; with the default `off`
   it makes no gh call. Nothing to act on: a WARNING line (a token without the owner's administration

@@ -2,7 +2,7 @@
 # (no mktime, systime, gensub, ARGIND or whole-array delete); times are UTC epoch seconds from the civil-from-days
 # algorithm below. Inputs are classified by FILENAME against -v f_vsm (merged .vsm.jsonl), f_spend (merged
 # .model-spend.jsonl), f_issues (TSV: id created closed done epic kindlabels typeword), f_kmap (TSV: kindlabels typeword idclass kind)
-# and f_idkind (TSV: id kind; wins over f_kmap). A closed Issue not done leaves scope on its close date.
+# and f_idkind (TSV: id kind; wins over f_kmap). A closed Issue not done leaves scope on its close date. f_drift: see drift().
 # -v now=<ISO>, days=<N|"">, epic=<slug|"">, card_filter=<id|"">, run=<0|1>, issues=<fetched|skipped|unavailable|files>.
 # Output: sections introduced by a "## <name>" line, tab-separated rows under it.
 # A stage time is the vsm phase residence when one exists, else the spend rows' duration_ms; a stage start is the
@@ -106,6 +106,15 @@ function state_at(c, e) {
 {
     if (FILENAME == f_kmap) { kmap[$1 SUBSEP $2 SUBSEP $3] = $4; next }
     if (FILENAME == f_idkind) { idkind[$1] = $2; next }
+    if (FILENAME == f_drift) {
+        d_asked[$1] = 1
+        if (NF < 2) next
+        if (iso2ep($2) < 0 || ($3 != "-" && iso2ep($3) < 0)) { d_bad = $1; next }
+        d_n++; d_id[d_n] = $1; d_made[d_n] = iso2ep($2); d_shut[d_n] = iso2ep($3); d_up[d_n] = ($4 == "-" ? "" : $4)
+        d_door[d_n] = $5 + 0; d_fix[d_n] = $6 + 0
+        if (!($1 in d_row)) d_row[$1] = d_n
+        next
+    }
     if (FILENAME == f_issues) {
         id = $1; if (id !~ /^[A-Za-z0-9._-]+$/) next
         ep = iso2ep($2)
@@ -161,6 +170,7 @@ function state_at(c, e) {
 }
 
 END {
+    if (drift_only) { drift(); exit }
     now_ep = iso2ep(now)
     since = (days != "") ? now_ep - days * 86400 : -1
     n = 0
@@ -328,6 +338,99 @@ END {
         isort(tmp, cnt)
         printf "agg\t%s\t%d\t%d\t%d\n", s, cnt, pctl(tmp, cnt, 50), pctl(tmp, cnt, 90)
     }
+    drift()
 }
 
 function has_issue(c) { return (c in iss) }
+
+# drift(): the "## drift" section, rows <what> <1 = an alarm that is due> <text>, from f_drift (TSV: id created closed found-in
+# door fix; a row with an id only is a card that was asked for and is not on the tracker). Days are steps of 24 hours back
+# from now, so no time zone decides anything. -v pile_days, family_max (0 = off), spoke (the last "spoke" row: the alarms
+# already heard), drift_why, family_why (why it was not read), ask=1 (print only the cards that are still to be asked for).
+function drift(   i, k, n, t, w, q, at, ep, due, open, shut, heard, fam, order, nf, best, c, state, nnew, nodoor, carried) {
+    now_ep = iso2ep(now)
+    if (ask) { ask_for(); return }
+    print "## drift"
+    if (drift_why == "" && d_bad != "") drift_why = "card " d_bad " has a date that cannot be read"
+    if (drift_why != "") { printf "not_known\t-\t%s\n", drift_why; return }
+    n = split(spoke, w, " ")
+    for (i = 1; i <= n; i++) {
+        at = index(w[i], "@"); ep = iso2ep(substr(w[i], at + 1))
+        if (at < 2 || ep < 0 || ep > now_ep) continue
+        if (split(substr(w[i], 1, at - 1), q, /[=\/]/) == 3) { s_all = w[i]; s_open = q[2] + 0; s_shut = q[3] + 0; s_ep = ep }
+        else if (now_ep - ep < 14 * 86400) { heard[substr(w[i], 1, at - 1)] = 1; state = state " " w[i] }
+    }
+
+    due = (pile_days > 0)
+    for (k = 4; k >= 0; k--) if (!pile_over(now_ep - k * 86400)) due = 0
+    open = p_open; shut = p_shut
+    if (due && s_all != "") {
+        due = (s_shut > 0) ? (open * s_shut >= 2 * s_open * shut) : (open >= 2 * s_open)
+        for (t = now_ep - 5 * 86400; t > s_ep; t -= 86400) if (!pile_over(t)) due = 1
+    }
+    if (due) s_all = "pile=" open "/" shut "@" now
+    if (d_n == 0) printf "pile\t0\tno card on the tracker has kind: fix"
+    else printf "pile\t%d\t%d fix cards open, %s", due, open, (shut ? shut " closed in 7 days = " sprintf("%.0f", open * 7 / shut) " days of work" : "none closed in 7 days")
+    printf " (limit %s, from 10 open)\n", (pile_days > 0 ? pile_days (shut || d_n == 0 ? "" : " days of work") : "off")
+
+    for (i = 1; i <= d_n; i++) {
+        if (d_fix[i] && d_up[i] != "") carried++
+        if (!is_new(i)) continue
+        nnew++
+        if (!parent(i) || d_door[i]) nodoor++
+        c = d_id[first_card(i)]
+        if (!(c in fam)) order[++nf] = c
+        fam[c]++
+        if (best == "" || fam[c] > fam[best]) best = c
+    }
+    if (family_why != "") printf "family\t-\tnot known: %s\n", family_why
+    else if (d_n && !carried) printf "family\t-\tnothing to count: no fix card carries a found-in: label (limit %s)\n", family_max
+    else {
+        k = 0
+        for (i = 1; i <= nf; i++) if (family_max > 0 && fam[order[i]] >= family_max) {
+            c = order[i]; k++; due = !(c in heard)
+            printf "family\t%d\t%d fix cards made in 7 days go back to %s (limit %d)\n", due, fam[c], c, family_max
+            if (due) state = state " " c "@" now
+        }
+        if (!k) printf "family\t0\t%s (limit %s)\n", (fam[best] > 1 ? fam[best] " fix cards made in 7 days go back to " best : "no two fix cards made in 7 days go back to one card"), (family_max > 0 ? family_max : "off")
+    }
+    if (family_why != "") printf "origin\t0\tnot known: %s\n", family_why
+    else if (nnew) printf "origin\t0\t%d of %d fix cards made in 7 days (%.0f%%) name no origin or were filed past a refusal\n", nodoor, nnew, nodoor * 100 / nnew
+    else printf "origin\t0\tno fix card was made in 7 days\n"
+    printf "spoke\t0\t%s\n", s_all state
+}
+
+function is_new(i) { return d_fix[i] && d_made[i] <= now_ep && d_made[i] > now_ep - 7 * 86400 }
+
+# pile_over(<epoch>): were at least 10 fix cards open then, and more than pile_days days of the 7 days before would close?
+function pile_over(t,   i) {
+    p_open = 0; p_shut = 0
+    for (i = 1; i <= d_n; i++) {
+        if (!d_fix[i] || d_made[i] > t) continue
+        if (d_shut[i] < 0 || d_shut[i] > t) p_open++
+        else if (d_shut[i] > t - 7 * 86400) p_shut++
+    }
+    return p_open >= 10 && p_open * 7 > pile_days * p_shut
+}
+
+# parent(<row>): the row of the card it was found in, 0 when it names none that is on the tracker.
+function parent(i) { return (d_up[i] in d_row) ? d_row[d_up[i]] : 0 }
+
+# first_card(<row>): the end of the found-in: chain; of a chain that runs in a circle, its oldest card.
+function first_card(i,   seen, k, best) {
+    while (parent(i) && !(i in seen)) { seen[i] = 1; i = parent(i) }
+    if (!parent(i)) return i
+    best = i
+    for (k = parent(i); k != i; k = parent(k)) if (d_made[k] " " d_id[k] < d_made[best] " " d_id[best]) best = k
+    return best
+}
+
+# ask_for(): the cards named in the chains of the new fix cards that no row answers for yet.
+function ask_for(   i, k, seen, said, up) {
+    for (i = 1; i <= d_n; i++) if (is_new(i)) {
+        split("", seen)
+        for (k = i; parent(k) && !(k in seen); k = parent(k)) seen[k] = 1
+        up = d_up[k]
+        if (up != "" && !(up in d_asked) && !(up in said)) { said[up] = 1; print up }
+    }
+}

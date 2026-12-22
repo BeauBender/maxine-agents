@@ -2,10 +2,10 @@
 # scripts/progress.sh -- what is done, what is left and where the time went, as text charts for the conversation.
 #   progress.sh [--epic <slug> | --run | --days N] [--card <id>] [--no-fetch]
 # Renders progress-data.sh output and recomputes no figure except "in flight", the sum of claimed and merge-queue: a
-# header of at most four lines, a cumulative flow chart, a burn-up, effort by kind and a stage waterfall (--card draws
-# one bar per round of one card). Every line is at most 80 columns of printable ASCII, shapes not colour. Under 5 done
-# cards or 3 days it prints the header and the card ids only. A stage with no figure prints "no data"; a measured
-# zero prints 0s. Read-only; the arguments pass to progress-data.sh. Exit 0, or 2 on a usage error.
+# header of at most four lines, the drift of the fix cards (pile, family, origin) with its limits or "not known", a
+# cumulative flow chart, a burn-up, effort by kind and a stage waterfall (--card: one card, a bar per round, no drift).
+# Every line is at most 80 columns of printable ASCII, shapes not colour. Under 5 done cards or 3 days it prints the
+# header, the drift and the card ids only. A stage with no figure prints "no data"; a measured zero prints 0s. Read-only; the arguments pass to progress-data.sh. Exit 0, or 2 on a usage error.
 set -u
 
 _pg_dir=$(cd "$(dirname "$0")" && pwd)
@@ -24,6 +24,7 @@ if [ "$rc" -eq 2 ]; then
 fi
 if [ -z "$data" ]; then
     echo "progress: no data (progress-data.sh printed nothing)"
+    [ -n "$card" ] || echo "drift: not known -- progress-data.sh printed nothing"
     exit 0
 fi
 
@@ -53,6 +54,11 @@ function wrap(label, list, n,    i, line) {
     }
     out(line)
 }
+function drift(    i, n, w) {
+    out("")
+    if (!ndr) out("drift: not known -- progress-data.sh gave no answer")
+    for (i = 1; i <= ndr; i++) { n = split(dt[i], w, " "); wrap(dl[i], w, n) }
+}
 BEGIN { FS = "\t"; W = 40; DAYS = 14 }
 /^## / { sec = substr($0, 4); next }
 sec == "meta" {
@@ -65,6 +71,7 @@ sec == "meta" {
     else if ($1 == "note" && note == "") note = $2
     next
 }
+sec == "drift" && $1 != "spoke" { ndr++; dl[ndr] = ($1 == "not_known" ? "drift: not known --" : "drift " $1 ":"); dt[ndr] = $3; next }
 sec == "cfd" && $1 != "date" { nc++; cd[nc] = $1; cb[nc] = $2; cc[nc] = $3; cq[nc] = $4; cn[nc] = $5; next }
 sec == "burnup" && $1 == "forecast" { if ($2 != "done_per_day") { fr = $2; fe = $4; fl = $5 } next }
 sec == "burnup" && $1 != "date" { nu++; ud[nu] = $1; us[nu] = $2; un[nu] = $3; next }
@@ -106,6 +113,7 @@ END {
     for (i = 1; i <= na; i++) if (am[i] + 0 > best) { best = am[i] + 0; slow = as[i] }
     out("slowest stage: " (slow == "" ? "no data" : slow ", median " dur(best)))
     out("data: logs; Issues " (issues == "" ? "no data" : issues) (note != "" ? " (scope and forecast from logs)" : ""))
+    drift()
     if (thin ~ /^yes/) {
         out("")
         out("charts start at 5 done cards over 3 days (" donecards " done, " span + 0 " day(s) so far)")

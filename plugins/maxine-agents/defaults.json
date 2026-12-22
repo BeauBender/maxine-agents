@@ -353,6 +353,11 @@
       "merges": 10,
       "maxAgeHours": 72,
       "loc": 0
+    },
+    "drift": {
+      "mode": "auto",
+      "pileDays": 10,
+      "family": 5
     }
   }
 }

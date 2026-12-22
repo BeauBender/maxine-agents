@@ -1,8 +1,7 @@
 #!/bin/bash
 # scripts/cadence-due.sh -- generic, durable cadence trigger: a named recurring activity (groom,
-# archReview, harvest) gets a due-check and a recorded marker, run from the loop's step-1 slot.
+# archReview, harvest, drift) gets a due-check and a recorded marker, run from the loop's step-1 slot.
 # Usage: cadence-due.sh check <name> [--merge-cadence N] [--max-age-hours H] [--loc-cadence L] | claim <name> | record <name> | all | default-branch
-#   --repo R and --now ISO are test-only overrides.
 #   check: exit 0 due, 1 not due; with no marker it writes a local-cache baseline and is not due; while that
 #   write fails, every check says `baseline NOT recorded` (and warns on stderr) and stays not due.
 #   record: reset the clock. all: a `due:` or `nudge: <name> -- <reason>` line per cadence, exit 0. Mode knob: cadence.<name>.mode.
@@ -10,7 +9,8 @@
 #   (window = marker sha8, `genesis` with no sha); exit 0 owns this firing, 10 another session does.
 #   A lock older than cadence.lockStaleMinutes (default 240; 0 never) is stolen.
 # Marker: {"ts":"<ISO8601>","merge_count":<N>,"sha":"<default branch sha>"}; a baseline keys base_ts/base_sha.
-# bash-3.2-safe; no dependency beyond git. Selftest: tests/check-cadence-due.sh
+# drift has no clock: progress-data.sh --drift judges the fix cards on the tracker. claim prints what is due and keeps it in the
+# lock, record writes that as "spoke"; both check and claim exit 3 when it is not known. --repo R, --now ISO: test-only. Selftest: tests/check-cadence-due.sh
 set -u
 
 _cd_dir=$(cd "$(dirname "$0")" && pwd)
@@ -80,7 +80,7 @@ _cd_git_common() {
 # devloop-config-key: cadence.groom.merges cadence.groom.maxAgeHours cadence.groom.loc
 # devloop-config-key: cadence.archReview.merges cadence.archReview.maxAgeHours cadence.archReview.loc
 # devloop-config-key: cadence.harvest.merges cadence.harvest.maxAgeHours cadence.harvest.loc
-# devloop-config-key: cadence.groom.mode cadence.archReview.mode cadence.harvest.mode
+# devloop-config-key: cadence.groom.mode cadence.archReview.mode cadence.harvest.mode cadence.drift.mode
 _cd_knob() {
     local v
     v=$(devloop_config "cadence.$1.$2" 2>/dev/null) || v=""
@@ -99,6 +99,66 @@ _cd_mode() {
         *) echo "cadence-due.sh: unknown cadence.$1.mode '$(printf '%s' "$m" | tr -cd 'A-Za-z0-9_-')' -- reading it as auto" >&2; m=auto ;;
     esac
     printf '%s' "$m"
+}
+
+# _cd_drift_rows -- progress-data.sh's drift rows as of now, given the alarms the marker says were heard.
+_cd_drift_rows() {
+    PROGRESS_NOW="$now_iso" /bin/bash "$_cd_dir/progress-data.sh" --drift \
+        "$(_cd_marker_line drift | sed -n 's/.*"spoke":"\([^"]*\)".*/\1/p')" 2>/dev/null
+}
+
+# _cd_drift_check <rows> -- one `due:` or `not due:` line, and a `drift:` line for what could not be told. rc 3 = not
+# known: the tracker was not read, or nothing is due and the family could not be told.
+_cd_drift_check() {
+    printf '%s\n' "$1" | awk -F'\t' '
+        $1 == "not_known" { why = $3 }
+        $1 == "pile" || $1 == "family" { n++; t = $1 ": " $3; all = all (all == "" ? "" : "; ") t; if ($2 == 1) due = due (due == "" ? "" : "; ") t }
+        $1 == "family" && $3 ~ /^no(t known|thing to count):/ { note = "drift: family " $3; unknown = ($3 ~ /^not known:/) }
+        END {
+            if (!n) { print "drift: not known -- " (why == "" ? "progress-data.sh gave no answer" : why); exit 3 }
+            if (due != "") print "due: drift -- " due
+            else if (!unknown) print "not due: drift -- " all
+            if (note != "") print note
+            exit (due != "" ? 0 : (unknown ? 3 : 1))
+        }'
+}
+
+# _cd_ident -- the holder that a lock message starts with.
+_cd_ident() {
+    local ident
+    ident=$(devloop_session_identity 2>/dev/null)
+    printf '%s' "${ident:-unknown}"
+}
+
+# _cd_claim_drift -- the firing lock, then a second look under it: a session that saw the alarm before another one
+# recorded it gets a free lock, and must not act again. What the look says is due is printed, and its "spoke" value is
+# kept in the lock for the record. rc 3 = not known, or not kept: the lock is let go, and nothing is heard. An
+# uncoordinated claim ends at once: the lock that a later call finds may be another session's.
+_cd_claim_drift() {
+    local out rc win rows said spoke sha lost="drift: not known -- the lock could not keep what this claim would say (remote unreachable or timed out)"
+    out=$(_cd_claim_one drift); rc=$?
+    case "$rc/$out" in
+        0/*uncoordinated*) printf '%s\n' "$lost"; return 3 ;;
+        0/*) ;;
+        *) printf '%s\n' "$out"; return "$rc" ;;
+    esac
+    win="${out#*window=}"; win="${win%% *}"
+    rows=$(_cd_drift_rows)
+    said=$(_cd_drift_check "$rows"); rc=$?
+    if [ "$rc" = "0" ]; then
+        spoke=$(printf '%s\n' "$rows" | awk -F'\t' '$1 == "spoke" { print $3 }')
+        sha=$(_cd_refstore refstore_sha cadence-lock "drift-$win")
+        if _cd_refstore refstore_steal cadence-lock "drift-$win" "$sha" "$(_cd_ident) ts=$now_iso spoke=$spoke"; then
+            printf '%s\n%s\n' "$out" "$said"
+            return 0
+        fi
+        said="$lost"; rc=3
+    elif [ "$rc" = "1" ]; then
+        said="held: drift window=$win -- not due any more: another session has recorded it, or it is over"; rc=10
+    fi
+    _cd_refstore refstore_delete cadence-lock "drift-$win" >/dev/null 2>&1
+    printf '%s\n' "$said"
+    return "$rc"
 }
 
 # _cd_moded <name> <knobs...> -- _cd_check_one under the cadence's mode: off is silent and not due; nudge turns a
@@ -179,13 +239,15 @@ _cd_cache_file() {
 }
 
 # _cd_marker_line <name> -- the current marker line, ref-first then local
-# cache; prints nothing when neither exists.
+# cache; prints nothing when neither exists. A ref that answers refreshes the cache.
 _cd_marker_line() {
     local n="$1" m cache
+    cache=$(_cd_cache_file "$n" 2>/dev/null) || cache=""
     m=$(_cd_ref_read "$n")
     if [ -z "$m" ]; then
-        cache=$(_cd_cache_file "$n" 2>/dev/null) || cache=""
         [ -n "$cache" ] && [ -f "$cache" ] && m=$(head -1 "$cache" 2>/dev/null)
+    elif [ -n "$cache" ]; then
+        { mkdir -p "$(dirname "$cache")" && printf '%s\n' "$m" > "$cache"; } 2>/dev/null
     fi
     printf '%s' "$m"
 }
@@ -207,13 +269,11 @@ _cd_window_sha8() {
 # caller's dispatch: 0 = this session owns the firing (run the activity,
 # then `record`); 10 = another session owns it (skip this pass).
 _cd_claim_one() {
-    local n="$1" win lockkey ident lockmsg rc lockline holder lock_ts lock_sha
+    local n="$1" win lockkey lockmsg rc lockline holder lock_ts lock_sha
     local stale_min now_epoch lock_epoch age_min
     win=$(_cd_window_sha8 "$n")
     lockkey="${n}-${win}"
-    ident=$(devloop_session_identity 2>/dev/null)
-    [ -n "$ident" ] || ident="unknown"
-    lockmsg="$ident ts=$now_iso"
+    lockmsg="$(_cd_ident) ts=$now_iso"
     _cd_refstore refstore_acquire cadence-lock "$lockkey" "$lockmsg"; rc=$?
     if [ "$rc" = "0" ]; then
         echo "claimed $n window=$win"
@@ -267,12 +327,20 @@ _cd_claim_one() {
 }
 
 _cd_record_one() {
-    local n="$1" marker cache oldwin
+    local n="$1" marker cache oldwin extra="" lock
     # The window being CLOSED, read before the marker moves -- its firing
     # lock is deleted below as best-effort hygiene (correctness never
     # depends on it: the next window keys a different lock ref).
     oldwin=$(_cd_window_sha8 "$n")
-    marker=$(printf '{"ts":"%s","merge_count":%s,"sha":"%s"}' "$now_iso" "$current_merges" "$current_sha")
+    # Heard is what the claim printed, never a new look: an alarm that nobody was told about must still speak.
+    if [ "$n" = "drift" ]; then
+        lock=$(_cd_refstore refstore_read cadence-lock "drift-$oldwin")
+        case "$lock" in
+            "$(_cd_ident) ts="*" spoke="*) extra=",\"spoke\":\"${lock#* spoke=}\"" ;;
+            *) echo "cadence-due.sh: drift not recorded -- no lock of this session holds what its claim printed (not claimed, stolen, or not readable)" >&2; exit 1 ;;
+        esac
+    fi
+    marker=$(printf '{"ts":"%s","merge_count":%s,"sha":"%s"%s}' "$now_iso" "$current_merges" "$current_sha" "$extra")
     cache=$(_cd_cache_file "$n") || { echo "cadence-due.sh: not a git checkout -- cannot record" >&2; exit 1; }
     mkdir -p "$(dirname "$cache")" 2>/dev/null || { echo "cadence-due.sh: cannot create $(dirname "$cache")" >&2; exit 1; }
     printf '%s\n' "$marker" > "$cache" || { echo "cadence-due.sh: failed to write $cache" >&2; exit 1; }
@@ -292,6 +360,7 @@ _cd_check_one() {
     local n="$1" k_merges="$2" k_age="$3" k_loc="$4"
     local marker="" src="" cache marker_ts marker_merges marker_sha
 
+    [ "$n" != "drift" ] || { _cd_drift_check "$(_cd_drift_rows)"; return; }
     if [ "$k_merges" = "0" ] && [ "$k_age" = "0" ] && [ "$k_loc" = "0" ]; then
         echo "not due: $n -- all legs disabled (merges=0, maxAgeHours=0, loc=0)"
         return 1
@@ -381,7 +450,7 @@ record)
     _cd_record_one "$name"
     ;;
 claim)
-    _cd_claim_one "$name"
+    if [ "$name" = "drift" ]; then _cd_claim_drift; else _cd_claim_one "$name"; fi
     ;;
 check)
     k_m="${merge_cadence:-$(_cd_knob "$name" merges 0)}"
@@ -400,6 +469,7 @@ all)
         out=$(_cd_moded "$n" "$k_m" "$k_a" "$k_l")
         case "$out" in (due:*|nudge:*) printf '%s\n' "$out" ;; esac
     done
+    _cd_moded drift 0 0 0 | sed '/^not due:/d; /^$/d'
     exit 0
     ;;
 esac

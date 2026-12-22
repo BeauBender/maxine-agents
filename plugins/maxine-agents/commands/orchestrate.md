@@ -70,8 +70,8 @@ Also stop before anything destructive. Full rule: the **Keep going** rule in thi
 ```
 Run these at the top of step 1 (or on a session start), plus any repo-level cadence runner this repo's CLAUDE.md names
 for this step (the marketplace repo runs `scripts/repo-cadence.sh run` here, next to `cadence-due.sh all`). A due
-cadence is loop work that outranks a feature pull: claim the firing (`cadence-due.sh claim <name>`; exit 10 means
-another session has it), run it (`/maxine-agents:reflect`, `groom`, `archReview`, `harvest`), record it (a `nudge:` line is reported in the run summary, not run); stale docs →
+cadence is loop work that outranks a feature pull: claim the firing (`cadence-due.sh claim <name>`; exit 10:
+another session has it), run it (`/maxine-agents:reflect`, `groom`, `archReview`, `harvest`; `drift` has no command: do the act that its line and the detail file name), record it (report a `nudge:` line, do not run it); stale docs →
 `doc-regen-brief.sh <doc> --file-card` per doc. Detail: `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/pull-and-cadence.md`.
 
 ### 2. Assess complexity and risk
