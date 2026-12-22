@@ -71,33 +71,54 @@ fi
 # --- every stale loop-owned worktree, whatever id this stop carried ---------
 wts_sweep
 
-# --- orphan reaper: an agent-* directory git does not list; a listing that fails proves nothing, so nothing goes --
-# Such a directory has no admin directory in the registry, so nothing is saved from it and no git command runs in it.
+# --- orphan reaper: an agent-* directory git does not list is renamed into the trash, and the trash emptied ---------
+# Listed or not is decided by device and inode, never by spelling. What cannot be compared stays; so does everything
+# when the listing fails, when it left a path out, and when git lists a worktree under the root and no agent-* directory
+# matches it, which says the comparison is broken. Nothing is saved from an orphan and no git command runs in it.
 if [ -n "$wts_root_out" ]; then
     # shellcheck disable=SC2154 # wt_root_cfg is set by wts_init in lib/worktree-sweep.sh
     wts_log 'kept: worktree.root %s is outside the repository; the orphan reaper removes nothing' "$wt_root_cfg"
-elif [ -d "$wt_root" ] && live_raw=$(git worktree list --porcelain 2>/dev/null </dev/null); then
-    live_raw=$(printf '%s\n' "$live_raw" | sed -n 's#^worktree ##p')
-    live=""
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        live="$live
-$(phys_path "$line")"
+elif [ -d "$wt_root" ] && wts_rows; then
+    ids=" "; unread=""; under=""; known=""; orphans=()
+    while IFS="$(printf '\t')" read -r p _head _detached; do
+        [ -n "$p" ] || continue
+        # the parent: a listed directory that is gone does not resolve
+        case "$(phys_path "${p%/*}")/" in ("$wt_root"/*) under=1 ;; esac
+        if [ "$p" = "$WTS_UNREAD" ]; then
+            unread="a worktree whose path cannot be read whole"
+        elif id=$(wts_stat %d:%i %d:%i "$p"); then
+            ids="$ids$id "
+        elif [ -e "$p" ]; then
+            unread="$p, whose device and inode cannot be read"
+        fi
     done <<EOF
-$live_raw
+$WTS_ROWS
 EOF
-    live="$live
-"
     for d in "$wt_root"/agent-*; do
         [ -d "$d" ] || continue
-        # whole-line match: "agent-a" must not be "registered" by "agent-ab"
-        case "$live" in *"
-$d
-"*) continue ;; esac
-        reap_proc_gate "$d" || continue
-        rm -rf "$d" 2>/dev/null || true
-        wts_log 'reaped orphan: %s' "$d"
+        if ! id=$(wts_stat %d:%i %d:%i "$d"); then
+            wts_log 'kept: %s — cannot read its device and inode' "$d"
+            continue
+        fi
+        case "$ids" in
+            (*" $id "*) known=1 ;;
+            (*) orphans[${#orphans[@]}]="$d" ;;
+        esac
     done
+    if [ -n "$unread" ]; then
+        wts_log 'kept: git lists %s; the orphan reaper removes nothing' "$unread"
+    elif [ -n "$under" ] && [ -z "$known" ] && [ ${#orphans[@]} -gt 0 ]; then
+        wts_log 'kept: git lists a worktree under %s but no agent-* directory there matches one; the orphan reaper removes nothing' "$wt_root"
+    else
+        for d in ${orphans[@]+"${orphans[@]}"}; do
+            wts_may_be_someones "$d" && continue
+            wts_vacant "$d" || continue
+            # again: reading the process list can take 10 seconds, in which git may have made a worktree here
+            wts_may_be_someones "$d" && continue
+            wts_set_aside "$d"
+        done
+        wts_empty_trash
+    fi
 fi
 
 exit 0

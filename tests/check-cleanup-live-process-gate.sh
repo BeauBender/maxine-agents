@@ -200,7 +200,26 @@ if [ "$live_ok" -eq 1 ]; then
     report "orphan-directory sweep: live sleep inside -> KEPT" "$([ -d "$orph" ] && echo 0 || echo 1)"
     stop_sleeper
     out=$(run_hook "$hook" "$w4b" '{"agent_id":"nobody"}')
-    report "orphan-directory sweep: sleep gone -> removed" "$([ ! -d "$orph" ] && echo 0 || echo 1)"
+    report "orphan-directory sweep: sleep gone -> set aside in the trash" \
+        "$([ ! -d "$orph" ] && [ -f "$(echo "$w4b/.claude/worktrees/.trash/agent-orph."*)/file.txt" ] && echo 0 || echo 1)"
+
+    # the trash is emptied by the same rule: an entry set aside in 2001 stays while a process is inside
+    busy="$w4b/.claude/worktrees/.trash/agent-busy.1000000000"
+    mkdir -p "$busy"
+    start_sleeper "$busy"
+    out=$(run_hook "$hook" "$w4b" '{"agent_id":"nobody"}')
+    report "trash: live sleep inside an old entry -> KEPT" "$([ -d "$busy" ] && echo 0 || echo 1)"
+    cp -R "$plugin_root" "$tmp/mut4"
+    sed 's/^\( *\)wts_vacant "\$t" || continue$/\1:/' "$plugin_root/lib/worktree-sweep.sh" > "$tmp/mut4/lib/worktree-sweep.sh"
+    ! cmp -s "$plugin_root/lib/worktree-sweep.sh" "$tmp/mut4/lib/worktree-sweep.sh"
+    report "trash: the mutation applies" "$?"
+    recorded mhook4 "$tmp/mut4/hooks/cleanup-agent-worktrees.sh"
+    out=$(run_hook "$tmp/mhook4" "$w4b" '{"agent_id":"nobody"}')
+    report "trash: the mutant deletes it with the process inside" "$([ ! -d "$busy" ] && echo 0 || echo 1)"
+    stop_sleeper
+    mkdir -p "$busy"
+    out=$(run_hook "$hook" "$w4b" '{"agent_id":"nobody"}')
+    report "trash: sleep gone -> the old entry is deleted" "$([ ! -d "$busy" ] && echo 0 || echo 1)"
 else
     skip "no-id and orphan sweeps keep a live-process worktree" "$live_reason"
 fi
@@ -266,7 +285,7 @@ report "worktree.reaper=plugin: removes as before" "$([ ! -d "$w6b/.claude/workt
 #    macOS) while `git worktree list` reports physical paths. A registered
 #    worktree must still be recognised as registered: left registered when
 #    another agent stops, removed via `git worktree remove` (no dangling
-#    registration) when its own agent stops; a true orphan is still reaped.
+#    registration) when its own agent stops; a true orphan is still set aside.
 #    REAP_SNAPSHOT_CMD is a stub that lists only the hook's own pid, so the
 #    gate sees "no process inside" without needing lsof.
 # ===========================================================================
@@ -288,7 +307,7 @@ out=$(run_hook "$hook" "$tmp/w8/link" '{"agent_id":"someone-else"}' REAP_SNAPSHO
 report "symlinked spelling, other agent stops: registered worktree dir KEPT" "$([ -d "$wt8" ] && echo 0 || echo 1)"
 registered "$tmp/w8/real" o8
 report "symlinked spelling, other agent stops: worktree still registered" "$?"
-auditlog "$tmp/w8/real" | grep -q "reaped orphan"
+auditlog "$tmp/w8/real" | grep -q "set aside orphan"
 report "symlinked spelling, other agent stops: not treated as an orphan" "$([ $? -ne 0 ] && echo 0 || echo 1)"
 
 out=$(run_hook "$hook" "$tmp/w8/link" '{"agent_id":"o8"}' REAP_SNAPSHOT_CMD="$snapstub")
@@ -305,7 +324,7 @@ orph8="$tmp/w8b/real/.claude/worktrees/agent-orph8"
 mkdir -p "$orph8"
 echo data > "$orph8/file.txt"
 out=$(run_hook "$hook" "$tmp/w8b/link" '{"agent_id":"nobody"}' REAP_SNAPSHOT_CMD="$snapstub")
-report "symlinked spelling: a true orphan directory is still reaped" "$([ ! -d "$orph8" ] && echo 0 || echo 1)"
+report "symlinked spelling: a true orphan directory is still set aside" "$([ ! -d "$orph8" ] && echo 0 || echo 1)"
 
 # ===========================================================================
 # 9. A listing that names the hook's own pid first and is longer than a pipe holds, as on a busy machine, is a usable
@@ -365,6 +384,47 @@ done
 printf '#!/bin/bash\nprintf "p%%s0\\ncstub\\nn/\\n" "$PPID"\n' > "$tmp/snapshot-longpid.sh"
 chmod +x "$tmp/snapshot-longpid.sh"
 unfinished_row pid "a listing with only a longer pid that starts with the hook's own" 's/(\*"\${nl}p\$\$\${nl}"\*)/(*"${nl}p$$"*)/' REAP_SNAPSHOT_CMD="$tmp/snapshot-longpid.sh"
+
+# ===========================================================================
+# 11. The session's cwd typed in another letter case, on a volume that ignores case: a process inside is still seen,
+#     in the stopped agent's own worktree and in a directory git does not list. A copy of the sweep lib that resolves
+#     paths with bash's own `pwd -P`, which keeps the case that was typed, does not see it.
+# ===========================================================================
+: > "$tmp/case-probe"
+if [ ! -e "$tmp/CASE-PROBE" ]; then
+    skip "cwd in another letter case" "this volume tells letter case apart"
+elif [ "$live_ok" -eq 1 ]; then
+    w11="$tmp/w11"
+    new_repo "$w11"
+    add_wt "$w11" g11
+    wt11="$w11/.claude/worktrees/agent-g11"
+    orph11="$w11/.claude/worktrees/agent-orph11"
+    mkdir -p "$orph11"
+    start_sleeper "$wt11"; pid11=$sleeper_pid
+    start_sleeper "$orph11"
+    out=$(run_hook "$hook" "$tmp/W11" '{"agent_id":"g11"}')
+    report "cwd in another letter case, live sleep inside: the registered worktree is KEPT" \
+        "$([ -e "$wt11/.git" ] && echo 0 || echo 1)"
+    auditlog "$w11" | grep -q "keep:.*agent-g11.*pid=$pid11"
+    report "cwd in another letter case, live sleep inside: audit line names the pid" "$?"
+    report "cwd in another letter case, live sleep inside: the unlisted directory is KEPT" \
+        "$([ -d "$orph11" ] && echo 0 || echo 1)"
+    git -C "$w11" worktree remove --force "$wt11" >/dev/null 2>&1
+    mutpwd="$tmp/mut11"
+    cp -R "$plugin_root" "$mutpwd"
+    sed 's#^WTS_PWD=/bin/pwd$#WTS_PWD=pwd#; s#^\[ -x "\$WTS_PWD" \].*#:#' "$plugin_root/lib/worktree-sweep.sh" > "$mutpwd/lib/worktree-sweep.sh"
+    ! cmp -s "$plugin_root/lib/worktree-sweep.sh" "$mutpwd/lib/worktree-sweep.sh"
+    report "cwd in another letter case: the mutation applies" "$?"
+    recorded mhook11 "$mutpwd/hooks/cleanup-agent-worktrees.sh"
+    # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the tree
+    out=$(run_hook "$tmp/mhook11" "$tmp/W11" '{}')
+    report "cwd in another letter case: the mutant removes the unlisted directory with the process inside" \
+        "$([ ! -d "$orph11" ] && echo 0 || echo 1)"
+    stop_sleeper
+    kill "$pid11" 2>/dev/null
+else
+    skip "cwd in another letter case" "$live_reason"
+fi
 
 # ===========================================================================
 # 7. Mutation probe: a copy of the plugin with the gate neutralized turns the

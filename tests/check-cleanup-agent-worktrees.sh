@@ -196,7 +196,7 @@ work9="$tmp/work9"
 make_fixture_repo "$work9" '{"enabled": true}'
 wt9g="$work9/.claude/worktrees/agent-g9"
 # A registered agent-* directory whose .git is gone is not a worktree any more: once git drops its registration the
-# orphan reaper deletes it; nothing is committed anywhere and no line calls it kept.
+# orphan reaper sets it aside in the trash; nothing is committed anywhere and no line calls it kept.
 no_git_case() {
     local label="$1" wt="$2" id="$3" main idx st tip
     git -C "$work9" worktree add -q -b "worktree-${wt##*/}" "$wt" >/dev/null 2>&1
@@ -207,9 +207,8 @@ no_git_case() {
     st=$(git -C "$work9" status --porcelain | grep -v ' \.claude/')
     idx=$(cksum < "$work9/.git/index")
     out=$(printf '{"agent_id":"%s"}' "$id" | (cd "$work9" && "$hook") 2>&1)
-    report "$label: the directory is gone" "$([ ! -e "$wt" ] && echo 0 || echo 1)"
-    sed -n 's/.*reaped orphan: //p' "$work9/.claude/.subagentstop.log" 2>/dev/null | grep -qxF "$wt"
-    report "$label: the log says the orphan reaper deleted it" "$?"
+    report "$label: the directory is in the trash with its file" "$(yes_if in_trash "$work9" "${wt##*/agent-}" work.txt)"
+    report "$label: the log says the orphan reaper set it aside" "$(yes_if log_has "$work9" "set aside orphan: $wt — ")"
     grep -qF "kept: $wt " "$work9/.claude/.subagentstop.log" 2>/dev/null
     report "$label: no log line calls it kept" "$([ $? -ne 0 ] && echo 0 || echo 1)"
     report "$label: the main checkout's branch tip, index and status are unchanged" \
@@ -221,6 +220,15 @@ no_git_case() {
         | grep -qvF '"snapshot":"none"'
     report "$label: no termination record names a snapshot" "$([ $? -ne 0 ] && echo 0 || echo 1)"
 }
+# has <repo> <id> <file>: the agent directory still holds the file. in_trash <repo> <id> <file>: it was renamed, whole,
+# to one entry of the trash named <directory>.<epoch seconds>.
+has() { [ -f "$1/.claude/worktrees/agent-$2/$3" ]; }
+in_trash() {
+    set -- "$1/.claude/worktrees/agent-$2" "$3" "$1/.claude/worktrees/.trash/agent-$2".[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]
+    [ $# -eq 3 ] && [ ! -e "$1" ] && [ -f "$3/$2" ]
+}
+yes_if() { if "$@"; then echo 0; else echo 1; fi; }
+log_has() { grep -qF "$2" "$1/.claude/.subagentstop.log" 2>/dev/null; }
 printf 'owner new\n' > "$work9/owner-new.txt"
 no_git_case "no .git in the stopped agent's worktree" "$wt9g" g9
 no_git_case "no .git in a fresh agent worktree, another agent stopped" "$work9/.claude/worktrees/agent-n9" zz9
@@ -313,7 +321,7 @@ report "secret under risk.secretAllowPaths: the snapshot holds the file" "$?"
 # ===========================================================================
 # 12. The orphan reaper deletes only inside the repository: a worktree.root that resolves outside it (a parent path, an
 #     absolute path, a symlink that leads out) keeps every agent-* directory there and logs one kept line. Inside, an
-#     unregistered agent-* directory with no .git is deleted without committing the main checkout's uncommitted file.
+#     unregistered agent-* directory with no .git is set aside without committing the main checkout's uncommitted file.
 # ===========================================================================
 outside_case() {
     local label="$1" root="$2" out_dir="$3" work="$4" n
@@ -345,12 +353,502 @@ inside_case() {
     printf 'orphan\n' > "$work/$rel/agent-o/f.txt"
     printf 'owner new\n' > "$work/owner-new.txt"
     out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
-    report "$label: the unregistered agent-o directory is deleted" "$([ ! -e "$work/$rel/agent-o" ] && echo 0 || echo 1)"
+    report "$label: the unregistered agent-o directory is in the trash under that root" \
+        "$([ ! -e "$work/$rel/agent-o" ] && [ "$(cat "$work/$rel/.trash"/agent-o.*/f.txt 2>/dev/null)" = orphan ] && echo 0 || echo 1)"
     git -C "$work" status --porcelain | grep -qx '?? owner-new.txt'
     report "$label: the main checkout's file is still uncommitted" "$?"
 }
 inside_case "default root" '{"enabled": true}' .claude/worktrees "$tmp/work12d"
 inside_case "custom root inside" '{"enabled": true, "worktree": {"root": "build/wt"}}' build/wt "$tmp/work12e"
+report "custom root inside: git status does not show the trash" \
+    "$([ -z "$(git -C "$tmp/work12e" status --porcelain --untracked-files=all | grep -F .trash)" ] && echo 0 || echo 1)"
+
+# ===========================================================================
+# 13. The orphan reaper proves an orphan, it does not infer one. Each row runs the hook, then a copy of the plugin
+#     without the one test that keeps the directory, which must delete it.
+# ===========================================================================
+# mutant <name> <sed edit>...: $tmp/<name> runs a copy of the plugin with the edits made in the hook and in the sweep
+# lib; each must apply in one of them.
+mutant() {
+    local name="$1" m e f hit
+    shift
+    m="$tmp/mutants/$name"
+    mkdir -p "$tmp/mutants"
+    cp -R "$plugin_root" "$m"
+    for e in "$@"; do
+        hit=1
+        for f in "$m/hooks/cleanup-agent-worktrees.sh" "$m/lib/worktree-sweep.sh"; do
+            sed "$e" "$f" > "$tmp/mutants/edited"
+            cmp -s "$tmp/mutants/edited" "$f" || hit=0
+            cat "$tmp/mutants/edited" > "$f"
+        done
+        report "(mutant $name) the edit applies" "$hit"
+    done
+    recorded "$name" "$m/hooks/cleanup-agent-worktrees.sh"
+}
+no_claim='s/^\( *\)wts_may_be_someones "\$d" && continue$/\1:/'
+no_brake='s/^\( *\)elif \[ -n "\$under" \].*; then$/\1elif false; then/'
+no_unread='s/^\( *\)if \[ -n "\$unread" \]; then$/\1if false; then/'
+no_match='s/^\( *\)(\*" \$id "\*) known=1 ;;$/\1(never) known=1 ;;/'
+stat_fails_open='s/^\( *\)if ! id=.*"\$d"); then$/\1id=$(wts_stat "%d:%i" "%d:%i" "$d"); if false; then/'
+no_look='s/^\( *\)look=:$/\1:/'
+# add_wt <repo> <id> [<git worktree add option>]: a registered agent worktree.
+add_wt() { git -C "$1" worktree add -q ${3:+"$3"} -b "worktree-agent-$2" "$1/.claude/worktrees/agent-$2" >/dev/null 2>&1; }
+# add_orphan <repo> <id>: an agent-* directory git knows nothing about.
+add_orphan() { mkdir -p "$1/.claude/worktrees/agent-$2"; printf 'data\n' > "$1/.claude/worktrees/agent-$2/f.txt"; }
+# stop_with <hook> <repo>: another agent stops.
+stop_with() { printf '{"agent_id":"nobody"}' | (cd "$2" && "$1") >/dev/null 2>&1; }
+
+# a registered worktree git cannot drop (locked) and that has no .git to speak for it: only its identity keeps it
+work13="$tmp/work13"
+make_fixture_repo "$work13" '{"enabled": true}'
+add_wt "$work13" l13 --lock; rm -f "$work13/.claude/worktrees/agent-l13/.git"
+printf 'agent work\n' > "$work13/.claude/worktrees/agent-l13/work.txt"
+add_orphan "$work13" o13
+stop_with "$hook" "$work13"
+report "a registered worktree without its .git is kept" "$(yes_if has "$work13" l13 work.txt)"
+report "a real orphan beside it is in the trash, with its file" "$(yes_if in_trash "$work13" o13 f.txt)"
+report "the log names the orphan and where it is now" \
+    "$(yes_if log_has "$work13" "set aside orphan: $work13/.claude/worktrees/agent-o13 — to $work13/.claude/worktrees/.trash/agent-o13.")"
+mutant m13id "$no_brake" "$no_match"
+stop_with "$tmp/m13id" "$work13"
+report "(mutant) without the identity match the registered worktree is deleted" \
+    "$([ ! -e "$work13/.claude/worktrees/agent-l13" ] && echo 0 || echo 1)"
+
+# a worktree of another repository, made under this one's root: this git does not list it, its .git file speaks for it
+work14="$tmp/work14"
+make_fixture_repo "$work14" '{"enabled": true}'
+make_fixture_repo "$tmp/other14"
+mkdir -p "$work14/.claude/worktrees"
+wt14="$work14/.claude/worktrees/agent-c14"
+git -C "$tmp/other14" worktree add -q -b c14 "$wt14" >/dev/null 2>&1
+printf 'agent work\n' > "$wt14/work.txt"
+git -C "$tmp/other14" worktree add -q -b r14 "$work14/.claude/worktrees/agent-r14" >/dev/null 2>&1
+printf 'gitdir: %s\n' "../../../../other14/.git/worktrees/agent-r14" > "$work14/.claude/worktrees/agent-r14/.git"
+add_orphan "$work14" d14; add_orphan "$work14" e14
+printf 'gitdir: %s\n' "$work14/.git/worktrees/no-such" > "$work14/.claude/worktrees/agent-d14/.git"
+printf 'gitdir: %s\n' "$tmp/gone14/.git/worktrees/no-such" > "$work14/.claude/worktrees/agent-e14/.git"
+stop_with "$hook" "$work14"
+report "an unlisted directory whose .git file names an admin directory is kept" "$(yes_if has "$work14" c14 work.txt)"
+report "the log says its .git file is why" "$(yes_if log_has "$work14" "kept: $wt14 — its .git file")"
+report "a relative path in the .git file is read from the directory it is in" "$(yes_if has "$work14" r14 .git)"
+report "a .git file that names a registration this repository no longer has does not keep an orphan" \
+    "$(yes_if in_trash "$work14" d14 f.txt)"
+report "a .git file that names a missing directory anywhere else keeps it" "$(yes_if has "$work14" e14 f.txt)"
+mutant m14 "$no_claim"
+stop_with "$tmp/m14" "$work14"
+report "(mutant) without the .git file check it is deleted" "$([ ! -e "$wt14" ] && echo 0 || echo 1)"
+
+# the mass brake: git lists a worktree under the root, no agent-* directory there looks registered
+work15="$tmp/work15"
+make_fixture_repo "$work15" '{"enabled": true}'
+git -C "$work15" worktree add -q --detach "$work15/.claude/worktrees/mq-15" >/dev/null 2>&1
+add_orphan "$work15" a15; add_orphan "$work15" b15
+stop_with "$hook" "$work15"
+report "git lists a worktree under the root, every agent-* looks unregistered: nothing is removed" \
+    "$(has "$work15" a15 f.txt && has "$work15" b15 f.txt && echo 0 || echo 1)"
+report "one warning is logged" \
+    "$([ "$(grep -c "kept: git lists a worktree under " "$work15/.claude/.subagentstop.log" 2>/dev/null)" = 1 ] && echo 0 || echo 1)"
+mutant m15 "$no_brake"
+stop_with "$tmp/m15" "$work15"
+report "(mutant) without the brake both are deleted" \
+    "$([ ! -e "$work15/.claude/worktrees/agent-a15" ] && [ ! -e "$work15/.claude/worktrees/agent-b15" ] && echo 0 || echo 1)"
+
+# a stat that fails for one path: make_stat_wrapper <dir> <case pattern>
+realstat=$(command -v stat)
+make_stat_wrapper() {
+    mkdir -p "$1"
+    printf '#!/bin/sh\ncase "$*" in (%s) exit 1 ;; esac\nexec "%s" "$@"\n' "$2" "$realstat" > "$1/stat"
+    chmod +x "$1/stat"
+}
+work16="$tmp/work16"
+make_fixture_repo "$work16" '{"enabled": true}'
+add_wt "$work16" r16; add_wt "$work16" s16; add_orphan "$work16" o16
+make_stat_wrapper "$tmp/bin-stat-o" '*agent-o16*'
+make_stat_wrapper "$tmp/bin-stat-r" '*agent-r16*'
+(PATH="$tmp/bin-stat-o:$PATH"; stop_with "$hook" "$work16")
+report "stat fails for an unregistered directory: it is kept" "$(yes_if has "$work16" o16 f.txt)"
+report "the log says why" "$(yes_if log_has "$work16" "kept: $work16/.claude/worktrees/agent-o16 — cannot read")"
+(PATH="$tmp/bin-stat-r:$PATH"; stop_with "$hook" "$work16")
+report "stat fails for a worktree git lists: nothing is removed" \
+    "$(has "$work16" o16 f.txt && has "$work16" r16 .git && has "$work16" s16 .git && echo 0 || echo 1)"
+mutant m16r "$no_unread"
+(PATH="$tmp/bin-stat-r:$PATH"; stop_with "$tmp/m16r" "$work16")
+report "(mutant) without the check on the listed paths the directory is deleted" \
+    "$([ ! -e "$work16/.claude/worktrees/agent-o16" ] && echo 0 || echo 1)"
+add_orphan "$work16" o16
+mutant m16o "$stat_fails_open"
+(PATH="$tmp/bin-stat-o:$PATH"; stop_with "$tmp/m16o" "$work16")
+report "(mutant) with a failed stat read as unregistered the directory is deleted" \
+    "$([ ! -e "$work16/.claude/worktrees/agent-o16" ] && echo 0 || echo 1)"
+
+# ===========================================================================
+# 14. The session's cwd typed in another letter case than the directory's real name, on a volume that ignores case. The
+#     worktrees are registered under a third spelling and under the real one.
+# ===========================================================================
+: > "$tmp/case-probe"
+if [ -e "$tmp/CASE-PROBE" ]; then
+    work17="$tmp/work17"
+    make_fixture_repo "$work17" '{"enabled": true}'
+    add_wt "$work17" idle17
+    add_wt "$tmp/WORK17" dirty17
+    add_wt "$work17" own17
+    add_orphan "$work17" o17
+    printf 'unsaved\n' > "$work17/.claude/worktrees/agent-dirty17/unsaved.txt"
+    printf 'own work\n' > "$work17/.claude/worktrees/agent-own17/own.txt"
+    printf '{"agent_id":"own17"}' | (cd "$tmp/Work17" && "$hook") >/dev/null 2>&1
+    report "cwd in another letter case: a registered idle worktree is kept" "$(yes_if has "$work17" idle17 .git)"
+    report "cwd in another letter case: a registered worktree keeps its uncommitted file" \
+        "$(yes_if has "$work17" dirty17 unsaved.txt)"
+    report "cwd in another letter case: the stopped agent's work is snapshotted" \
+        "$([ "$(git -C "$work17" show worktree-agent-own17:own.txt 2>/dev/null)" = "own work" ] && echo 0 || echo 1)"
+    report "cwd in another letter case: the stopped agent's worktree is removed, its registration too" \
+        "$([ ! -e "$work17/.claude/worktrees/agent-own17" ] \
+            && ! git -C "$work17" worktree list --porcelain | grep -q "agent-own17\$" && echo 0 || echo 1)"
+    report "cwd in another letter case: a real orphan is still set aside, and nothing else is" \
+        "$(in_trash "$work17" o17 f.txt && [ "$(grep -c 'set aside orphan: ' "$work17/.claude/.subagentstop.log")" = 1 ] && echo 0 || echo 1)"
+    # without the system pwd the stopped agent is not recognised; without the identity match (and with the checks behind
+    # it off) the registered ones are deleted
+    add_wt "$work17" own18
+    printf 'own work\n' > "$work17/.claude/worktrees/agent-own18/own.txt"
+    mutant m17pwd
+    sed 's#^WTS_PWD=/bin/pwd$#WTS_PWD=pwd#; s#^\[ -x "\$WTS_PWD" \].*#:#' "$plugin_root/lib/worktree-sweep.sh" \
+        > "$tmp/mutants/m17pwd/lib/worktree-sweep.sh"
+    ! cmp -s "$plugin_root/lib/worktree-sweep.sh" "$tmp/mutants/m17pwd/lib/worktree-sweep.sh"
+    report "(mutant m17pwd) the edit applies" "$?"
+    printf '{"agent_id":"own18"}' | (cd "$tmp/Work17" && "$tmp/m17pwd") >/dev/null 2>&1
+    report "(mutant) with bash's own pwd -P the stopped agent's work is not snapshotted" \
+        "$(git -C "$work17" cat-file -e worktree-agent-own18:own.txt 2>/dev/null; [ $? -ne 0 ] && echo 0 || echo 1)"
+    mutant m17id "$no_claim" "$no_brake" "$no_match"
+    stop_with "$tmp/m17id" "$tmp/Work17"
+    report "(mutant) without the identity match both registered worktrees are deleted" \
+        "$([ ! -e "$work17/.claude/worktrees/agent-idle17" ] && [ ! -e "$work17/.claude/worktrees/agent-dirty17" ] && echo 0 || echo 1)"
+else
+    echo "SKIP - the cwd in another letter case (this volume tells letter case apart)"
+fi
+
+# ===========================================================================
+# 15. What may belong to someone stays where it is, with one log line that says why.
+# ===========================================================================
+unsaved() { printf 'unsaved\n' > "$1/.claude/worktrees/agent-$2/unsaved.txt"; }
+kept_lines() { grep -cF "kept: $1/.claude/worktrees/agent-$2 — " "$1/.claude/.subagentstop.log" 2>/dev/null; }
+# comes_back <repo> <id>: git worktree repair is enough to work in it again, so its registration was not dropped
+comes_back() {
+    git -C "$1" worktree repair "$1/.claude/worktrees/agent-$2" >/dev/null 2>&1 \
+        && [ "$(git -C "$1/.claude/worktrees/agent-$2" status --porcelain 2>/dev/null)" = "?? unsaved.txt" ]
+}
+
+# the repository was renamed: every .git file names the registry at its old path
+make_fixture_repo "$tmp/work18" '{"enabled": true}'
+add_wt "$tmp/work18" u18; add_wt "$tmp/work18" k18 --lock
+unsaved "$tmp/work18" u18; unsaved "$tmp/work18" k18
+mv "$tmp/work18" "$tmp/moved18"; work18="$tmp/moved18"
+add_orphan "$work18" o18
+stop_with "$hook" "$work18"; stop_with "$hook" "$work18"
+report "repository renamed: a worktree stays in place with its uncommitted file, after two stops" \
+    "$(yes_if has "$work18" u18 unsaved.txt)"
+report "repository renamed: so does a locked one" "$(yes_if has "$work18" k18 unsaved.txt)"
+report "repository renamed: the log says why, one line at each stop" "$(yes_if test "$(kept_lines "$work18" u18)" = 2)"
+report "repository renamed: a real orphan is still set aside" "$(yes_if in_trash "$work18" o18 f.txt)"
+report "repository renamed: git worktree repair brings the worktree back" "$(yes_if comes_back "$work18" u18)"
+mutant m18 's/^\( *\)elif \[ "\${g%.*" != "\$wts_common" \]; then$/\1elif false; then/'
+stop_with "$tmp/m18" "$work18"
+report "(mutant) with a dead path anywhere read as an orphan's, the locked one leaves its place" \
+    "$(yes_if in_trash "$work18" k18 unsaved.txt)"
+
+# one worktree was renamed inside the root: git still has it registered under the old name
+work19="$tmp/work19"
+make_fixture_repo "$work19" '{"enabled": true}'
+add_wt "$work19" m19; add_wt "$work19" n19
+unsaved "$work19" m19; unsaved "$work19" n19
+mv "$work19/.claude/worktrees/agent-m19" "$work19/.claude/worktrees/agent-m19b"
+stop_with "$hook" "$work19"; stop_with "$hook" "$work19"
+report "worktree renamed: it stays in place with its uncommitted file, after two stops" "$(yes_if has "$work19" m19b unsaved.txt)"
+report "worktree renamed: its neighbour is untouched" "$(yes_if has "$work19" n19 unsaved.txt)"
+report "worktree renamed: the log says why its registration was not dropped" \
+    "$(yes_if log_has "$work19" "registrations not pruned: $work19/.claude/worktrees/agent-m19b ")"
+mutant m19g 's/^\( *\)elif \[ -d "\$g" \]; then$/\1elif false; then/'
+stop_with "$tmp/m19g" "$work19"
+report "(mutant) with a registration that exists not asked for, it leaves its place" "$(yes_if in_trash "$work19" m19b unsaved.txt)"
+mv "$work19/.claude/worktrees/.trash"/agent-m19b.* "$work19/.claude/worktrees/agent-m19b"
+report "worktree renamed: git worktree repair brings it back" "$(yes_if comes_back "$work19" m19b)"
+mv "$work19/.claude/worktrees/agent-m19b" "$work19/.claude/worktrees/agent-m19c"
+mutant m19p 's/^\( *\)wts_below "\$wt_root" wts_moved; rc=\$?$/\1:/'
+stop_with "$tmp/m19p" "$work19"
+report "(mutant) with registrations pruned all the same, it leaves its place" "$(yes_if in_trash "$work19" m19c unsaved.txt)"
+
+# a registered worktree inside a directory git does not list
+work20="$tmp/work20"
+make_fixture_repo "$work20" '{"enabled": true}'
+add_wt "$work20" n20; add_orphan "$work20" p20; add_orphan "$work20" p2
+git -C "$work20" worktree add -q -b nested20 "$work20/.claude/worktrees/agent-p20/nested" >/dev/null 2>&1
+printf 'unsaved\n' > "$work20/.claude/worktrees/agent-p20/nested/unsaved.txt"
+stop_with "$hook" "$work20"
+report "a registered worktree below an unlisted directory: both stay" "$(yes_if has "$work20" p20 nested/unsaved.txt)"
+report "a registered worktree below an unlisted directory: the log says why" "$(yes_if test "$(kept_lines "$work20" p20)" = 1)"
+report "a directory whose name only starts the same is no parent of it" "$(yes_if in_trash "$work20" p2 f.txt)"
+mutant m20 's/why="git lists a worktree below it" ;;/;;/' "$no_look"
+stop_with "$tmp/m20" "$work20"
+report "(mutant) without the look below the directory, both leave their place" "$(yes_if in_trash "$work20" p20 nested/unsaved.txt)"
+
+# the same, and then a rename: of the worktree, of the directory above it, of the repository
+# nest <repo> <id>: a registered neighbour, and agent-p<id>, which git does not list, with the worktree nested<id> in it
+nest() {
+    make_fixture_repo "$1" '{"enabled": true}'
+    add_wt "$1" "n$2"; add_orphan "$1" "p$2"
+    git -C "$1" worktree add -q -b "nested$2" "$1/.claude/worktrees/agent-p$2/nested$2" >/dev/null 2>&1
+    printf 'unsaved\n' > "$1/.claude/worktrees/agent-p$2/nested$2/unsaved.txt"
+}
+work29="$tmp/work29"; nest "$work29" 29
+mv "$work29/.claude/worktrees/agent-p29/nested29" "$work29/.claude/worktrees/agent-p29/moved29"
+stop_with "$hook" "$work29"; stop_with "$hook" "$work29"
+report "a nested worktree renamed: it stays in place, after two stops" "$(yes_if has "$work29" p29 moved29/unsaved.txt)"
+report "a nested worktree renamed: its registration is still there" "$(yes_if test -f "$work29/.git/worktrees/nested29/HEAD")"
+report "a nested worktree renamed: the log says why its registration was not dropped" \
+    "$(yes_if log_has "$work29" "registrations not pruned: $work29/.claude/worktrees/agent-p29/moved29 was moved")"
+work30="$tmp/work30"; nest "$work30" 30
+mv "$work30/.claude/worktrees/agent-p30" "$work30/.claude/worktrees/agent-q30"
+stop_with "$hook" "$work30"; stop_with "$hook" "$work30"
+report "the unlisted directory above it renamed: it stays in place, after two stops" "$(yes_if has "$work30" q30 nested30/unsaved.txt)"
+report "the unlisted directory above it renamed: its registration is still there" \
+    "$(yes_if test -f "$work30/.git/worktrees/nested30/HEAD")"
+nest "$tmp/work31" 31; git -C "$tmp/work31" worktree remove --force "$tmp/work31/.claude/worktrees/agent-n31"
+mv "$tmp/work31" "$tmp/moved31"; work31="$tmp/moved31"
+stop_with "$hook" "$work31"; stop_with "$hook" "$work31"
+report "repository renamed: a nested worktree stays in place, after two stops" "$(yes_if has "$work31" p31 nested31/unsaved.txt)"
+report "repository renamed: a nested worktree's registration is still there" "$(yes_if test -f "$work31/.git/worktrees/nested31/HEAD")"
+
+# what else can lie below: a clone, a link to one, and, below an orphan with a dead .git file of its own, a moved
+# worktree or only a scratch repository and a submodule's .git file
+work32="$tmp/work32"
+make_fixture_repo "$work32" '{"enabled": true}'
+wts32="$work32/.claude/worktrees"
+add_wt "$work32" n32; add_wt "$work32" sub
+for i in c l m s; do add_orphan "$work32" "${i}32"; done
+git init -q "$wts32/agent-c32/deep/clone" >/dev/null 2>&1
+ln -s "$wts32/agent-c32/deep/clone" "$wts32/agent-l32/link"
+printf 'gitdir: %s\n' "$work32/.git/worktrees/gone32" > "$wts32/agent-m32/.git"
+cp "$wts32/agent-m32/.git" "$wts32/agent-s32/.git"
+git -C "$work32" worktree add -q -b nested32 "$wts32/agent-m32/nested32" >/dev/null 2>&1
+mv "$wts32/agent-m32/nested32" "$wts32/agent-m32/moved32"
+git init -q "$wts32/agent-s32/scratch" >/dev/null 2>&1; mkdir "$wts32/agent-s32/sub"
+printf 'gitdir: %s\n' "$work32/.git/worktrees/gone32/modules/agent-sub" > "$wts32/agent-s32/sub/.git"
+rm -rf "${wts32:?}/agent-sub"
+stop_with "$hook" "$work32"
+report "a clone below an unlisted directory: both stay" "$(yes_if has "$work32" c32 deep/clone/.git/HEAD)"
+report "a clone below an unlisted directory: the log says why" "$(yes_if test "$(kept_lines "$work32" c32)" = 1)"
+report "a link to a clone keeps nothing" "$(yes_if in_trash "$work32" l32 f.txt)"
+report "a moved worktree below an orphan with a dead .git file: both stay" "$(yes_if has "$work32" m32 moved32/.git)"
+report "a scratch repository and a submodule do not keep an orphan with a dead .git file" "$(yes_if in_trash "$work32" s32 f.txt)"
+mv "$wts32/.trash"/agent-s32.* "$wts32/agent-s32"
+mutant m32 's/^\( *\)\[ -n "\$why" \] || look=wts_moved$/\1look=:/'
+stop_with "$tmp/m32" "$work32"
+report "(mutant) with any .git below it a reason, that orphan stays for ever" "$(yes_if has "$work32" s32 f.txt)"
+
+# the look below fails, or has no time left: nothing leaves its place and no registration is dropped
+work33="$tmp/work33"
+make_fixture_repo "$work33" '{"enabled": true}'
+add_wt "$work33" n33; add_wt "$work33" d33; add_orphan "$work33" o33; mkdir "$work33/.claude/worktrees/agent-o33/shut"
+rm -rf "${work33:?}/.claude/worktrees/agent-d33"
+mutant m33 's/^WTS_LOOK_LEFT=10$/WTS_LOOK_LEFT=0/'
+stop_with "$tmp/m33" "$work33"
+report "no time left for the look below: an orphan stays" "$(yes_if has "$work33" o33 f.txt)"
+report "no time left for the look below: no registration is dropped" "$(yes_if test -d "$work33/.git/worktrees/agent-d33")"
+report "no time left for the look below: the log says both" \
+    "$(log_has "$work33" "registrations not pruned: the look " && test "$(kept_lines "$work33" o33)" = 1 && echo 0 || echo 1)"
+chmod 000 "$work33/.claude/worktrees/agent-o33/shut"
+if [ -r "$work33/.claude/worktrees/agent-o33/shut" ]; then
+    echo "SKIP - a directory that cannot be read (this user reads every directory)"
+else
+    stop_with "$hook" "$work33"
+    report "a directory that cannot be read below an orphan: it stays" "$(yes_if has "$work33" o33 f.txt)"
+    report "a directory that cannot be read: no registration is dropped" "$(yes_if test -d "$work33/.git/worktrees/agent-d33")"
+fi
+chmod 755 "$work33/.claude/worktrees/agent-o33/shut"
+
+# a copy is no move: the worktree it was made from is still where git has it
+cp -R "$work33/.claude/worktrees/agent-n33" "$work33/.claude/worktrees/agent-n33-copy"
+add_wt "$work33" e33; rm -rf "${work33:?}/.claude/worktrees/agent-e33"
+stop_with "$hook" "$work33"
+report "a copy of a worktree stays" "$(yes_if has "$work33" n33-copy .git)"
+report "a copy of a worktree does not keep a dead registration" \
+    "$([ ! -e "$work33/.git/worktrees/agent-e33" ] && [ -d "$work33/.git/worktrees/agent-n33" ] && echo 0 || echo 1)"
+
+# a clone, a .git that says nothing, a symlink, the session's own directory
+work21="$tmp/work21"
+make_fixture_repo "$work21" '{"enabled": true}'
+mkdir -p "$work21/.claude/worktrees"
+git clone -q "$work21" "$work21/.claude/worktrees/agent-c21" >/dev/null 2>&1
+unsaved "$work21" c21
+add_orphan "$work21" e21; : > "$work21/.claude/worktrees/agent-e21/.git"
+add_orphan "$work21" r21; printf 'gitdir: %s\n' "$work21/.git/worktrees/gone" > "$work21/.claude/worktrees/agent-r21/.git"
+chmod 000 "$work21/.claude/worktrees/agent-r21/.git"
+mkdir -p "$tmp/target21"; printf 'data\n' > "$tmp/target21/f.txt"
+ln -s "$tmp/target21" "$work21/.claude/worktrees/agent-s21"
+stop_with "$hook" "$work21"
+report "a full clone stays" "$(yes_if has "$work21" c21 unsaved.txt)"
+report "a directory with an empty .git stays" "$(yes_if has "$work21" e21 f.txt)"
+if [ -r "$work21/.claude/worktrees/agent-r21/.git" ]; then
+    echo "SKIP - a .git that cannot be read (this user reads every file)"
+else
+    report "a directory whose .git cannot be read stays" "$(yes_if has "$work21" r21 f.txt)"
+fi
+report "a symlink stays, and what it leads to" "$([ -L "$work21/.claude/worktrees/agent-s21" ] && has "$work21" s21 f.txt && echo 0 || echo 1)"
+for i in c21 e21 s21; do
+    report "agent-$i: the log says why it was kept" "$(yes_if test "$(kept_lines "$work21" "$i")" = 1)"
+done
+add_orphan "$work21" w21
+stop_with "$hook" "$work21/.claude/worktrees/agent-w21"
+report "the directory the session is in stays" "$(yes_if has "$work21" w21 f.txt)"
+mutant m21w 's/^    if wts_holds_cwd "\$1"; then$/    if false; then/'
+stop_with "$tmp/m21w" "$work21/.claude/worktrees/agent-w21"
+report "(mutant) without the look at its own cwd, that directory leaves its place" "$(yes_if in_trash "$work21" w21 f.txt)"
+mutant m21s 's/^\( *\)elif \[ -L "\$1" \]; then$/\1elif false; then/'
+stop_with "$tmp/m21s" "$work21"
+report "(mutant) without the symlink check, the link leaves its place" "$(yes_if in_trash "$work21" s21 f.txt)"
+mutant m21g 's/^\( *\)why="its .git cannot be read"$/\1:/' 's/^\( *\)why="it is a git repository of its own"$/\1:/'
+stop_with "$tmp/m21g" "$work21"
+report "(mutant) with a clone, or a .git that says nothing, not kept, both leave their place" \
+    "$(in_trash "$work21" c21 unsaved.txt && in_trash "$work21" e21 f.txt && echo 0 || echo 1)"
+
+# a newline in a path: the listing leaves such a worktree out and says so, and then nothing is an orphan
+nl='
+'
+whole22="kept: git lists a worktree whose path cannot be read whole; the orphan reaper removes nothing"
+work22="$tmp/work22"
+make_fixture_repo "$work22" '{"enabled": true}'
+add_wt "$work22" "x${nl}y" --lock; add_wt "$work22" b22
+[ -d "$work22/.claude/worktrees/agent-x${nl}y" ] \
+    || git -C "$work22" worktree add -q --lock --detach "$work22/.claude/worktrees/agent-x${nl}y" >/dev/null 2>&1
+unsaved "$work22" "x${nl}y"; rm -f "$work22/.claude/worktrees/agent-x${nl}y/.git"
+stop_with "$hook" "$work22"
+report "a registered worktree with a newline in its name stays" "$(yes_if has "$work22" "x${nl}y" unsaved.txt)"
+report "a registered worktree with a newline in its name: the log says nothing is removed because of it" \
+    "$(yes_if log_has "$work22" "$whole22")"
+# some awks refuse a newline in the path, and the process gate then keeps the directory: that check is off here
+mutant m22 "$no_unread" 's/^    reap_proc_gate "\$1"$/    :/'
+stop_with "$tmp/m22" "$work22"
+report "(mutant) without that check it leaves its place" "$(yes_if in_trash "$work22" "x${nl}y" unsaved.txt)"
+work23="$tmp/work${nl}23"
+make_fixture_repo "$work23" '{"enabled": true}'
+add_wt "$work23" u23 --lock; unsaved "$work23" u23; rm -f "$work23/.claude/worktrees/agent-u23/.git"
+stop_with "$hook" "$work23"
+report "a newline in the repository's own path: its worktree stays" "$(yes_if has "$work23" u23 unsaved.txt)"
+report "a newline in the repository's own path: the log says so" "$(yes_if log_has "$work23" "$whole22")"
+work24="$tmp/work24"
+make_fixture_repo "$work24" '{"enabled": true}'
+add_orphan "$work24" "o${nl}24"
+stop_with "$hook" "$work24"
+report "an orphan with a newline in its name stays or is set aside, whole" \
+    "$(has "$work24" "o${nl}24" f.txt || in_trash "$work24" "o${nl}24" f.txt && echo 0 || echo 1)"
+
+# a git without `worktree list -z`: a registered worktree whose .git is gone is still one git lists
+work22b="$tmp/work22b"
+make_fixture_repo "$work22b" '{"enabled": true}'
+add_wt "$work22b" g22 --lock; add_wt "$work22b" h22; unsaved "$work22b" g22; rm -f "$work22b/.claude/worktrees/agent-g22/.git"
+add_orphan "$work22b" o22
+(PATH="$tmp/bin-nz:$PATH"; stop_with "$hook" "$work22b")
+report "git without -z: a registered worktree without its .git stays" "$(yes_if has "$work22b" g22 unsaved.txt)"
+report "git without -z: a real orphan is still set aside" "$(yes_if in_trash "$work22b" o22 f.txt)"
+
+# git fills an empty directory while the process list is being read
+fill_case() {
+    local w="$tmp/$1"
+    make_fixture_repo "$w" '{"enabled": true}'
+    add_wt "$w" a25; mkdir "$w/.claude/worktrees/agent-f25"
+    printf '#!/bin/bash\ngit -C "%s" worktree add -q --detach "%s" >/dev/null 2>&1\necho unsaved > "%s/unsaved.txt"\nprintf "p%%s\\ncstub\\nn/\\n" "$PPID"\n' \
+        "$w" "$w/.claude/worktrees/agent-f25" "$w/.claude/worktrees/agent-f25" > "$tmp/fill-$1"
+    chmod +x "$tmp/fill-$1"
+    (export REAP_SNAPSHOT_CMD="$tmp/fill-$1"; stop_with "$2" "$w")
+}
+fill_case work25 "$hook"
+report "a directory that became a worktree while the process list was read stays" "$(yes_if has "$tmp/work25" f25 .git)"
+report "a directory that became a worktree while the process list was read keeps its file" \
+    "$(yes_if has "$tmp/work25" f25 unsaved.txt)"
+mutant m25 '/in which git may have made a worktree here$/{
+n
+s/.*/:/
+}'
+fill_case work25m "$tmp/m25"
+report "(mutant) asked only once, it leaves its place" "$(yes_if in_trash "$tmp/work25m" f25 unsaved.txt)"
+
+# ===========================================================================
+# 16. The trash: an orphan is renamed into it or stays; an entry of the reaper's own naming goes after 7 days.
+# ===========================================================================
+now=$(date +%s)
+old=$((now - 8 * 86400)); recent=$((now - 6 * 86400))
+# trash_entry <trash directory> <name>
+trash_entry() { mkdir -p "$1/$2"; printf 'data\n' > "$1/$2/f.txt"; }
+fill_trash() {
+    trash_entry "$1" "agent-old.$old"; trash_entry "$1" "agent-recent.$recent"
+    trash_entry "$1" "notes.$old"; trash_entry "$1" "agent-notes"; trash_entry "$1" "agent-short.123"
+    trash_entry "$1" "agent-tail.$old.keep"
+    ln -s "$tmp/target26" "$1/agent-link.$old"
+}
+trash_entry "$tmp" target26
+work26="$tmp/work26"; trash26="$work26/.claude/worktrees/.trash"
+make_fixture_repo "$work26" '{"enabled": true}'
+printf '.claude/worktrees/\n' > "$work26/.gitignore"
+add_orphan "$work26" o26; fill_trash "$trash26"
+stop_with "$hook" "$work26"
+report "trash: an orphan is renamed into it" "$(yes_if in_trash "$work26" o26 f.txt)"
+report "trash: an entry set aside 8 days ago is deleted" "$([ ! -e "$trash26/agent-old.$old" ] && echo 0 || echo 1)"
+report "trash: one set aside 6 days ago stays" "$(yes_if test -f "$trash26/agent-recent.$recent/f.txt")"
+report "trash: a directory by any other name stays" \
+    "$([ -f "$trash26/notes.$old/f.txt" ] && [ -f "$trash26/agent-notes/f.txt" ] && [ -f "$trash26/agent-short.123/f.txt" ] \
+        && [ -f "$trash26/agent-tail.$old.keep/f.txt" ] && echo 0 || echo 1)"
+report "trash: a symlink stays, and what it leads to" \
+    "$([ -L "$trash26/agent-link.$old" ] && [ -f "$tmp/target26/f.txt" ] && echo 0 || echo 1)"
+report "trash: git status in the main checkout does not show it" \
+    "$([ -z "$(git -C "$work26" status --porcelain --untracked-files=all | grep -F worktrees)" ] && echo 0 || echo 1)"
+report "trash: worktree-sweep.sh status does not show it" \
+    "$([ -z "$(cd "$work26" && REAP_STALE_HOURS=0 "$plugin_root/scripts/worktree-sweep.sh" status 2>&1 | grep -F .trash)" ] && echo 0 || echo 1)"
+stop_with "$hook" "$work26"
+report "trash: what was just set aside is still there after the next stop" "$(yes_if in_trash "$work26" o26 f.txt)"
+add_orphan "$work26" u26; mv "$work26/.claude/.subagentstop.log" "$tmp/log26"; mkdir "$work26/.claude/.subagentstop.log"
+stop_with "$hook" "$work26"
+rmdir "$work26/.claude/.subagentstop.log"; mv "$tmp/log26" "$work26/.claude/.subagentstop.log"
+report "trash: an orphan stays while the log cannot be written" "$(yes_if has "$work26" u26 f.txt)"
+mutant m26d 's/^WTS_TRASH_DAYS=7$/WTS_TRASH_DAYS=5/'
+stop_with "$tmp/m26d" "$work26"
+report "(mutant) with 5 days the 6-day-old entry is deleted" "$([ ! -e "$trash26/agent-recent.$recent" ] && echo 0 || echo 1)"
+mutant m26l 's/^\( *\)\[ -d "\$t" \] && \[ ! -L "\$t" \] || continue$/\1:/'
+stop_with "$tmp/m26l" "$work26"
+report "(mutant) without the symlink check the link is deleted" "$([ ! -L "$trash26/agent-link.$old" ] && echo 0 || echo 1)"
+mutant m26n 's/"\$trash"\/agent-?\*\./"$trash"\/*./'
+stop_with "$tmp/m26n" "$work26"
+report "(mutant) with any name before the time, a person's directory is deleted" "$([ ! -e "$trash26/notes.$old" ] && echo 0 || echo 1)"
+
+work27="$tmp/work27"
+make_fixture_repo "$work27" '{"enabled": true}'
+add_orphan "$work27" o27; fill_trash "$tmp/elsewhere27"
+ln -s "$tmp/elsewhere27" "$work27/.claude/worktrees/.trash"
+stop_with "$hook" "$work27"
+report "trash is a symlink: the orphan stays where it is" "$(yes_if has "$work27" o27 f.txt)"
+report "trash is a symlink: nothing is put or deleted where it leads" \
+    "$([ -f "$tmp/elsewhere27/agent-old.$old/f.txt" ] && [ "$(find "$tmp/elsewhere27" -mindepth 1 -maxdepth 1 | grep -c .)" = 7 ] && echo 0 || echo 1)"
+mutant m27e 's/^\( *\)\[ -d "\$trash" \] && \[ ! -L "\$trash" \] || return 0$/\1:/'
+stop_with "$tmp/m27e" "$work27"
+report "(mutant) emptied through the symlink, the old entry there is deleted" \
+    "$([ ! -e "$tmp/elsewhere27/agent-old.$old" ] && echo 0 || echo 1)"
+mutant m27r 's/^\( *\)if \[ ! -L "\$trash" \] \\$/\1if : \\/'
+stop_with "$tmp/m27r" "$work27"
+report "(mutant) renamed through the symlink, the orphan lands there" "$(yes_if in_trash "$work27" o27 f.txt)"
+
+work28="$tmp/work28"
+make_fixture_repo "$work28" '{"enabled": true}'
+add_orphan "$work28" o28; mkdir "$work28/.claude/worktrees/.trash"; chmod 555 "$work28/.claude/worktrees/.trash"
+if [ -w "$work28/.claude/worktrees/.trash" ]; then
+    echo "SKIP - a rename that fails (this user writes everywhere)"
+else
+    stop_with "$hook" "$work28"
+    report "the rename fails: the orphan stays where it is" "$(yes_if has "$work28" o28 f.txt)"
+    report "the rename fails: the log says so" "$(yes_if test "$(kept_lines "$work28" o28)" = 1)"
+    mutant m28 's/^\( *\)wts_log .*it could not be renamed into.*$/\1rm -rf "$1"/'
+    stop_with "$tmp/m28" "$work28"
+    report "(mutant) with rm -rf as the way out, the orphan is gone" "$([ ! -e "$work28/.claude/worktrees/agent-o28" ] && echo 0 || echo 1)"
+fi
+chmod 755 "$work28/.claude/worktrees/.trash"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-cleanup-agent-worktrees: ok"

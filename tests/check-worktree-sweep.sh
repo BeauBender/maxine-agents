@@ -487,10 +487,10 @@ rm -f "${w14:?}/.git"; backdate "$w14"
 printf 'owner edit\n' >> "$r14/f.txt"; printf 'owner new\n' > "$r14/new.txt"
 main14=$(git -C "$r14" rev-parse HEAD)
 st=$(cd "$r14" && "$sweep" status 2>&1)
-why14="not a complete worktree: copy out anything you need; the stop hook's orphan reaper deletes it once git drops its registration (with worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand)"
-why14l="not a complete worktree and its registration is locked: copy out anything you need, then unlock it with git worktree unlock and this path; the stop hook's orphan reaper then deletes it (with worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand)"
+why14="not a complete worktree: copy out anything you need; the stop hook's orphan reaper deletes it once git drops its registration (with worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand); it first stays 7 days in .trash under worktree.root"
+why14l="not a complete worktree and its registration is locked: copy out anything you need, then unlock it with git worktree unlock and this path; the stop hook's orphan reaper then deletes it (with worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand); it first stays 7 days in .trash under worktree.root"
 printf '%s\n' "$st" | grep -qxF "agent $w14	$why14"
-report "no .git in a stale agent worktree: status says the orphan reaper deletes it" "$?"
+report "no .git in a stale agent worktree: status says what the orphan reaper does with it" "$?"
 out=$(cd "$r14" && "$sweep" run 2>&1)
 report "no .git in a stale agent worktree: run leaves the directory and its file in place" \
     "$([ -f "$w14/work.txt" ] && echo 0 || echo 1)"
@@ -843,6 +843,47 @@ out=$(cd "$r23" && "$sweep" status 2>&1)
 report "status leaves no index.lock in the worktree's admin directory" "$([ ! -e "$i23.lock" ] && echo 0 || echo 1)"
 report "status does not rewrite the index of a worktree with a touched, unchanged file" \
     "$([ "$(cksum < "$i23")" = "$sum23" ] && echo 0 || echo 1)"
+
+# ===========================================================================
+# 24. The sweep's cwd typed in another letter case, on a volume that ignores case: the worktree that holds the cwd is
+#     kept, and a stale clean one is still recognised as the loop's own and removed.
+# ===========================================================================
+: > "$tmp/case-probe"
+if [ -e "$tmp/CASE-PROBE" ]; then
+    r24="$tmp/r24"
+    new_repo "$r24" '{"enabled": true}'
+    w24="$r24/.claude/worktrees"
+    on_branch "$r24" "$w24/agent-own" worktree-agent-own; backdate "$w24/agent-own"
+    on_branch "$r24" "$w24/agent-old" worktree-agent-old; backdate "$w24/agent-old"
+    out=$(cd "$tmp/R24/.claude/worktrees/agent-own" && "$sweep" run 2>&1)
+    report "cwd in another letter case: the stale worktree holding it is kept" "$(yes_if kept "$w24/agent-own" "$r24")"
+    grep -qF "kept: $w24/agent-own — it holds this process's own cwd" "$r24/.claude/.subagentstop.log" 2>/dev/null
+    report "cwd in another letter case: the log says why" "$?"
+    on_branch "$r24" "$w24/agent-old2" worktree-agent-old2; backdate "$w24/agent-old2"
+    out=$(cd "$tmp/R24" && "$sweep" run 2>&1)
+    report "cwd in another letter case: a stale clean agent worktree is removed" "$(yes_if gone "$w24/agent-old2" "$r24")"
+else
+    echo "SKIP - the cwd in another letter case (this volume tells letter case apart)"
+fi
+
+# ===========================================================================
+# 25. The sweep drops the registration of a directory that is gone, but none while a directory under worktree.root was
+#     moved: git would drop that one's too.
+# ===========================================================================
+r25="$tmp/r25"
+new_repo "$r25" '{"enabled": true}'
+w25="$r25/.claude/worktrees"
+on_branch "$r25" "$w25/agent-m25" worktree-agent-m25
+on_branch "$r25" "$w25/agent-g25" worktree-agent-g25
+mv "$w25/agent-m25" "$w25/mine"; rm -rf "${w25:?}/agent-g25"
+out=$(cd "$r25" && "$sweep" run 2>&1)
+report "a moved worktree: its registration is kept" "$(yes_if test -d "$r25/.git/worktrees/agent-m25")"
+grep -qF "registrations not pruned: $w25/mine was moved" "$r25/.claude/.subagentstop.log" 2>/dev/null
+report "a moved worktree: the log says why nothing was pruned" "$?"
+git -C "$r25" worktree repair "$w25/mine" >/dev/null 2>&1
+out=$(cd "$r25" && "$sweep" run 2>&1)
+report "after git worktree repair the moved one is registered and the one that is gone is not" \
+    "$([ -d "$r25/.git/worktrees/agent-m25" ] && [ ! -d "$r25/.git/worktrees/agent-g25" ] && echo 0 || echo 1)"
 
 out=$(cd "$r" && "$sweep" bogus 2>&1)
 rc=$?

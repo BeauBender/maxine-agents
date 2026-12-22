@@ -112,7 +112,5 @@ done <<EOF
 $branches
 EOF
 
-git worktree prune >/dev/null 2>&1 || true
-
 [[ "$deleted" == "0" ]] && echo "no merged local branches to prune"
 exit 0

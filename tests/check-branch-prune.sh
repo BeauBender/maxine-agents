@@ -184,6 +184,13 @@ for gone in gone-up own-unpushed tracked-own; do
     report "prune-local --apply: merged '$gone' (gone upstream / own commits, unpushed) is still deleted" "$([ "$?" -ne 0 ] && echo 0 || echo 1)"
 done
 
+# 4d. The registration of a worktree somebody renamed survives the run: git holds nothing else that knows its index.
+git -C "$work" worktree add -q -b moved-lane "$work/.claude/worktrees/agent-one" 2>/dev/null
+mv "$work/.claude/worktrees/agent-one" "$work/.claude/worktrees/agent-one-moved"
+(cd "$work" && "$prune_local" --apply --no-prune-remote >/dev/null 2>&1)
+git -C "$work" worktree list --porcelain | grep -q '^branch refs/heads/moved-lane$'
+report "prune-local --apply: a renamed worktree keeps its registration" "$?"
+
 # ===========================================================================
 # 5. cleanup-merged-branches.sh: on-switch -- no maxine-agents.json -> exit 0,
 #    zero output, no branch mutation. The hook drains its stdin payload,

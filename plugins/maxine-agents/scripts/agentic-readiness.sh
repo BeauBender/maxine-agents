@@ -178,9 +178,10 @@ fi
 [ "$gate_armed" = "true" ] && no_user_scope=true
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/agentic-readiness.XXXXXX") || exit 2
-# a --trend worktree's directory goes with $scratch, so its registration is pruned too; a SIGKILL leaves both,
-# and the worktree sweep removes that trend-* worktree once stale
-trap 'rm -rf "$scratch"; [ "$do_trend" != "true" ] || git -C "$repo_root" worktree prune >/dev/null 2>&1' EXIT
+# a --trend worktree goes with its own registration, never by `git worktree prune`, which would also drop the one of a
+# worktree somebody moved; a SIGKILL leaves both, and the worktree sweep removes that trend-* worktree once stale
+wt=""
+trap '[ -z "$wt" ] || git -C "$repo_root" worktree remove --force "$wt" >/dev/null 2>&1; rm -rf "$scratch"' EXIT
 
 # =============================================================================
 # --trend: re-score sampled revisions with THIS rubric, one detached
@@ -215,8 +216,8 @@ if [ "$do_trend" = "true" ]; then
         git worktree add --detach -q "$wt" "$rev" >/dev/null 2>&1 || { echo "  (skipped $rev: cannot check out)"; continue; }
         wts_mark "$wt" || true
         out=$("$_ar_self" --repo-root "$wt" --brief 2>/dev/null)
-        git worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"
-        git worktree prune >/dev/null 2>&1
+        git worktree remove --force "$wt" >/dev/null 2>&1 || { rm -rf "$wt"; git worktree remove --force "$wt" >/dev/null 2>&1; }
+        wt=""
         sc=$(printf '%s\n' "$out" | sed -n 's/^\[readiness\] readiness score: \([0-9]*\/[0-9]*\) (\([0-9]*\) %).*/\1 \2/p' | head -1)
         fam=$(printf '%s\n' "$out" | sed -n 's/^\[readiness\] family scores: //p' | head -1)
         when=$(git log -1 --format=%cs "$rev" 2>/dev/null || git log -1 --format=%cd --date=short "$rev" 2>/dev/null)

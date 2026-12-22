@@ -12,15 +12,30 @@
 # wts_save); one process at a time (wts_claim). After lib/config.sh, lib/bounded.sh: wts_init (rc 1 = do nothing),
 # then wts_sweep, wts_status or wts_remove_review_at; the entry script's EXIT trap runs wts_unlock. Consumer reaper: off.
 
-# `git worktree list --porcelain` reports PHYSICAL paths; the repo root as the
-# caller resolved it keeps whatever spelling the caller used (a symlinked
-# /tmp -> /private/tmp on macOS). Every path compared against git's listing
-# is therefore resolved with `cd <p> && pwd -P` first, on both sides.
+# One directory has many spellings (a symlinked /tmp -> /private/tmp, another letter case on a volume that ignores
+# case); git lists the one a worktree was registered under, lsof the kernel's. So a path is compared as text only after
+# wts_real, on both sides. It asks the system's pwd: bash's own `pwd -P` keeps the letter case that was typed.
+WTS_PWD=/bin/pwd
+[ -x "$WTS_PWD" ] || WTS_PWD=$(type -P pwd) || WTS_PWD="pwd"
+
+# wts_real <dir>: its real path; nothing and rc 1 when it cannot be entered.
+wts_real() { (cd "$1" 2>/dev/null && "$WTS_PWD" -P 2>/dev/null); }
+
+# phys_path <path>: its real path, or the path as given when it does not resolve.
 phys_path() {
-    local p="$1" r
-    r=$( (cd "$p" 2>/dev/null && pwd -P) || true)
-    [ -n "$r" ] || r="$p"
-    printf '%s' "$r"
+    local r
+    r=$(wts_real "$1") || r=""
+    printf '%s' "${r:-$1}"
+}
+
+# wts_stat <GNU format> <BSD format> <path>: the numbers asked for, a symlink followed; rc 1 = no answer. GNU stat (-c)
+# first, BSD (-f) second: GNU `stat -f` prints filesystem info to stdout (exit 1), so a BSD-first chain returns junk on
+# Linux.
+wts_stat() {
+    local v
+    v=$(stat -L -c "$1" "$3" 2>/dev/null || stat -L -f "$2" "$3" 2>/dev/null) || return 1
+    case "$v" in (""|*[!0-9:]*) return 1 ;; esac
+    printf '%s\n' "$v"
 }
 
 # The snapshot and every status read run no repository hook, fsmonitor or signing program: a hook's stdout can become
@@ -61,6 +76,61 @@ wts_registry_entry() {
         fi
     done
     return 1
+}
+
+# wts_moved <dir>: rc 0 when the registration its .git file names is in this repository's registry and nothing is left
+# at the path registered there: the directory was moved by hand, or with the whole repository. A copy is no move, and a
+# file that cannot be read may be one. Only the registration's name is taken from it, since after a move of the
+# repository the rest of that path is the old one; a longer rest is a submodule's.
+wts_moved() {
+    local g back
+    [ -f "$1/.git" ] || return 1
+    g=$(cat "$1/.git" 2>/dev/null) || return 0
+    case "$g" in ("gitdir: "*/worktrees/?*) g=${g##*/worktrees/} ;; (*) return 1 ;; esac
+    case "$g" in (*/*) return 1 ;; esac
+    g="$wts_admin/$g"
+    [ -d "$g" ] || return 1
+    back=$(cat "$g/gitdir" 2>/dev/null)
+    case "$back" in (/*|"") ;; (*) back="$g/$back" ;; esac
+    [ ! -e "$back" ]
+}
+
+# The walk of wts_below: every .git below a directory, but not the directory's own, NUL after each. It follows no
+# symlink and goes into no .git and not into the trash. rc 2 = something could not be read.
+# shellcheck disable=SC2016
+WTS_WALK='my ($top, $trash, $first) = @ARGV; my @todo = ($top);
+while (defined(my $d = shift @todo)) {
+    opendir(my $h, $d) or exit 2;
+    for (readdir $h) {
+        my $p = "$d/$_";
+        next if $_ eq "." || $_ eq ".." || $p eq $trash;
+        if ($_ eq ".git") { next if $d eq $top; print "$p\0"; exit 0 if $first; next }
+        lstat $p or exit 2;
+        push @todo, $p if -d _;
+    }
+}'
+# The seconds one run may spend in it, all calls together: an orphan can hold a large node_modules, and a stop waits.
+WTS_LOOK_LEFT=10
+
+# wts_below <dir> <test>: sets WTS_BELOW to the first directory below <dir> that holds a .git and passes <test>, a
+# function, or : for the first of all; rc 1 = none does, rc 2 = the look failed or did not finish.
+wts_below() {
+    local from=$SECONDS rc first=""
+    WTS_BELOW=""
+    [ "$WTS_LOOK_LEFT" -gt 0 ] || return 2
+    [ "$2" != ":" ] || first=1
+    WTS_BELOW=$(
+        devloop_bounded "$WTS_LOOK_LEFT" perl -e "$WTS_WALK" "$1" "$wt_root/.trash" "$first" 2>/dev/null </dev/null | {
+            while IFS= read -r -d '' g; do
+                if "$2" "${g%/.git}"; then printf '%s' "${g%/.git}"; exit 0; fi
+            done
+            exit 1
+        }
+        case "${PIPESTATUS[*]}" in (*" 0") exit 0 ;; ("0 1") exit 1 ;; (*) exit 2 ;; esac
+    )
+    rc=$?
+    WTS_LOOK_LEFT=$((WTS_LOOK_LEFT - SECONDS + from))
+    return "$rc"
 }
 
 # wts_left <admin> <path>: what is not committed yet, untracked files included whatever status.showUntrackedFiles
@@ -178,8 +248,7 @@ reap_live_build_under() {
     local wt="$1" probe_cmd wt_real pids pid cwd found_pid=""
     probe_cmd=$(devloop_config probes.buildProcess "")
     [ -n "$probe_cmd" ] || return 0
-    wt_real=$( (cd "$wt" 2>/dev/null && pwd -P) || true)
-    [ -z "$wt_real" ] && wt_real="$wt"
+    wt_real=$(phys_path "$wt")
 
     pids=$(eval "$probe_cmd" 2>/dev/null)
     for pid in $pids; do
@@ -220,8 +289,8 @@ reap_live_build_under() {
 # One process-table snapshot (`lsof -d cwd -F pcn`), taken lazily before the
 # first removal decision and reused for the rest of the run. The worktree
 # is KEPT when any process outside the caller's own ancestry has its cwd at
-# or under the worktree's physical path (`cd <p> && pwd -P`, compared with
-# lsof's own spelling; equal, or starting with "<path>/"). A snapshot that
+# or under the worktree's real path (wts_real, compared with lsof's own
+# spelling; equal, or starting with "<path>/"). A snapshot that
 # fails, times out, lacks lsof, or does not even list the caller's own pid is
 # "could not tell" = keep, with an audit line. Bounded by a background-and-
 # kill watchdog (stock macOS has no `timeout`). The lsof listing only covers
@@ -302,8 +371,7 @@ reap_proc_gate() {
     local path="$1" wt_real hit nl='
 '
     [ -d "$path" ] || return 0          # nothing on disk for a process to be in
-    wt_real=$( (cd "$path" 2>/dev/null && pwd -P) || true)
-    if [ -z "$wt_real" ]; then
+    if ! wt_real=$(wts_real "$path"); then
         wts_log 'keep: %s — could not tell (path does not resolve); left in place' "$path"
         return 1
     fi
@@ -348,11 +416,7 @@ wts_is_stale() {
     age_secs=$(( now_epoch - tip_epoch ))
     [ "$age_secs" -ge "$threshold_secs" ] || return 1
 
-    # GNU stat (-c) first, BSD (-f) second: GNU `stat -f` prints filesystem
-    # info to stdout (exit 1), so a BSD-first chain returns junk on Linux.
-    mtime_epoch=$(stat -c %Y "$path" 2>/dev/null || stat -f %m "$path" 2>/dev/null || echo "")
-    case "$mtime_epoch" in *[!0-9]*) mtime_epoch="" ;; esac
-    [ -n "$mtime_epoch" ] || return 1
+    mtime_epoch=$(wts_stat %Y %m "$path") || return 1
     age_secs=$(( now_epoch - mtime_epoch ))
     [ "$age_secs" -ge "$threshold_secs" ] || return 1
 
@@ -368,7 +432,7 @@ WTS_LOCAL_ENV=$(git rev-parse --local-env-vars 2>/dev/null | tr '\n' ' ')
 wts_git() { ( unset $WTS_LOCAL_ENV; git "$@" ); }
 
 wts_init() {
-    wts_cwd=$(pwd -P 2>/dev/null) || wts_cwd=""
+    wts_cwd=$(wts_real .) || wts_cwd=""
     repo_root=$(_devloop_repo_root) || return 1
     [ -n "$repo_root" ] || return 1
     cd "$repo_root" || return 1
@@ -393,13 +457,14 @@ wts_init() {
 }
 
 # wts_log <format> [<arg>...]: one dated line in the audit log; the format is this lib's own text and every argument
-# passes through wts_safe.
-wts_log() {
+# passes through wts_safe. wts_logged is the same, with rc 1 when the line could not be written.
+wts_log() { wts_logged "$@" || true; }
+wts_logged() {
     local f="$1" a args=()
     shift
     for a in "$@"; do args[${#args[@]}]=$(wts_safe "$a"); done
     # shellcheck disable=SC2059
-    printf "%s $f\n" "$(date -u +%FT%TZ)" ${args[@]+"${args[@]}"} >> "$audit_log" 2>/dev/null || true
+    printf "%s $f\n" "$(date -u +%FT%TZ)" ${args[@]+"${args[@]}"} >> "$audit_log" 2>/dev/null
 }
 
 wts_off() { [ "$(devloop_config worktree.reaper "plugin")" = "consumer" ]; }
@@ -447,8 +512,10 @@ wts_owned_shape() {
 
 # wts_list: one "<physical-path>\t<head>\t<detached 0|1>" line per worktree git lists, the main one excluded; rc 1 =
 # git lists in neither form. NUL-separated (-z) where git has it, so a newline in a path cannot forge a record; a path
-# holding a newline or a tab cannot be one line of this output and is left out (no loop creation site makes one).
+# holding a newline or a tab cannot be one line of this output, and WTS_UNREAD stands in for it: nothing can have that
+# name, so whoever acts on a listed directory passes over it, and the orphan reaper knows that one was left out.
 # A git older than 2.36 has no -z: its newline listing is read instead, every entry proved against the registry.
+WTS_UNREAD="/dev/null/unread"
 wts_list() {
     local tab nl
     tab=$(printf '\t'); nl=$(printf '\nx'); nl=${nl%x}
@@ -463,9 +530,9 @@ wts_list() {
                     ("")
                         if [ -n "$p" ]; then
                             n=$((n + 1))
-                            case "$p" in
-                                (*"$nl"*|*"$tab"*) ;;
-                                (*) [ "$n" -gt 1 ] && printf '%s%s%s%s%s\n' "$(phys_path "$p")" "$tab" "$h" "$tab" "$d" ;;
+                            [ "$n" -gt 1 ] && case "$p" in
+                                (*"$nl"*|*"$tab"*) printf '%s\n' "$WTS_UNREAD" ;;
+                                (*) printf '%s%s%s%s%s\n' "$(phys_path "$p")" "$tab" "$h" "$tab" "$d" ;;
                             esac
                         fi
                         p=""; h=""; d=0 ;;
@@ -482,8 +549,8 @@ wts_list() {
             n=$((n + 1))
             [ "$n" -gt 1 ] || continue
             p="${line#worktree }"
-            case "$p" in (*"$tab"*) continue ;; esac
-            a=$(wts_admin_of "$p") || continue
+            case "$p" in (*"$tab"*) a="" ;; (*) a=$(wts_registry_entry "$p") || a="" ;; esac
+            [ -n "$a" ] || { printf '%s\n' "$WTS_UNREAD"; continue; }
             h=$(wts_git --git-dir="$a" rev-parse HEAD 2>/dev/null) || h=""
             if wts_git --git-dir="$a" symbolic-ref -q HEAD >/dev/null 2>&1; then d=0; else d=1; fi
             printf '%s%s%s%s%s\n' "$(phys_path "$p")" "$tab" "$h" "$tab" "$d"
@@ -611,6 +678,23 @@ wts_teardown() {
     wts_unlock
 }
 
+# wts_prune: drop the registrations whose directory is gone, but none while a worktree at any depth under worktree.root
+# was moved: git would drop that one too, and with it the only record of the worktree's index and of a detached HEAD.
+# The look goes through every worktree there, so it is made only when git has something to drop.
+wts_prune() {
+    local rc=1
+    [ -n "$(wts_git worktree prune --dry-run 2>&1 </dev/null)" ] || return 0
+    if [ -d "$wt_root" ]; then
+        wts_below "$wt_root" wts_moved; rc=$?
+    fi
+    case "$rc" in
+        (0) wts_log 'registrations not pruned: %s was moved; git worktree repair with that path corrects its registration' \
+            "$WTS_BELOW" ;;
+        (1) wts_git worktree prune 2>/dev/null </dev/null || true ;;
+        (*) wts_log 'registrations not pruned: the look for moved worktrees below %s failed or did not finish' "$wt_root" ;;
+    esac
+}
+
 # wts_sweep: remove every stale loop-owned worktree, then drop registrations whose directory is gone.
 wts_sweep() {
     local p h d a shape
@@ -625,8 +709,96 @@ wts_sweep() {
     done <<EOF
 $WTS_ROWS
 EOF
-    wts_git worktree prune 2>/dev/null </dev/null || true
+    wts_prune
     return 0
+}
+
+# --- the orphan reaper's parts: only the stop hook calls them ----------------
+# wts_may_be_someones <dir>: rc 0, with the reason logged, when something says that a directory git does not list is
+# not the loop's to take away. A .git file that leads nowhere says so too, unless it leads into this repository's own
+# registry: any other path may be this repository's, from before it was moved. Below a directory with no .git any
+# repository says so; below a former worktree of the loop only a moved one, since its own submodules lie there too.
+wts_may_be_someones() {
+    local g why="" look="" nl='
+'
+    case "$nl$WTS_ROWS" in (*"$nl$1/"*) why="git lists a worktree below it" ;; esac
+    if [ -n "$why" ]; then
+        :
+    elif [ -L "$1" ]; then
+        why="it is a symlink"
+    elif [ -d "$1/.git" ]; then
+        why="it is a git repository of its own"
+    elif [ -e "$1/.git" ] || [ -L "$1/.git" ]; then
+        g=""
+        [ ! -f "$1/.git" ] || g=$(cat "$1/.git" 2>/dev/null) || g=""
+        case "$g" in ("gitdir: /"*) g=${g#gitdir: } ;; ("gitdir: "?*) g="$1/${g#gitdir: }" ;; (*) g="" ;; esac
+        if [ -z "$g" ]; then
+            why="its .git cannot be read"
+        elif [ -d "$g" ]; then
+            why="its .git file names a git directory that exists"
+        elif [ "${g%/worktrees/*}" = "$g" ] || [ "$(phys_path "${g%/worktrees/*}")" != "$wts_common" ]; then
+            why="its .git file names a git directory that is gone, outside this repository's own registry"
+        fi
+        [ -n "$why" ] || look=wts_moved
+    else
+        look=:
+    fi
+    if [ -n "$look" ]; then
+        wts_below "$1" "$look"
+        case $? in
+            (0) why="a worktree or a repository lies below it: $WTS_BELOW" ;;
+            (1) ;;
+            (*) why="the look for a worktree or a repository below it failed or did not finish" ;;
+        esac
+    fi
+    [ -n "$why" ] || return 1
+    wts_log 'kept: %s — %s' "$1" "$why"
+}
+
+# wts_vacant <dir>: no process has its cwd inside, this one included (the live-process gate leaves out its ancestors).
+wts_vacant() {
+    if wts_holds_cwd "$1"; then
+        wts_log "kept: %s — it holds this process's own cwd" "$1"
+        return 1
+    fi
+    reap_proc_gate "$1"
+}
+
+# Seven days: someone back from a long weekend still finds what was set aside, and the disk holds one week of it.
+WTS_TRASH_DAYS=7
+
+# wts_set_aside <dir>: rename an orphan to <worktree.root>/.trash/<name>.<epoch seconds>. perl's rename is the bare
+# system call: across volumes it fails, where mv would copy the tree and delete the original. A failure leaves the
+# directory where it is, and so does a log that cannot be written: nothing goes away without a line. The trash ignores
+# itself, for a worktree.root that git does not ignore.
+wts_set_aside() {
+    local trash="$wt_root/.trash" to
+    to="$trash/${1##*/}.$(date +%s)"
+    if [ ! -L "$trash" ] \
+        && { [ -d "$trash" ] || { mkdir "$trash" && printf '*\n' > "$trash/.gitignore"; } 2>/dev/null; } \
+        && wts_logged 'set aside orphan: %s — to %s, deleted after %s days' "$1" "$to" "$WTS_TRASH_DAYS" \
+        && perl -e 'exit(rename($ARGV[0], $ARGV[1]) ? 0 : 1)' "${1:?}" "$to" 2>/dev/null </dev/null; then
+        return 0
+    fi
+    wts_log 'kept: %s — it could not be renamed into %s' "$1" "$trash"
+}
+
+# wts_empty_trash: delete what wts_set_aside renamed more than WTS_TRASH_DAYS ago, going by the time in the name. An
+# entry with any other name, a symlink, one a process is inside, and everything when the trash is a symlink, stay.
+wts_empty_trash() {
+    local trash="$wt_root/.trash" t now
+    [ -d "$trash" ] && [ ! -L "$trash" ] || return 0
+    now=$(date +%s)
+    for t in "$trash"/agent-?*.[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do
+        [ -d "$t" ] && [ ! -L "$t" ] || continue
+        [ $((now - ${t##*.})) -gt $((WTS_TRASH_DAYS * 86400)) ] || continue
+        wts_vacant "$t" || continue
+        if rm -rf "${t:?}" 2>/dev/null; then
+            wts_log 'deleted from the trash: %s' "$t"
+        else
+            wts_log 'kept: %s — it could not be deleted' "$t"
+        fi
+    done
 }
 
 # wts_remove_review_at <sha>: remove the marked review worktrees checked out at that commit, whatever their age.
@@ -655,11 +827,13 @@ wts_why_kept() {
         if e=$(wts_registry_entry "$1") && [ -e "$e/locked" ]; then
             echo "not a complete worktree and its registration is locked: copy out anything you need, then unlock" \
                 "it with git worktree unlock and this path; the stop hook's orphan reaper then deletes it (with" \
-                "worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand)"
+                "worktree.reaper=consumer, or a worktree.root outside the repository, nothing does: remove it by hand);" \
+                "it first stays $WTS_TRASH_DAYS days in .trash under worktree.root"
         else
             echo "not a complete worktree: copy out anything you need; the stop hook's orphan reaper deletes it once" \
                 "git drops its registration (with worktree.reaper=consumer, or a worktree.root outside the" \
-                "repository, nothing does: remove it by hand)"
+                "repository, nothing does: remove it by hand); it first stays $WTS_TRASH_DAYS days in .trash under" \
+                "worktree.root"
         fi
         return 0
     fi
