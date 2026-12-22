@@ -276,6 +276,10 @@ reap_take_snapshot() {
         reap_snap_reason="process snapshot timed out after ${REAP_SNAPSHOT_TIMEOUT}s"
         return 0
     fi
+    if [ "$rc" -gt 128 ]; then               # any other signal: the list may be cut short
+        reap_snap_reason="snapshot command killed (rc=$rc)"
+        return 0
+    fi
     if [ "$rc" -eq 127 ] || [ "$rc" -eq 126 ]; then
         reap_snap_reason="snapshot command not runnable (${REAP_SNAPSHOT_CMD%% *})"
         return 0
@@ -295,7 +299,8 @@ reap_take_snapshot() {
 # proceed; 1 = KEEP (a live process is inside, or we could not tell) -- the
 # audit line is written here.
 reap_proc_gate() {
-    local path="$1" wt_real hit
+    local path="$1" wt_real hit nl='
+'
     [ -d "$path" ] || return 0          # nothing on disk for a process to be in
     wt_real=$( (cd "$path" 2>/dev/null && pwd -P) || true)
     if [ -z "$wt_real" ]; then
@@ -314,7 +319,13 @@ reap_proc_gate() {
             if (index(anc, " " pid " ") > 0) next
             d = substr($0, 2)
             if (d == wt || index(d, wt "/") == 1) { print pid " " cmd; exit }
-        }')
+        }
+        END { print "end" }')
+    # an awk that did not run to its end prints no marker: its silence is no answer
+    case "$nl$hit" in
+        (*"${nl}end") hit="${hit%end}"; hit="${hit%"$nl"}" ;;
+        (*) wts_log 'keep: %s — could not tell (the process list was not read to its end); left in place' "$path"; return 1 ;;
+    esac
     if [ -n "$hit" ]; then
         wts_log 'keep: %s — live process pid=%s (%s) has its cwd inside; left in place' "$path" "${hit%% *}" "${hit#* }"
         return 1

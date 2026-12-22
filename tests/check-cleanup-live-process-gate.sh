@@ -325,6 +325,48 @@ out=$(run_hook "$hook" "$w9" '{"agent_id":"g9"}' REAP_SNAPSHOT_CMD="$longstub")
 report "long listing, the hook's own pid first: worktree removed" "$([ ! -d "$w9/.claude/worktrees/agent-g9" ] && echo 0 || echo 1)"
 
 # ===========================================================================
+# 10. Three ways to read "nobody is inside" from a check that did not finish. Each keeps the worktree, and a copy of the
+#    sweep lib without that one test removes it.
+# ===========================================================================
+mutlib="$tmp/mut10"
+cp -R "$plugin_root" "$mutlib"
+recorded mhook10 "$mutlib/hooks/cleanup-agent-worktrees.sh"
+# unfinished_row <id> <label> <sed-mutation> [VAR=val ...]
+unfinished_row() {
+    id="$1"; label="$2"; mutation="$3"; shift 3
+    new_repo "$tmp/w10$id"
+    add_wt "$tmp/w10$id" "g10$id"
+    wt10="$tmp/w10$id/.claude/worktrees/agent-g10$id"
+    out=$(run_hook "$hook" "$tmp/w10$id" "{\"agent_id\":\"g10$id\"}" "$@")
+    [ -d "$wt10" ] && auditlog "$tmp/w10$id" | grep -q "could not tell"
+    report "$label: worktree KEPT, 'could not tell' logged" "$?"
+    sed "$mutation" "$plugin_root/lib/worktree-sweep.sh" > "$mutlib/lib/worktree-sweep.sh"
+    ! cmp -s "$plugin_root/lib/worktree-sweep.sh" "$mutlib/lib/worktree-sweep.sh"
+    report "$label: the mutation applies" "$?"
+    # shellcheck disable=SC2034 # output captured only to keep it off the log; the row reads the tree
+    out=$(run_hook "$tmp/mhook10" "$tmp/w10$id" "{\"agent_id\":\"g10$id\"}" "$@")
+    report "$label: the mutant removes it" "$([ ! -d "$wt10" ] && echo 0 || echo 1)"
+}
+# an awk that dies on the gate's own call (the only one given wt=) and works for every other
+mkdir -p "$tmp/awkbin"
+cat > "$tmp/awkbin/awk" <<STUB
+#!/bin/bash
+case " \$* " in *" wt="*) exit 2 ;; esac
+exec "$(command -v awk)" "\$@"
+STUB
+chmod +x "$tmp/awkbin/awk"
+unfinished_row a "the gate's awk fails" 's/^\( *\)(\*) wts_log .*process list.*$/\1(*) ;;/' PATH="$tmp/awkbin:$PATH" REAP_SNAPSHOT_CMD="$snapstub"
+for sig in HUP TERM; do
+    printf '#!/bin/bash\nprintf "p%%s\\ncstub\\nn/\\n" "$PPID"\nkill -%s $$\n' "$sig" > "$tmp/snapshot-$sig.sh"
+    chmod +x "$tmp/snapshot-$sig.sh"
+    unfinished_row "$sig" "lsof killed by SIG$sig after it listed the hook" 's/"\$rc" -gt 128/"$rc" -gt 999/' REAP_SNAPSHOT_CMD="$tmp/snapshot-$sig.sh"
+done
+# shellcheck disable=SC2016 # $PPID belongs to the stub
+printf '#!/bin/bash\nprintf "p%%s0\\ncstub\\nn/\\n" "$PPID"\n' > "$tmp/snapshot-longpid.sh"
+chmod +x "$tmp/snapshot-longpid.sh"
+unfinished_row pid "a listing with only a longer pid that starts with the hook's own" 's/(\*"\${nl}p\$\$\${nl}"\*)/(*"${nl}p$$"*)/' REAP_SNAPSHOT_CMD="$tmp/snapshot-longpid.sh"
+
+# ===========================================================================
 # 7. Mutation probe: a copy of the plugin with the gate neutralized turns the
 #    kept cases red (removed instead of kept).
 # ===========================================================================

@@ -59,7 +59,9 @@ case "$crc" in 0|3) ;; *) _pmb_fail closed ;; esac
 merged=$(printf '%s\n' "$closed_rows" | sed -n 's/^M //p' | sort -u)
 closed=$(printf '%s\n' "$closed_rows" | sed -n 's/^U //p' | sort -u)
 
-in_set() { printf '%s\n' "$2" | grep -qxF -- "$1"; }
+# in_set <name> <one name per line> -- matched in the shell, never `printf | grep -q`: grep leaves at the match, and under
+# pipefail a list longer than a pipe holds then reads as "not in it": a branch with an open PR would be deleted
+in_set() { case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac; return 1; }
 
 planned=0; deleted=0
 echo "repo: $slug   default branch: $default_branch   mode: $([[ $apply == 1 ]] && echo APPLY || echo dry-run)"

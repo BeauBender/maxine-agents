@@ -327,6 +327,21 @@ git -C "$work8" remote set-url origin "$tmp/not-a-url.git"
 : > "$gh8_log"
 out=$(p8)
 case "$out" in *"repo: upstream-owner/proj"*) report "prune-merged-branches: no origin slug -> gh's own resolution (unchanged)" 0 ;; *) report "prune-merged-branches: expected the gh fallback (got: $out)" 1 ;; esac
+# more branch names than a pipe holds, the wanted one first: a search that leaves at its match breaks the pipe it reads
+# from, pipefail makes that a miss, and a missed open PR deletes its branch. a-reused is first of the open names and last
+# of the merged ones; 1-done is first of the merged ones
+jq -n -c '("w" * 150) as $w | def pr($n; $ref; $st; $mat): {number: $n, title: "t", body: null, state: $st, merged_at: $mat, user: {login: "bot"}, head: {ref: $ref, sha: "a", user: {login: "o"}, repo: {full_name: "o/r"}}, base: {ref: "main", sha: "d", repo: {full_name: "o/r"}}, created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:00Z"};
+    def open($n; $ref): pr($n; $ref; "open"; null); def merged($n; $ref): pr($n; $ref; "closed"; "2026-10-01T00:00:00Z");
+    [open(1; "a-reused"), merged(2; "a-reused"), merged(3; "1-done"), (range(10; 810) | open(.; "\($w)\(.)"), merged(. + 1000; "5\($w)\(.)"))]' > "$tmp/gh8-long.json"
+printf 'main\na-reused\n1-done\n' > "$tmp/gh8-long-branches.txt"
+# p8_long <script> -- its --apply over those lists; the calls land in $gh8_log
+p8_long() { : > "$gh8_log"; (cd "$work8" && FAKE_BR_FILE="$tmp/gh8-long-branches.txt" FAKE_GH_PULLS="$tmp/gh8-long.json" FAKE_GH_LOG="$gh8_log" PATH="$gh8:$PATH" "$1" --apply 2>&1); }
+out=$(p8_long "$prune_remote"); rc=$?
+{ [ "$rc" -eq 0 ] && ! grep -q 'DELETE.*a-reused' "$gh8_log"; }; report "prune-merged-branches: a branch with an open PR is kept when the open list is longer than a pipe holds (rc $rc)" $?
+grep -q 'DELETE.*1-done' "$gh8_log"; report "prune-merged-branches: a merged branch is still found in a merged list that long" $?
+mut8="$tmp/mut8"; cp -R "$plugin_root" "$mut8"
+sed "s/^in_set() .*/in_set() { printf '%s\\\\n' \"\$2\" | grep -qxF -- \"\$1\"; }/" "$prune_remote" > "$mut8/scripts/prune-merged-branches.sh"
+! cmp -s "$prune_remote" "$mut8/scripts/prune-merged-branches.sh" && out=$(p8_long "$mut8/scripts/prune-merged-branches.sh") && grep -q 'DELETE.*a-reused' "$gh8_log"; report "prune-merged-branches: a mutant that searches through a pipe deletes the branch with the open PR" $?
 fi
 
 if [ "$fail" -eq 0 ]; then

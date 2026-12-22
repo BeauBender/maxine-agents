@@ -953,7 +953,9 @@ sub api_cmd {
 }
 
 # state a single pass cannot follow: give up on tracking variables rather than guess
-$VARS_OFF = 1 if $SRC =~ /\(\(|\$\[|(^|[\s;&|(])(let|trap|function)\s|[A-Za-z_][A-Za-z0-9_:.-]*\s*\(\s*\)|(^|[\s;&|(])(declare|typeset|local)\s+-[A-Za-z]*n/;
+# (the `name ()` alternative enters a word only at its start and gives none of it back: tried again from each letter,
+# one very long word takes the square of its length, and a guard that runs out of time lets the command run)
+$VARS_OFF = 1 if $SRC =~ /\(\(|\$\[|(^|[\s;&|(])(let|trap|function)\s|(?<![A-Za-z0-9_:.-])[0-9:.-]*[A-Za-z_][A-Za-z0-9_:.-]*+\s*\(\s*\)|(^|[\s;&|(])(declare|typeset|local)\s+-[A-Za-z]*n/;
 $VARS_OFF = 1 if $SRC =~ /(^|[\s;&|(])eval\s+[^;&|]*\$/;
 $POISON{$1} = 1 while $SRC =~ /\$\{([A-Za-z_][A-Za-z0-9_]*):?=/g;
 $POISON{$1} = 1 while $SRC =~ /([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=\(/g;   # array assignments

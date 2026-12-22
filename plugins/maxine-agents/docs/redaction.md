@@ -278,3 +278,9 @@ Test seams, not config keys: `MAXINE_AGENTS_REDACT_HOME` (the state directory), 
 the machine token) and is used only when it is an absolute path.
 `tests/lib/hermetic-git.sh` pins all three and writes an empty extras file there, so no check reads
 the operator's cache or reaches the real API.
+
+A command over 1 KB must be judged within 20 seconds (`MAXINE_AGENTS_REDACT_SECONDS`, 1 to 19, shortens that and
+never lengthens it) and is refused when it is not. Then put the long text in a file (`gh api -F body=@<file>`,
+`--body-file <file>`, `git commit -F <file>`) or split a command that makes many gh writes, and run it again.
+`MAXINE_AGENTS_REDACT_INNER` is internal: the guard sets it for its own second run, and set from outside it removes the
+time limit.

@@ -29,7 +29,7 @@ set -uo pipefail
 # cannot read ($(...), $VAR, a pipe or `-` on stdin, a missing file, --fill), a binary file, git
 # redirected by -c alias.*/remote.*/url.*/..., --git-dir/--work-tree or GIT_DIR-like variables, a
 # dynamic command word, xargs/find/parallel running gh or git, an unresolvable directory, a
-# private-repository list never fetched. And always on an unreadable payload or a missing perl.
+# private-repository list never fetched. And always on an unreadable payload, a missing perl, or a time-out.
 
 _gr_dir=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
@@ -57,20 +57,25 @@ _gr_unevaluable() { # _gr_unevaluable <step>
     exit 2
 }
 
+# Each text below is matched in the shell, never `printf | grep -q`: grep leaves at the match, and under pipefail the
+# printf still writing a long command then reads as "not found", which lets the command through. Raw text is matched under
+# LC_ALL=C, in a subshell so that nothing else sees it: in a UTF-8 locale a byte that is not valid UTF-8 hides a match.
 _gr_words='(^|[^A-Za-z0-9_.-])(gh|git)([^A-Za-z0-9_.-]|$)'
+_gr_verbs='(^|[^A-Za-z0-9_-])(commit|push|issue|pr|api|release|gist|repo|label)([^A-Za-z0-9_-]|$)'
+_gr_target='(^|[[:space:]])(-R|--repo)|GH_REPO|GIT_|repos/|://|git@|github\.com|pushurl|insteadof|--git-dir|--work-tree'
 cmd=$(_devloop_getpath "$payload" tool_input.command 2>/dev/null) || cmd=""
 if [ -z "$cmd" ]; then
-    printf '%s' "$payload" | grep -qE "$_gr_words" && _gr_unevaluable "read tool_input.command"
+    (LC_ALL=C; [[ "$payload" =~ $_gr_words ]]) && _gr_unevaluable "read tool_input.command"
     exit 0
 fi
 # The pre-filter is a superset of what the reader can find: quotes and backslashes removed first
 # (bash runs `g""h`, `g\it` as gh, git), and any $'...' / $"..." or an expansion near a gh/git
 # verb (a command word built at run time) goes to the reader too.
 _gr_bare=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
-if ! printf '%s' "$_gr_bare" | grep -qE "$_gr_words"; then
+if ! [[ "$_gr_bare" =~ $_gr_words ]]; then
     case "$cmd" in
         *"\$'"*|*'$"'*) ;;
-        *'$'*) printf '%s' "$cmd" | grep -qE '(^|[^A-Za-z0-9_-])(commit|push|issue|pr|api|release|gist|repo|label)([^A-Za-z0-9_-]|$)' || exit 0 ;;
+        *'$'*) (LC_ALL=C; [[ "$cmd" =~ $_gr_verbs ]]) || exit 0 ;;
         *) exit 0 ;;
     esac
 fi
@@ -82,6 +87,24 @@ pcwd=$(_devloop_getpath "$payload" cwd 2>/dev/null) || pcwd=""
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-guard-redact.XXXXXX") || _gr_unevaluable "create a scratch dir"
 trap 'rm -rf "${tmp:?}"' EXIT
 mkdir -p "$tmp/t" || _gr_unevaluable "create a scratch dir"
+
+# A hook that runs out of time lets the command run, so a command over 1 KB (room for 200 tiny gh writes, each judged on
+# its own) is judged by a second run of this hook in a time box; a marker set from outside means one run and no box. The
+# scratch dir of a second run that is killed goes with ours.
+if [ "${#cmd}" -gt 1024 ] && [ -z "${MAXINE_AGENTS_REDACT_INNER:-}" ]; then
+    case "${MAXINE_AGENTS_REDACT_SECONDS:-}" in [1-9]|1[0-9]) secs="$MAXINE_AGENTS_REDACT_SECONDS" ;; *) secs=20 ;; esac
+    printf '%s' "$payload" > "$tmp/payload" \
+        && MAXINE_AGENTS_REDACT_INNER=1 TMPDIR="$tmp" devloop_bounded "$secs" /bin/bash "$_gr_dir/${0##*/}" < "$tmp/payload" 2> "$tmp/err"
+    rc=$?
+    # for any other end only the code is told: the last words of a run that broke can hold private text (a path the shell
+    # expanded, the deny-list in a perl error)
+    case "$rc" in
+        0|2) cat "$tmp/err" >&2; exit "$rc" ;;   # stderr-ok: the block text of an exit 2; an exit 0 has only what a run without the box prints itself
+        124) why="not judged within $secs s" ;;
+        *) why="whose judging ended with exit code $rc" ;;
+    esac
+    _gr_unevaluable "a long command, $why; put long text in a file: gh api -F body=@<file>, gh ... --body-file <file>, git commit -F <file>"
+fi
 
 start="$pcwd"; skip=0
 # with CDPATH set, a relative leading cd may go elsewhere: let the reader judge it (unresolvable)
@@ -277,8 +300,9 @@ EOF
 # repositories: the command names no other target, and every directory it may run in is
 # resolved and has only private remotes (or none).
 _gr_soft_ok() {
-    local d f="$tmp/soft-targets"
-    printf '%s' "$cmd" | grep -qiE -- '(^|[[:space:]])(-R|--repo)|GH_REPO|GIT_|repos/|://|git@|github\.com|pushurl|insteadof|--git-dir|--work-tree' && return 1
+    local d f="$tmp/soft-targets" named
+    shopt -s nocasematch; (LC_ALL=C; [[ "$cmd" =~ $_gr_target ]]); named=$?; shopt -u nocasematch
+    [ "$named" -ne 0 ] || return 1
     while IFS= read -r d; do
         [ -n "$d" ] || continue
         [ "$d" = "?" ] && return 1

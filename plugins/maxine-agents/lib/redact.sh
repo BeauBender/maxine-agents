@@ -130,14 +130,17 @@ EOF
     fi
     old=$(cat "$st/private-repos.txt" 2>/dev/null)
     if [ "$ok" -eq 1 ]; then
+        # from the first write on, a refresh that is cut leaves half a new list: with no record of a try and the stamp
+        # written last, the next command does it again
+        rm -f "$st/private-repos.tried"
         if [ -n "$new" ] || [ -z "$old" ]; then
             _redact_put "$st/private-repos.txt" "$(printf '%s\n' "$new" | grep -v '^$' | sort -u)
 " || return 0
         fi
+        _redact_paths "$st"
         # an empty answer never empties a list we had; the fetch itself still answered
         _redact_put "$st/private-repos.at" "$now
 " || true
-        _redact_paths "$st"
     elif [ -n "$new" ]; then
         # a partial failure only ever ADDS: the union keeps every name the last list had
         _redact_put "$st/private-repos.txt" "$(printf '%s\n%s\n' "$old" "$new" | grep -v '^$' | sort -u)
@@ -204,13 +207,17 @@ _redact_extras() {
 # _redact_listed_private <slug> -- rc 0 when the cached list (or a repo: extra) names <slug>.
 # Only a github.com host is dropped: `other.host/o/r` is never the listed `o/r`.
 _redact_listed_private() {
-    local s st
+    local s st list nl='
+'
     s=$(_redact_lower "$1")
     s="${s#github.com/}"
     st=$(_redact_state)
     case "$s" in */*/*) ;; *)
-        if [ -f "$st/private-repos.txt" ] && tr 'A-Z' 'a-z' < "$st/private-repos.txt" | grep -qxF -- "$s"; then
-            return 0
+        # matched in the shell, never `tr | grep -q`: grep leaves at the match, and under a caller's pipefail a list
+        # longer than a pipe holds then reads as "not listed"
+        if [ -f "$st/private-repos.txt" ]; then
+            list=$(tr 'A-Z' 'a-z' < "$st/private-repos.txt")
+            case "$nl$list$nl" in *"$nl$s$nl"*) return 0 ;; esac
         fi
         ;;
     esac
