@@ -29,8 +29,28 @@ report() {
     else
         fail=$((fail + 1))
         echo "FAIL - $1" >&2
+        [ ! -f "$tmp/last-run" ] || sed 's/^/    /' "$tmp/last-run" >&2
     fi
 }
+# recorded <name> <command>: writes $tmp/<name>, which runs the command and keeps what it saw (exit code, output, the
+# repository's sweep log) in $tmp/last-run, printed by a failing row.
+recorded() {
+    cat > "$tmp/$1" <<WRAPEOF
+#!/bin/bash
+log="\$(cd "\$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd -P)/.claude/.subagentstop.log"
+f="$tmp/run.\$\$"
+"$2" "\$@" > "\$f.out" 2> "\$f.err"
+rc=\$?
+cat "\$f.out"
+cat "\$f.err" >&2
+{ echo "last run: ${2##*/} \$* (exit \$rc)"; echo "output:"; cat "\$f.out" "\$f.err"; echo "log:"; tail -n 20 "\$log" 2>/dev/null; } > "\$f"
+mv "\$f" "$tmp/last-run"
+exit "\$rc"
+WRAPEOF
+    chmod +x "$tmp/$1"
+}
+recorded sweep "$sweep"; sweep="$tmp/sweep"
+recorded hook "$hook"; hook="$tmp/hook"
 gone() { [ ! -d "$1" ] && ! git -C "$2" worktree list --porcelain | grep -qxF "worktree $1"; }
 kept() { [ -d "$1" ] && git -C "$2" worktree list --porcelain | grep -qxF "worktree $1"; }
 yes_if() { if "$@"; then echo 0; else echo 1; fi; }

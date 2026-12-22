@@ -248,7 +248,8 @@ reap_ancestry() {
 reap_take_snapshot() {
     reap_snap_state="fail"
     reap_snap_ancestors=$(reap_ancestry)
-    local f lpid wdpid rc
+    local f lpid wdpid rc nl='
+'
     f=$(mktemp "${TMPDIR:-/tmp}/devloop-reap-snap.XXXXXX" 2>/dev/null) || {
         reap_snap_reason="no temp file for the snapshot"
         return 0
@@ -280,12 +281,13 @@ reap_take_snapshot() {
         return 0
     fi
     # lsof exits 1 for harmless per-process warnings; trust the listing only
-    # if it is a real one: it must list the caller's own pid.
-    if ! printf '%s\n' "$reap_snap_rows" | grep -qx "p$$"; then
-        reap_snap_reason="process snapshot unusable (hook's own pid not listed, rc=$rc)"
-        return 0
-    fi
-    reap_snap_state="ok"
+    # if it is a real one: it must list the caller's own pid. Matched in the
+    # shell, never `printf | grep -q`: grep leaves at the match, and under the
+    # callers' pipefail the printf still writing then reads as "not listed".
+    case "$nl$reap_snap_rows$nl" in
+        (*"${nl}p$$${nl}"*) reap_snap_state="ok" ;;
+        (*) reap_snap_reason="process snapshot unusable (hook's own pid not listed, rc=$rc)" ;;
+    esac
     return 0
 }
 

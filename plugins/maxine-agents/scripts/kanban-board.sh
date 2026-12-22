@@ -401,7 +401,7 @@ if [ "$SOURCE" = "issues" ]; then
         | while IFS= read -r lc; do _issues_label_value "$lc" id | head -1; done)"
 fi
 
-TMPFILE="$(mktemp "${TMPDIR:-/tmp}/kanban-board-XXXXXX.html")"
+TMPFILE="$(mktemp "${TMPDIR:-/tmp}/kanban-board-XXXXXX")"
 
 {
 cat << 'HTMLHEAD'

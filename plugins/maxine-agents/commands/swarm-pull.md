@@ -251,16 +251,15 @@ Loop until the queue is empty and no lanes are active. Each pass:
    group stopped and ends the drain with `14`, naming the lane it had taken:
    run `merge-queue.sh status`, check that lane, re-`add` it. On every way
    out but a SIGKILL the parked lanes go back in the queue; one that cannot
-   is named on the last line, with the exit the drain was ending with, and
-   the drain exits `14`: re-`add` that lane, then handle that exit's lane
-   from the output above as its row below says. Whatever the exit, each
+   is named on the last line, which ends `ending-exit=<n>` (the exit the
+   drain was ending with), and the drain exits `14`: re-`add` that lane, then
+   act on `<n>`'s row below as well as on `14`'s. Whatever the exit, each
    `merged <card>` line in its output is a lane that merged: log its spend
-   as in the `0` row. A signal (`129`/`130`/`143`)
-   to the drain's pid stops its wait at once, or TERMs the running
-   `process-one` (and stops it whole 10 s later; a signal to its whole
-   process group, or a SIGKILL, stops the run at once); re-`add` the lane
-   it left `merging`, as after a stopped `process-one`. Dispatch on its
-   exit code exactly as on a single `process-one`'s:
+   as in the `0` row. A signal (`129`/`130`/`143`) to the drain's pid stops
+   its wait at once, or TERMs the running `process-one` (and stops it whole
+   10 s later; a signal to its whole process group, or a SIGKILL, stops the
+   run at once); re-`add` the lane it left `merging`, as after a stopped
+   `process-one`. Dispatch on its exit code as on a single `process-one`'s:
    `0` → each lane the summary names merged, log `model-telemetry.sh spend`, one row per spawn with its role
    (`implement`, `review`, `rework`, `plumbing`);
    `21` (DRAIN BOUND — the bound passed between two runs or during the
@@ -320,8 +319,8 @@ Loop until the queue is empty and no lanes are active. Each pass:
    build on, the queue prefers the first queued lane whose files do not
    overlap that lane's (for C-family sources, the quoted headers they
    include count as files); it looks at the head and the next nine lanes,
-   skips lanes already waiting on CI, and stops comparing past a budget of
-   10000 file pairs; when all overlap, the head goes first, as before;
+   skips a lane waiting on CI unless its tip has moved (rework), and stops
+   comparing past 10000 file pairs; when all overlap, the head goes first;
    `18` (CI RED — a check on the PR head failed; the message names it; lane
    `rework`) → when the named check covers the lane's change, back through
    rework as for `11`; when it cannot have (a stack-wide outage, an
@@ -340,7 +339,8 @@ Loop until the queue is empty and no lanes are active. Each pass:
    default branch's tree, run the gate on it, and finish the card by hand
    with `ship-finish.sh <pr> <ID>` only once it is green;
    `12`/`13` (a single `process-one` only: the drain exits `0` on an empty
-   queue and waits out a held lock) → nothing to drain this pass.
+   queue and waits out a held lock) → nothing to drain this pass. An `add`
+   that exits `13` (queue file locked for 10 s) changed nothing: run it again.
 3. **Probe every wait.** `agent-liveness.sh scan`; dispatch per line
    exactly as orchestrate's "Waiting on an implementer" section and
    `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/dead-wait.md` (quiet → one

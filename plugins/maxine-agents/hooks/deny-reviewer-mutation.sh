@@ -26,7 +26,8 @@ set -uo pipefail
 #         file-card.sh, file-friction.sh, merge-queue.sh, promote-card.sh,
 #         kanban-recovery.sh, swarm-lane.sh set/clear, receipt.sh
 #         build/attach/file-sample, readiness-apply.sh, adopt-apply.sh,
-#         init-generate.sh
+#         init-generate.sh. Each script a line names needs its own read-only
+#         verb; a name is seen through quotes, backslashes and capitals.
 #   files sed -i / perl -i; cp mv rm mkdir touch chmod chown ln install
 #         patch truncate tee rsync with a target outside a scratch location;
 #         a > or >> redirect whose target is outside a scratch location
@@ -38,10 +39,11 @@ set -uo pipefail
 #         /dev/stderr, /dev/fd/N, and only as a > or >> redirect target, a tee
 #         argument or a <> target (writing INTO the device is harmless). A `..`
 #         segment in a path is never scratch, however it is quoted or escaped
-#         ('..', \.\.). Fd-numbered and &> redirects (2>, 2>>, 2>|, &>) are
-#         checked like >; a digit that does not start a word (awk '$2>0',
-#         $((1>0))) is no fd. A verb behind env/sudo/nice/command/nohup/time
-#         is seen, path-spelled or not. EVERY non-flag argument of every file
+#         ('..', \.\.), nor is one a brace list can make (/tmp/{a,../x}).
+#         Fd-numbered and &> redirects (2>, 2>>, 2>|, &>) and >&file (not
+#         2>&1, >&2, 2>&-) are checked like >; a digit that does not start a
+#         word (awk '$2>0', $((1>0))) is no fd. A verb behind env/sudo/nice/
+#         command/nohup/time is seen, path-spelled or not. EVERY non-flag argument of every file
 #         verb is judged, sources included (a link or cp -s makes a source a
 #         write path); only a redirect word in the argument list (2>/dev/null,
 #         >f, < f) is skipped, because the redirect scan checks its > target
@@ -55,10 +57,14 @@ set -uo pipefail
 #   the read-before-run rule in review-contract.md. Likewise invisible: sh -c /
 #   bash -c strings, xargs, find -delete, unlink, shred, mknod and interpreter
 #   one-liners (python3 -c, perl -e); read-before-run stays the main defence.
+#   So is a name or a path the shell builds by expansion: $X-queue.sh,
+#   merge-queue.s?, merge-queu{e,}.sh, merge$'\x2d'queue.sh, /tmp/$X/f; >&2x,
+#   >&$f and >&" x"; a path after a quoted ; & or | (rm '/tmp/a;b/../../x'); a
+#   name with \.sh when any quote is on the line: echo 'a'; merge-queue\.sh drain.
 # ALLOWED: everything else -- git diff/log/show/status/blame/grep/worktree
 #   list, gh pr view/diff/checks/list, gh api GET, test runners, linters,
-#   risk-tier.sh classify, receipt.sh digest, verify-merged.sh, and any
-#   write into scratch.
+#   risk-tier.sh classify, receipt.sh digest, verify-merged.sh, any write
+#   into scratch, and a line that names a loop script but only reads.
 
 # Builtins only up to the agent check: this runs on every Bash call of every session. Every
 # agent_type key is tried, so a nested one can only make the guard act, never stand it down.
@@ -135,23 +141,127 @@ if [[ "$norm" =~ ${ghpfx}api([[:space:]]|$) ]]; then
     fi
 fi
 
+_drm_unquote() { # sets _drm_u to <string> without ' " and backslash, and without the $ of $'...' and $"..."
+    local sq="'" dq='"' bs='\'
+    _drm_u="${1//\$"$sq"/}"; _drm_u="${_drm_u//\$"$dq"/}"
+    _drm_u="${_drm_u//"$sq"/}"; _drm_u="${_drm_u//"$dq"/}"; _drm_u="${_drm_u//"$bs"/}"
+}
+
+# --- lines that only read ---------------------------------------------------------
+# rc 0 iff every command of <line> is a plain reader with literal arguments: no write, assignment, expansion or
+# glob, in bash or in zsh. A line it cannot follow to its end is rc 1. No here-document or here-string: bash 3.2
+# puts them in a temp file, and a full disk would then skip the check. Limit: a reviewer who sets up a program
+# in one call and runs it in another is not stopped here.
+_drm_only_reads() { # <line>
+    local LC_ALL=C s="$1" st=o w='' q=0 quoted='' first=1 i=0 c p words
+    words=()
+    [ "${#s}" -le 2000 ] || return 1
+    case "$s" in (*[!$'\t\n'\ -~]*) return 1 ;; esac
+    for p in 'T=$(mktemp -d) && export TMPDIR=$T && ' 'T=$(mktemp -d) && export TMPDIR="$T" && '; do
+        case "$s" in ("$p"*) s="${s#"$p"}"; break ;; esac
+    done
+    # st: o outside quotes, s in single quotes, d in double quotes. w: the word so far; q: 1 once it had a quote.
+    while :; do
+        c="${s:i:1}"; i=$((i + 1))
+        case "$st$c" in
+            (s|d) return 1 ;;   # the line ends inside a quote
+            ("s'"|'d"') st=o ;;
+            (d[\$\`\\!]) return 1 ;;
+            (s*|d*) w="$w$c" ;;
+            ("o'") st=s; q=1 ;;
+            ('o"') st=d; q=1 ;;
+            (o[a-zA-Z0-9_./:,@%+-]) w="$w$c" ;;
+            # Both still expand after an empty quote, and ~ after = or : too.
+            (o=) [ -n "$w" ] || return 1; w="$w$c" ;;
+            (o~) case "$w" in (""|*[=:]) return 1 ;; esac; w="$w$c" ;;
+            (o\>)
+                [ "$q" = 0 ] || return 1
+                for p in '2>&1' '2>/dev/null' '>/dev/null' ''; do
+                    case "$w${s:i-1}" in ("$p"|"$p"[$' \t\n;|&']*) break ;; esac
+                done
+                [ -n "$p" ] || return 1
+                i=$((i - 1 + ${#p} - ${#w})); w='' ;;
+            (o|o[$' \t\n;|&'])
+                if [ "$w$q" != 0 ]; then words[${#quoted}]="$w"; quoted="$quoted$q"; w=''; q=0; fi
+                case "$c" in
+                    (' '|$'\t') continue ;;
+                    (\&) [ "${s:i:1}" = \& ] || return 1; i=$((i + 1)) ;;
+                    (\|) [ "${s:i:1}" != \| ] || i=$((i + 1)) ;;
+                esac
+                [ -n "$quoted" ] || return 1
+                _drm_reader "$first" "$quoted" "${words[@]}" || return 1
+                [ -n "$c" ] || return 0
+                first=0; quoted=''; words=() ;;
+            (*) return 1 ;;
+        esac
+    done
+}
+
+_drm_reader() { # <1 for the line's first command> <one digit per word, 1 if quoted> <word>...: rc 0 iff it only reads
+    local first="$1" quoted="$2" verb="$3" a re
+    shift 3
+    [ "${quoted:0:1}" = 0 ] || return 1
+    case "$verb" in
+        (cat|head|tail|wc|ls|echo) ;;
+        (cd) [ "$first" = 1 ] && [ $# -eq 1 ] || return 1 ;;
+        (diff) for a; do case "$a" in (-o*) return 1 ;; esac; done ;;
+        (grep)
+            for a; do case "$a" in
+                (--|--include=*|--exclude=*|--exclude-dir=*|--count|--line-number|--color=never) ;;
+                (--*) return 1 ;;
+            esac; done ;;
+        (sed)
+            a=$'([0-9]+|[$]|/[^][/\\\n]+/)'; re="(${a}(,${a})?)?p"; re="^${re}(;${re})*\$"
+            [ "${1:-}" = -n ] && [[ "${2:-}" =~ $re ]] || return 1
+            shift 2
+            for a; do case "$a" in (-*) return 1 ;; esac; done ;;
+        (awk)
+            case "${1:-}" in
+                (-F) case "${2:--}" in (-*) return 1 ;; esac; shift 2 ;;
+                (-F*) shift ;;
+            esac
+            [ "${quoted:${#quoted}-$#:1}" = 1 ] || return 1   # the program is quoted
+            a="${1//||/ }"; a="${a//>=/ }"
+            case "$a" in (-*|*[\|\>@]*|*system*|*getline*|*ENVIRON*) return 1 ;; esac
+            shift
+            for a; do case "$a" in (-*|*=*) return 1 ;; esac; done ;;
+        (git)
+            case "${1:-}" in (-C) [ $# -ge 2 ] || return 1; shift 2 ;; (--no-pager) shift ;; esac
+            verb="${1:-}"
+            case "$verb" in (diff|show|log|blame|grep) ;; (*) return 1 ;; esac
+            for a; do case "$a" in
+                (--oneline) ;;
+                (--o*|--ext*|--exec*|--textc*|--no-index|-O*) return 1 ;;
+                (-[!-]*O*) [ "$verb" != grep ] || return 1 ;;
+            esac; done
+            # A script given to git diff stands after `--`: before it, git guesses between a revision and a path.
+            [ "$verb" != diff ] || case " $* " in (*' -- '*) ;; (*.sh*) return 1 ;; esac ;;
+        (*.sh) [[ "${verb##*/} ${1:-}" =~ ^$readre ]] || return 1 ;;
+        (*) return 1 ;;
+    esac
+}
+
 # --- loop planes (kanban, claims, finalize) -------------------------------------
 # Anchored at a name boundary: the selftest a reviewer runs to PROVE a finding
 # (tests/check-merge-queue.sh, check-receipt.sh, check-kanban-recovery.sh ...)
 # ends in a guarded script's name and must not read as an invocation of it.
-# Reading a guarded script itself is the Read tool's job (cat/grep on its path
-# still trips this; the deny message says so).
+# A line that names guarded scripts is refused unless each has one of its own read-only verbs or the line only reads.
 loopre='(^|[^A-Za-z0-9_-])(kanban|claim-card|ship-finish|escalate-card|file-card|file-friction|merge-queue|promote-card|kanban-recovery|kanban-groom|kanban-backfill-issues|readiness-apply|adopt-apply|init-generate|swarm-lane|receipt)\.sh'
-if [[ "$norm" =~ $loopre ]]; then
+readre='(kanban\.sh[[:space:]]+(show|gate-status|list|audit)|claim-card\.sh[[:space:]]+(check|list|ready)|swarm-lane\.sh[[:space:]]+(get|list|active|stalled|recover)|receipt\.sh[[:space:]]+(digest|sample))([[:space:];&|)]|$)'
+_drm_named=0
+# Two copies of the line are searched, in lower case (a Mac volume finds Merge-Queue.sh): one with a space for each quote
+# and backslash (bash -c'merge-queue.sh drain'), one with them and the joined lines taken out, as the shell reads a split
+# name. There `\.sh` stays no name on a line that holds a quote: grep 'merge-queue\.sh' is a pattern. `left` is both
+# without the names that have a read-only verb.
+rest=$(printf '%s' "$norm" | LC_ALL=C tr "'\"\\\\A-Z" '   a-z') &&
+    rest="$rest;"$(printf '%s' "$cmd" | LC_ALL=C tr '\nA-Z' '\001a-z' | LC_ALL=C sed -E -e $'s/\\\\\001//g' -e $'y/\001/;/' \
+        -e "/['\"]/s/\\\\[.]sh/,sh/g" -e "s/[$](['\"])/\\1/g; s/['\"\\\\]//g") &&
+    left=$(printf '%s' "$rest" | LC_ALL=C sed -E "s/$readre/ \\6/g") ||
+    deny "tr or sed failed, so the line could not be searched for loop scripts"
+if [[ "$rest" =~ $loopre ]]; then _drm_named=1; fi
+if [[ "$left" =~ $loopre ]]; then
     script="${BASH_REMATCH[2]}"
-    allowed=0
-    case "$script" in
-        kanban)     [[ "$norm" =~ kanban\.sh[[:space:]]+(show|gate-status|list|audit)([[:space:]]|$) ]] && allowed=1 ;;
-        claim-card) [[ "$norm" =~ claim-card\.sh[[:space:]]+(check|list|ready)([[:space:]]|$) ]] && allowed=1 ;;
-        swarm-lane) [[ "$norm" =~ swarm-lane\.sh[[:space:]]+(get|list|active|stalled|recover)([[:space:]]|$) ]] && allowed=1 ;;
-        receipt)    [[ "$norm" =~ receipt\.sh[[:space:]]+(digest|sample)([[:space:]]|$) ]] && allowed=1 ;;
-    esac
-    [ "$allowed" -eq 1 ] || deny "$script.sh mutates the kanban/claim/finalize plane (read-only verbs excepted; to read it use the Read tool)"
+    _drm_only_reads "$cmd" || deny "$script.sh mutates the kanban/claim/finalize plane; besides its read-only verbs, a line that names it fits only when it is one line of plain ASCII holding plain cd (first), git diff/show/log/blame/grep (git diff takes paths after --), grep, sed -n, awk, cat, head, tail, wc, diff, ls or echo commands with literal arguments, joined by ; && || or |, redirecting only to /dev/null or 2>&1"
 fi
 
 # --- in-place editors ---------------------------------------------------------------
@@ -163,22 +273,20 @@ if [[ "$norm" =~ (^|[;&|][[:space:]]*|[[:space:]])perl[[:space:]]+-[a-zA-Z]*i ]]
 fi
 
 # --- writes by path: redirects + file verbs ---------------------------------------
-_drm_unquote() { # sets _drm_u to <string> without ' " and backslash
-    local sq="'" dq='"' bs='\'
-    _drm_u="${1//"$sq"/}"; _drm_u="${_drm_u//"$dq"/}"; _drm_u="${_drm_u//"$bs"/}"
+_drm_climbs() { # rc 0 iff <token> has a `..` segment, quoted or not, or a brace list that can make one
+    # In order: two dots side by side or in two parts of a list ({a,.}./x); a zsh range that holds a dot ({-..0}); a
+    # list that a quoted space or ; cut short.
+    local re='[/{,}][.]([{,}](.*[{,}])?)?[.]([/{,}]|$)|[{][^A-Za-z0-9]?[.][.]|[.][.][^A-Za-z0-9]?[}]|(^|[^$])[{]([^{}]|[{][^{}]*[}])*$'
+    _drm_unquote "$1"
+    [[ "$_drm_u" =~ $re ]]
 }
 
 _drm_scratch() { # rc 0 iff <token> names a scratch location
-    local t="$1" var re rest2 val found real nxt sq="'" dq='"'
-    # A quoted or escaped `..` is still a `..` (/tmp/'..'/x, /tmp/.\./x): test the token
-    # with its quotes and backslashes removed.
-    _drm_unquote "$t"
-    case "$_drm_u" in
-        */..|*/../*) return 1 ;;
-    esac
+    local t="$1" var re rest2 val found real nxt guard='' sq="'" dq='"'
+    [ "$_drm_named" -eq 1 ] || guard='(:[?])?'   # a rebuild may guard the variable: cd "${T:?}"
+    if _drm_climbs "$t"; then return 1; fi   # a traversal out of scratch (/tmp/../dev/null) is not scratch
     t="${t#\"}"; t="${t#\'}"
     case "$t" in
-        */..|*/../*) return 1 ;;   # a traversal out of scratch (/tmp/../dev/null) is not scratch
         /tmp|/tmp/*|/private/tmp/*|/var/folders/*) return 0 ;;
         '$TMPDIR'*|'${TMPDIR'*|'$CLAUDE_SCRATCHPAD'*|'${CLAUDE_SCRATCHPAD'*|'$scratchpad_dir'*|'${scratchpad_dir'*) return 0 ;;
         '$'*)
@@ -201,7 +309,7 @@ _drm_scratch() { # rc 0 iff <token> names a scratch location
                 # is not itself evidence of scratch.
                 case "$val" in
                     '$'?cd)   # the value is dollar, open paren, "cd": a command-substituted cd
-                        nxt="^[[:space:]]+\"?\\\$\{?${var}\}?\"?[[:space:]]*&&[[:space:]]*pwd([[:space:]]+-[LP])?[[:space:]]*\)([;&|[:space:]]|\$)"
+                        nxt="^[[:space:]]+\"?\\\$\{?${var}${guard}\}?\"?[[:space:]]*&&[[:space:]]*pwd([[:space:]]+-[LP])?[[:space:]]*\)([;&|[:space:]]|\$)"
                         if [[ "$rest2" =~ $nxt ]]; then continue; fi ;;
                 esac
                 real=1
@@ -226,9 +334,9 @@ _drm_scratch() { # rc 0 iff <token> names a scratch location
 
 _drm_sink() { # rc 0 iff <token> is a discard/stream device, allowed ONLY as a > / >> redirect target
     local t="$1"
+    if _drm_climbs "$t"; then return 1; fi
     t="${t#\"}"; t="${t#\'}"; t="${t%\"}"; t="${t%\'}"
     case "$t" in
-        */..|*/../*) return 1 ;;
         /dev/null|/dev/stdout|/dev/stderr|/dev/fd/[0-9]*) return 0 ;;
     esac
     return 1
@@ -244,6 +352,7 @@ while [[ "$rest" =~ $redirre ]]; do
     rest="${rest#*"${BASH_REMATCH[0]}"}"
     case "$tgt" in
         \&*) continue ;;   # an fd duplication such as &2 names no file
+        =*) if _drm_only_reads "$cmd"; then break; fi ;;   # a >= in a line that only reads is no redirect
     esac
     _drm_scratch "$tgt" || _drm_sink "$tgt" || deny "a redirect writes '$tgt' -- only scratch (\$TMPDIR, /tmp) is writable for a reviewer (a quoted '>' in a pattern also trips this; rephrase)"
 done
@@ -267,21 +376,25 @@ _drm_judge() { # <verb> <token>: deny unless the token is a scratch location
 wrap='((env|sudo|nice|command|nohup|time)([[:space:]]+(-[^[:space:];&|]*|[A-Za-z_][A-Za-z0-9_]*=[^[:space:];&|]*|[0-9]+))*[[:space:]]+)?'
 # `<>` opens its target read-write with O_CREAT -- a write, not a read: judge
 # its target like a > target. (The verb-argument loop skips < -shaped words; this scan
-# is what keeps `touch a <>/etc/x` and `cat a <>/etc/x` denied.)
-rwre='[0-9]*<>[[:space:]]*([^[:space:];&|)]+)'
+# is what keeps `touch a <>/etc/x` and `cat a <>/etc/x` denied.) `>&word` (zsh also >&! and >&|) writes the
+# file word, but in 2>&1, >&- or awk '/>&2/' no file is named. A lone quote ends a quoted pattern: grep '<>'.
+rwre='([0-9]*<>|>&[!|]?)[[:space:]]*([^[:space:];&|)<>]+)'
 rest="$norm"
 while [[ "$rest" =~ $rwre ]]; do
-    tgt="${BASH_REMATCH[1]}"
+    op="${BASH_REMATCH[1]}"; tgt="${BASH_REMATCH[2]}"
     rest="${rest#*"${BASH_REMATCH[0]}"}"
-    case "$tgt" in \"|\') continue ;; esac   # only a closing quote: a quoted <> pattern (grep '<>'), not a redirect
-    _drm_scratch "$tgt" || _drm_sink "$tgt" || deny "a <> redirect opens '$tgt' for writing -- only scratch (\$TMPDIR, /tmp) is writable for a reviewer (a <> inside a pattern also trips this; rephrase)"
+    case "$op ${tgt#[\"\']}" in (*' '|\>*' '[![:alpha:]_/.~]*) continue ;; esac
+    _drm_scratch "$tgt" || _drm_sink "$tgt" || { _drm_only_reads "$cmd" && break; } || deny "a $op redirect opens '$tgt' for writing -- only scratch (\$TMPDIR, /tmp) is writable for a reviewer (a $op inside a pattern also trips this; rephrase)"
 done
 
 filere='((^|[;&|][[:space:]]*)'"$wrap"'[\\"'"'"']?(/[^[:space:];&|]*/)?|[[:space:]])(cp|mv|rm|mkdir|touch|chmod|chown|ln|install|patch|truncate|tee|rsync)[[:space:]]+([^;&|]*)'
+chmodre='^([;&|][[:space:]]*)?chmod[[:space:]]+\+x[[:space:]]+["$/]'
 rest="$norm"
 while [[ "$rest" =~ $filere ]]; do
     verb="${BASH_REMATCH[8]}"; args="${BASH_REMATCH[9]}"
     rest="${rest#*"${BASH_REMATCH[0]}"}"
+    # The mode of a plain `chmod +x <path>` is not a path.
+    if [ "$_drm_named" -eq 0 ] && [[ "${BASH_REMATCH[0]}" =~ $chmodre && "$args" != *[[:space:]]--* ]]; then args="${args#+x}"; fi
     # Every non-flag argument is judged: a source is not exempt, because a link or a
     # `cp -s`/`cp -al` makes it a write path. A redirect word is the redirect scan's business
     # (its target is checked there), so a > -shaped word and its bare operand are skipped, and a

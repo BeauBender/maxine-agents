@@ -585,6 +585,41 @@ _dr_row_lost_on_exit() {
 }
 _dr_go _dr_row_lost_on_exit
 
+# (n2) LOOP676: the same loss behind a lane held for the owner: the drain exits 14, and the 16 it replaced is a fixed token
+# at the end of its last line
+_dr_row_lost_held() {
+    local x="FIXRX$dr_n" h="FIXRH$dr_n"
+    _l675_start "$x" "$h"
+    _l675_branch "lane-rx$dr_n" "src/lane-rx$dr_n.txt"
+    _l675_branch "lane-rh$dr_n" "src/lane-rh$dr_n.sh"
+    printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+    run_mq add "$x" "lane-rx$dr_n" >/dev/null; run_mq add "$h" "lane-rh$dr_n" >/dev/null
+    _dr_run 120 MAXINE_AGENTS_RISK_GATE=block MAXINE_AGENTS_RISK_AUTOMERGECAP=L MAXINE_AGENTS_RISK_UNATTENDEDCAP=L \
+        MAXINE_AGENTS_GATE_TEST="if test -f src/lane-rh$dr_n.sh; then chmod 444 '$mq_qf'; fi" "$dr_mq" drain --poll-seconds 1
+    chmod 644 "$mq_qf"
+    check_contains "drain (n2): (fixture) H is held for the owner" "held $h lane-rh$dr_n tier=" "$out"
+    check_rc "drain (n2): a parked lane lost behind a hold ends the drain with 14" 14 "$rc"
+    dr_line=$(_dr_last)
+    case "$dr_line" in (*"could not put $x back"*" ending-exit=16") report "drain (n2): ...its last line names X and ends with ending-exit=16" 0 ;; (*) report "drain (n2): ...its last line names X and ends with ending-exit=16 ($dr_line)" 1 ;; esac
+}
+_dr_go _dr_row_lost_held
+
+# (n3) LOOP676: and at the bound: X parks in a run that outlives the bound, so the drain ends there; the line names 21
+_dr_row_lost_bound() {
+    local x="FIXRB$dr_n"
+    _l675_start "$x"
+    _l675_branch "lane-rb$dr_n" "src/lane-rb$dr_n.txt"
+    printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+    run_mq add "$x" "lane-rb$dr_n" >/dev/null
+    _dr_run 60 MAXINE_AGENTS_MQ_DRAIN_BOUND_SECONDS=4 MAXINE_AGENTS_GATE_TEST="chmod 444 '$mq_qf'; sleep 5" "$dr_mq" drain --poll-seconds 1
+    chmod 644 "$mq_qf"
+    check_contains "drain (n3): (fixture) X was parked on CI" "ci-pending $x lane-rb$dr_n" "$out"
+    check_rc "drain (n3): a parked lane lost at the bound ends the drain with 14" 14 "$rc"
+    dr_line=$(_dr_last)
+    case "$dr_line" in (*"could not put $x back"*" ending-exit=21") report "drain (n3): ...its last line names X and ends with ending-exit=21" 0 ;; (*) report "drain (n3): ...its last line names X and ends with ending-exit=21 ($dr_line)" 1 ;; esac
+}
+_dr_go _dr_row_lost_bound
+
 # (o) lanes merged before a bound are named on the bound's line: A merges, B's CI stays pending past the bound (exit 21)
 _dr_row_bound_merged() {
     local a="FIXOA$dr_n" b="FIXOB$dr_n"
@@ -632,7 +667,7 @@ _dr_mutant park '/# GUARD:drainpark$/d'
 _dr_probe park _dr_row_happy
 _dr_mutant lock '/# GUARD:drainlock$/s/\[ "\$dr_rc" -eq 13 \] || //'
 _dr_probe lock _dr_row_lock
-_dr_mutant requeue '/# GUARD:drainlost$/s/_mq_drain_requeue "the drain was ending with exit \$x" || x=14/:/'
+_dr_mutant requeue '/# GUARD:drainlost$/s/_mq_drain_requeue "\$x" || x=14/:/'
 _dr_probe requeue _dr_row_requeue
 _dr_mutant bound '/# GUARD:drainbound$/d'
 _dr_probe bound _dr_row_bound
@@ -644,10 +679,14 @@ _dr_mutant more '/# GUARD:drainmore$/d'
 _dr_probe more _dr_row_more
 _dr_mutant watcher 's/perl -e "\$_DL_BOX_PERL" "\$dr_ceil"/devloop_bounded "$dr_ceil"/'
 _dr_probe watcher _dr_row_kill
-_dr_mutant lost 's/_mq_drain_requeue || exit 14$/_mq_drain_requeue/'
+_dr_mutant lost 's/_mq_drain_requeue 14 || exit 14$/_mq_drain_requeue 14/'
 _dr_probe lost _dr_row_lost
 _dr_mutant lostexit '/# GUARD:drainlost$/s/ || x=14//'
 _dr_probe lostexit _dr_row_lost_on_exit
+_dr_mutant token 's/ ending-exit=\$1"$/"/'
+_dr_probe token _dr_row_lost_held
+_dr_mutant boundlost '/# GUARD:drainboundlost$/s/_mq_drain_requeue 21/_mq_drain_requeue 14/'
+_dr_probe boundlost _dr_row_lost_bound
 _dr_mutant boundmerged '/# GUARD:drainboundmerged$/s/merged:\${dr_merged:- nothing}; //'
 _dr_probe boundmerged _dr_row_bound_merged
 

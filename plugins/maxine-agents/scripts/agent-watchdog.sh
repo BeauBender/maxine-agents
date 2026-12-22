@@ -468,6 +468,11 @@ beat)
     kind="${2:-}"; tool="${3:-}"
     case "$kind" in start|end) ;; *) die "beat requires start|end" ;; esac
     _aw_load "$id" || exit 0
+    # A hand-back end event that lands after the agent's next tool has started is out of date: that
+    # newer start beat stays, or a working agent would read as finished and a hung call would go unreported.
+    if [ "$kind:$tool" = end:SubagentHandback ] && [ "$(_aw_get "$REC" beat)" = start ]; then
+        [ "$(_aw_get "$REC" beat_tool)" = SubagentHandback ] || exit 0
+    fi
     st=$(_aw_get "$REC" state)
     case "$st" in
         took-over|abandoned) exit 0 ;;
@@ -481,6 +486,12 @@ beat)
     REC=$(_aw_put "$REC" beat_ts "$(_aw_now)")
     REC=$(_aw_put "$REC" beat "$kind")
     [ -n "$tool" ] && REC=$(_aw_put "$REC" beat_tool "$tool")
+    # The hand-back is an agent's last call, and its end beat can land before SubagentStop, after it or
+    # without it: it completes the record in every case. A later start beat revives the agent as usual.
+    if [ "$kind:$tool" = end:SubagentHandback ]; then
+        REC=$(_aw_put "$REC" state "done")
+        REC=$(_aw_put "$REC" done_ts "$(_aw_now)")
+    fi
     _aw_note_seen "$id"
     _aw_save "$id" || exit 0
     ;;

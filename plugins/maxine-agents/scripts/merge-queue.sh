@@ -3,7 +3,8 @@
 # rebased head, merge), but it must never serialize the SWARM: implementers keep implementing and reviews keep pipelining while this queue drains
 # one branch at a time under a lock. The exit codes are the orchestrator's dispatch table; this script never decides policy.
 #
-#   add <card> <branch>   enqueue (dedup by card); lane -> queued; vsm merge_queued.
+#   add <card> <branch>   enqueue (dedup by card); lane -> queued; vsm merge_queued. Every rewrite of the queue file (add, the pop, a lane
+#     taken ahead) holds the file's own short lock, merge-queue.lock (_mq_qlock), apart from the run lock: an add never waits on a gate.
 #   status                queue contents + lock holder.
 #   process-one           under the lock: pop head -> fetch origin main -> if behind (a tip contained in origin/main -- merging it changes nothing,
 #     lib/doc-only.sh devloop_contained_head -- is not behind), rebase the branch onto origin/main in a DEDICATED mq-<card>
@@ -25,7 +26,8 @@
 #     verdict that would hold it for a person rebuilds it on the default branch in the same run.
 #     With a lane to build on, the first of the head and the next nine queued lanes whose changed files (plus the quoted includes of their C-family
 #     sources, one level) do not overlap that lane's (swarm-touchset.sh overlap) goes first; a source over 1 MiB, one git cannot read or over 2000
-#     changed files falls back to the plain file set and prints one line saying so. All overlapping, or none to build on: the head, as before. The comparison stops, keeping the head, past 10000 compared pairs.
+#     changed files falls back to the plain file set and prints one line saying so. A lane whose recorded source is still its tip (it waits on CI) is
+#     skipped; one reworked since is not. All overlapping, or none to build on: the head, as before. The comparison stops, keeping the head, past 10000 compared pairs.
 #   drain [--max-minutes N] [--poll-seconds S]   process-one in a loop, its output relayed. Each run is boxed (lib/bounded.sh's watcher,
 #     a child of the drain itself): its own process group, TERMed then KILLed whole past a per-run ceiling (3 x MERGE_GATE_TIMEOUT, default
 #     3600, + merge.ciTimeoutMinutes + 15 min) or when the drain dies, a SIGKILL of its pid alone included. Without perl only the ceiling
@@ -36,7 +38,7 @@
 #     again, never exit 0. Every other code ends the drain with that code, process-one's own output last; a run past its ceiling or one that
 #     cannot start ends it with 14. Every lane merged on the way shows as process-one's own "merged <card>" line, whatever the exit, and the
 #     0, 21 and signal lines name them all. The parked lanes go back in the queue on every way out but a SIGKILL; a lane that cannot is
-#     named on the last line, with the exit the drain was ending with, and the drain exits 14 (never reported drained). The bound N
+#     named on the last line, which ends with ending-exit=<n>, the exit the drain was ending with, and the drain exits 14 (never reported drained). The bound N
 #     (default 60; a non-number or 0 is 60; at most 600) is checked before each run and during the wait, never by stopping a run (one run
 #     may add up to its ceiling): reaching it is exit 21. No lock is held across the wait. HUP/INT/TERM to the drain's pid stop the wait at
 #     once, or TERM the running process-one's process group, give it 10 s, then end its box; the same signal to the drain's whole process
@@ -55,7 +57,8 @@
 #            in the message. Infrastructure failures use 14 instead: conflating them would re-brief an implementer for a dead network or an
 #            unconfigured gate.
 #   exit 12  queue empty.
-#   exit 13  lock held by a LIVE process (stale locks -- >30 min AND the recorded pid dead -- are stolen).
+#   exit 13  lock held by a LIVE process (stale locks -- >30 min AND the recorded pid dead -- are stolen). Also `add` and process-one when the
+#            queue file's own lock was not free within 10 s (a dead holder's is stolen after 5 s): nothing was added or taken, run it again.
 #   exit 14  INFRASTRUCTURE/CONFIG failure, nothing to do with the lane's code: branch unresolvable (does not exist), worktree creation failed
 #            (path collision, disk/permission error -- NOT because the branch is checked out in another worktree: the integration worktree is created
 #            detached at the branch's tip sha, so a second checkout never happens), no gate configured, merge-gate.sh could not run (its
@@ -156,7 +159,8 @@ gc=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/nul
 [ -n "$gc" ] || die "cannot resolve the git dir"
 qdir="$gc/maxine-agents/swarm"
 qfile="$qdir/merge-queue.txt"
-lock="$qdir/merge.lock"
+lock="$qdir/merge.lock"         # the run lock: one process-one at a time, held for its whole run
+qlock="$qdir/merge-queue.lock"  # the queue file's own lock: _mq_qlock
 
 _mq_vsm() { # _mq_vsm <phase|mark> <card> <phase> [k=v...]
     [ -f "$_mq_dir/vsm.sh" ] || return 0
@@ -213,6 +217,40 @@ _mq_probe_committed() {
         || _mq_cfg_err="the committed defaults.json could not be read (${DL_COMMITTED_ERR:-git did not answer})"
     return 0
 }
+# _mq_qlock -- the one lock every writer of $qfile takes (add, the pop, the rewrite for a lane taken ahead), held for the
+# read and rewrite of that small file only: no git, gh, include scan or gate runs under it. Order: the run lock first, then
+# this one; add takes only this one, so it never waits on a run. The lock is a link whose text is "<pid>.<epoch>": it names
+# its holder from the moment it exists. rc 1 when it is not free within 10 s. A lock over 5 s old whose holder is dead is
+# removed under a claim (a folder) named after that holder, and only while it still names it, so of two processes that saw
+# the same dead holder the later one cannot remove the lock the other has taken since. A claim over 30 s old was abandoned.
+mq_qid=""; mq_qclaim=""
+_mq_qlock() {
+    local end=$((SECONDS + 10)) id p t
+    until mq_qid="$$.$(date -u +%s)"; ln -sn "$mq_qid" "$qlock" 2>/dev/null; do
+        [ "$SECONDS" -lt "$end" ] || return 1
+        id=$(readlink "$qlock" 2>/dev/null); p=${id%%.*}; t=${id#*.}
+        # digits only before any arithmetic or kill, as for the run lock
+        case "$p" in (''|*[!0-9]*|0?*) p="" ;; esac
+        case "$t" in (''|*[!0-9]*|0?*) t="" ;; esac
+        if [ -n "$p" ] && [ -n "$t" ] && [ $(( $(date -u +%s) - t )) -gt 5 ] && ! kill -0 "$p" 2>/dev/null; then
+            if mkdir "$qlock.$id" 2>/dev/null; then
+                mq_qclaim="$qlock.$id"
+                [ "$(readlink "$qlock" 2>/dev/null)" != "$id" ] || rm -f "$qlock"
+                rmdir "$mq_qclaim" 2>/dev/null; mq_qclaim=""
+                continue
+            fi
+            t=$(stat -c %Y "$qlock.$id" 2>/dev/null || stat -f %m "$qlock.$id" 2>/dev/null)
+            case "$t" in (''|*[!0-9]*) ;; (*) [ $(( $(date -u +%s) - t )) -le 30 ] || rmdir "$qlock.$id" 2>/dev/null ;; esac
+        fi
+        sleep 0.1
+    done
+}
+# removes the lock, and a steal's claim, only when it is this process's own, so every exit path may call it
+_mq_qunlock() {
+    [ -z "$mq_qclaim" ] || rmdir "$mq_qclaim" 2>/dev/null
+    [ -z "$mq_qid" ] || [ "$(readlink "$qlock" 2>/dev/null)" != "$mq_qid" ] || rm -f "$qlock"
+    return 0
+}
 # Remove the integration worktree if this run made one ($wt is empty on the
 # ci-wait fast path, which never creates it). Always rc 0.
 _mq_rm_wt() { [ -n "${wt:-}" ] && git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1; return 0; }
@@ -229,14 +267,22 @@ _mq_gated_on() {
 # $qdir/spec-<card> lists the lanes that head carries, bottom first, then the lane itself: "<card><TAB><head>" a line.
 _mq_spec_file() { printf '%s/spec-%s' "$qdir" "$1"; }
 _mq_jf() { printf '%s' "$1" | LC_ALL=C sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1/p"; }   # one string field of a journal line
+# _mq_tip_same <journal line> -- rc 0 when the lane's branch is still at the tip its recorded head was built from, or at
+# that head itself. A tip that moved since (rework) is rebuilt on the lane's next turn: nothing is built on its old head
+_mq_tip_same() {
+    local t
+    t=$(git -C "$root" rev-parse --verify -q "$(_mq_jf "$1" branch)^{commit}" 2>/dev/null) || return 1
+    [ "$t" = "$(_mq_jf "$1" src)" ] || [ "$t" = "$(_mq_jf "$1" head)" ] # GUARD:mqtiphead
+}
 # _mq_lane_waits <card> <head> -- rc 0 when the lane still waits on CI with exactly that pushed head on the current
-# default branch: state ci-wait, or queued (a re-add; the full path resets the head to "-" as it starts, so a recorded
-# head means nothing moved), recorded head <head>, recorded base the base tip or <head> contained in the base
+# default branch: state ci-wait, or queued (a re-add keeps the recorded head, after rework too, so the tip is compared as
+# well), recorded head <head>, recorded base the base tip or <head> contained in the base
 _mq_lane_waits() {
     local j
     j=$("$_mq_dir/swarm-lane.sh" get "$1" 2>/dev/null </dev/null) || return 1
     case "$(_mq_jf "$j" state)" in (ci-wait|queued) ;; (*) return 1 ;; esac
     [ "$(_mq_jf "$j" head)" = "$2" ] || return 1
+    _mq_tip_same "$j" || return 1 # GUARD:mqwaittip
     [ "$(_mq_jf "$j" base)" = "$base_tip" ] || (cd "$root" && devloop_contained_head "$base" "$2")
 }
 # _mq_spec_state <card> <head> -- what the lanes under <head> stand on: none (no record names it: built on the default
@@ -269,6 +315,7 @@ _mq_spec_pick() {
         c=$(_mq_jf "$line" card); h=$(_mq_jf "$line" head); ts=$(_mq_jf "$line" updated_ts)
         [ -n "$c" ] && [ "$c" != "$card" ] && [ "$(_mq_jf "$line" base)" = "$base_tip" ] || continue
         case "$h" in (''|*[!0-9a-f]*) continue ;; esac
+        _mq_tip_same "$line" || continue # GUARD:mqpicktip
         git -C "$root" cat-file -e "$h^{commit}" 2>/dev/null || continue
         case "$(_mq_spec_state "$c" "$h")" in
             (none) chain="$c	$h" ;;
@@ -346,45 +393,53 @@ MQINC
 # first nine queued lanes, in queue order, whose widened set does not overlap that lane's takes the head's place; the
 # popped one goes back in front of the queue. None disjoint (or the head itself is): nothing changes. Ordering only.
 _mq_prefer_disjoint() {
-    local sd c b s pc pb ps="" first=1 rc ln cn budget=10000
+    local c b s pc pb ps="" first=1 rc ln cn budget=10000
     [ -s "$qfile" ] || return 0
     case "${MAXINE_AGENTS_MQ_ORDER_SECONDS:-}" in (''|*[!0-9]*) _mq_ord_end=$((SECONDS + 30)) ;; (*) _mq_ord_end=$((SECONDS + MAXINE_AGENTS_MQ_ORDER_SECONDS)) ;; esac
-    sd=$(mktemp -d "${TMPDIR:-/tmp}/mq-wset.XXXXXX" 2>/dev/null) || return 0
-    { printf '%s\n' "$head_line"; head -9 "$qfile"; } > "$sd/cands"
-    rc=0; _mq_wset "$spec_head" "$sd/lane" "$spec_card" || rc=$?
+    # global: the EXIT trap removes it when the run is stopped in here
+    mq_sd=$(mktemp -d "${TMPDIR:-/tmp}/mq-wset.XXXXXX" 2>/dev/null) || return 0
+    { printf '%s\n' "$head_line"; head -9 "$qfile"; } > "$mq_sd/cands"
+    rc=0; _mq_wset "$spec_head" "$mq_sd/lane" "$spec_card" || rc=$?
     if [ "$rc" -eq 2 ]; then echo "merge-queue: ordering stopped at $spec_card: past its deadline -- keeping the head"; fi
-    [ "$rc" -eq 0 ] || { rm -rf "${sd:?}"; return 0; }
-    ln=$(grep -c . "$sd/lane")
+    [ "$rc" -eq 0 ] || { rm -rf "${mq_sd:?}"; return 0; }
+    ln=$(grep -c . "$mq_sd/lane")
     while IFS='	' read -r c b; do
         [ -n "$c" ] && [ -n "$b" ] || continue
         if [ "$SECONDS" -ge "$_mq_ord_end" ]; then echo "merge-queue: ordering stopped at $c: past its deadline -- keeping the head"; ps=""; break; fi
         if [ "$c" = "$spec_card" ] || printf '%s\n' "$spec_chain" | cut -f1 | grep -qx "$c"; then first=0; continue; fi
-        # a lane that already waits on CI (a pushed head recorded) belongs to the cheap re-entry, never to a rebuild
-        if [ "$first" -eq 0 ]; then
-            s=$(_mq_jf "$("$_mq_dir/swarm-lane.sh" get "$c" 2>/dev/null </dev/null)" head)
-            case "$s" in (''|-) ;; (*) continue ;; esac
+        if [ "$first" -eq 1 ]; then s=$branch_sha; else
+            s=$(git -C "$root" rev-parse --verify -q "$b^{commit}" 2>/dev/null) || continue
+            # a lane whose recorded source is still its tip belongs to the cheap re-entry, never to a rebuild; one whose tip
+            # moved since (reworked, re-added) cannot take that and is a candidate like any other
+            [ "$(_mq_jf "$("$_mq_dir/swarm-lane.sh" get "$c" 2>/dev/null </dev/null)" src)" != "$s" ] || continue
         fi
-        if [ "$first" -eq 1 ]; then s=$branch_sha; else s=$(git -C "$root" rev-parse --verify -q "$b^{commit}" 2>/dev/null) || continue; fi
-        rc=0; _mq_wset "$s" "$sd/cand" "$c" || rc=$?
+        rc=0; _mq_wset "$s" "$mq_sd/cand" "$c" || rc=$?
         if [ "$rc" -eq 2 ]; then echo "merge-queue: ordering stopped at $c: past its deadline -- keeping the head"; ps=""; break; fi
         if [ "$rc" -ne 0 ]; then first=0; continue; fi
-        cn=$(grep -c . "$sd/cand")
+        cn=$(grep -c . "$mq_sd/cand")
         if [ $((ln * cn)) -gt "$budget" ]; then
             echo "merge-queue: ordering stopped at $c: its file list is too long to compare within the budget of 10000 pairs -- keeping the head"
             ps=""; break
         fi
         budget=$((budget - ln * cn))
-        rc=0; (cd "$root" && "$_mq_dir/swarm-touchset.sh" overlap "$sd/lane" "$sd/cand") >/dev/null 2>&1 || rc=$?
+        rc=0; (cd "$root" && "$_mq_dir/swarm-touchset.sh" overlap "$mq_sd/lane" "$mq_sd/cand") >/dev/null 2>&1 || rc=$?
         if [ "$rc" -eq 0 ]; then
             [ "$first" -eq 1 ] || { pc=$c; pb=$b; ps=$s; }
             break
         fi
         first=0
-    done < "$sd/cands"
-    rm -rf "${sd:?}"
+    done < "$mq_sd/cands"
+    rm -rf "${mq_sd:?}"
     [ -n "$ps" ] || return 0
-    { printf '%s\n' "$head_line"; awk -F'\t' -v c="$pc" '$1 != c' "$qfile"; } > "$qfile.new" && mv "$qfile.new" "$qfile" || return 0
-    echo "merge-queue: $pc taken ahead of $card: its files do not overlap $spec_card's, which is waiting on CI"
+    # merging before it leaves the file, and named before anything else runs: a run stopped here shows the lane it took
+    _mq_lane set "$pc" state=merging
+    _mq_qlock || { echo "merge-queue: ordering: $qlock was not free within 10s -- keeping the head"; _mq_lane set "$pc" state=queued; return 0; } # GUARD:mqlockswap
+    rc=0
+    # the head's own card is left out too: it may have been added again since the pop
+    { printf '%s\n' "$head_line"; awk -F'\t' -v c="$pc" -v h="$card" '$1 != c && $1 != h' "$qfile"; } > "$qfile.new" && mv "$qfile.new" "$qfile" || rc=1
+    [ "$rc" -ne 0 ] || echo "merge-queue: $pc taken ahead of $card: its files do not overlap $spec_card's, which is waiting on CI"
+    _mq_qunlock # GUARD:mqunlockswap
+    [ "$rc" -eq 0 ] || { _mq_lane set "$pc" state=queued; return 0; }
     _mq_lane set "$card" state=queued
     card=$pc; branch=$pb; branch_sha=$ps
     _mq_lane set "$card" state=merging src=- head=- base=-
@@ -399,13 +454,19 @@ add)
     [ -n "$card" ] && [ -n "$branch" ] || die "add requires <card> <branch>"
     # the card id names the queue's worktree path, so it is one plain path segment
     case "$card" in (-*|*[!A-Za-z0-9_-]*) die "add: <card> must be letters, digits, - and _ only, not starting with -" ;; esac
-    mkdir -p "$qdir" 2>/dev/null || die "cannot create $qdir"
+    mkdir -p "$qdir" 2>/dev/null && [ -w "$qdir" ] || die "cannot create or write $qdir"
+    trap _mq_qunlock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    _mq_qlock || { echo "merge-queue: locked -- $qlock was not free within 10s; $card was NOT added, nothing changed: add it again"; exit 13; } # GUARD:mqlockadd
     touch "$qfile"
     if awk -F'\t' -v c="$card" '$1 == c { found = 1 } END { exit !found }' "$qfile" 2>/dev/null; then
         echo "merge-queue: $card already queued"
         exit 0
     fi
     printf '%s\t%s\n' "$card" "$branch" >> "$qfile" 2>/dev/null || die "cannot write $qfile"
+    _mq_qunlock
     _mq_lane set "$card" state=queued "branch=$branch"
     _mq_vsm phase "$card" merge_queued "branch=$branch" "via=merge-queue"
     echo "queued $card ($branch) -- position $(grep -c . "$qfile")"
@@ -476,18 +537,20 @@ process-one)
     fi
     printf '%s\n' "$$" > "$lock/pid"
     date -u +%s > "$lock/ts"
-    # every way out, a signal included, removes this run's integration worktree and the lock; $wt starts empty
-    # so an inherited value can never name the worktree to remove
-    wt=""
-    trap '_mq_rm_wt; rm -rf "$lock"' EXIT
+    # every way out, a signal included, removes this run's integration worktree, the ordering's scratch folder and the
+    # locks; $wt and $mq_sd start empty so an inherited value can never name what to remove
+    wt=""; mq_sd=""
+    trap '_mq_qunlock; [ -z "$mq_sd" ] || rm -rf "$mq_sd"; _mq_rm_wt; rm -rf "$lock"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
+    _mq_qlock || { echo "merge-queue: locked -- $qlock was not free within 10s -- nothing taken"; exit 13; } # GUARD:mqlockpop
     head_line=$(head -1 "$qfile")
+    sed 1d "$qfile" > "$qfile.new" && mv "$qfile.new" "$qfile"
+    _mq_qunlock
     card=$(printf '%s' "$head_line" | cut -f1)
     branch=$(printf '%s' "$head_line" | cut -f2)
-    sed 1d "$qfile" > "$qfile.new" && mv "$qfile.new" "$qfile"
     [ -n "$card" ] && [ -n "$branch" ] || { echo "merge-queue: malformed head entry dropped"; exit 12; }
 
     branch_sha=$(git -C "$root" rev-parse --verify -q "$branch" 2>/dev/null) \
@@ -1106,14 +1169,14 @@ drain)
     dr_child=""; dr_sleep=""; dr_wait=""; dr_merged=""; dr_sig=""; dr_termed=""; dr_rc=0
     dr_nl='
 '
-    # the lanes parked on CI go back in the queue, in their order; rc 1 when one could not be, each one named
-    # (with [why], what the drain was ending on)
+    # _mq_drain_requeue <exit>: the lanes parked on CI go back in the queue, in their order; rc 1 when one could not be, each
+    # one named with <exit>, the code the drain was ending with, last on its line as ending-exit=<n>
     _mq_drain_requeue() {
         local c b rc=0
         while IFS='	' read -r c b; do
             [ -n "$c" ] || continue
             "$dr_self" add "$c" "$b" </dev/null >/dev/null 2>&1 && continue
-            echo "merge-queue: drain could not put $c back in the queue (left ci-wait) -- re-add it: merge-queue.sh add $c $b${1:+ ($1)}"
+            echo "merge-queue: drain could not put $c back in the queue (left ci-wait) -- re-add it: merge-queue.sh add $c $b (the drain was ending with exit $1) ending-exit=$1"
             rc=1
         done <<MQDRAIN
 $dr_wait
@@ -1122,7 +1185,7 @@ MQDRAIN
         return "$rc"
     }
     _mq_drain_bound() {
-        _mq_drain_requeue || exit 14
+        _mq_drain_requeue 21 || exit 14 # GUARD:drainboundlost
         echo "drain-bound -- the drain's ${dr_bound}s bound was reached; merged:${dr_merged:- nothing}; lanes still waiting: $(cut -f1 "$qfile" 2>/dev/null | tr '\n' ' ')-- re-run the drain" # GUARD:drainboundmerged
         exit 21
     }
@@ -1182,7 +1245,7 @@ MQDRAIN
     # on every way out: a parked lane that cannot be put back turns the exit into 14, its line last
     _mq_drain_exit() {
         local x="$1"
-        _mq_drain_requeue "the drain was ending with exit $x" || x=14 # GUARD:drainlost
+        _mq_drain_requeue "$x" || x=14 # GUARD:drainlost
         rm -rf "${dr_dir:?}"
         exit "$x"
     }
@@ -1241,7 +1304,7 @@ MQDRAIN
                 dr_sleep=""
                 _mq_drain_stop
                 # a lane that could not be put back must never be reported drained
-                _mq_drain_requeue || exit 14
+                _mq_drain_requeue 14 || exit 14
                 ;;
             (124)
                 dr_tk=$(sed -n 's/^merge-queue: \([A-Za-z0-9_-]*\) taken ahead of .*/\1/p' "$dr_out" 2>/dev/null | tail -1)

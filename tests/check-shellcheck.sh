@@ -7,9 +7,13 @@
 # repo root; any other code is disabled only next to the line it concerns, as
 # `# shellcheck disable=SCnnnn # reason` (a `-- reason` form does not parse).
 #
-# The binary is optional: absent -> SKIP-with-notice, exit 0, so a clone without
-# it still runs the suite. The public CI (publish/ci.yml) runs it: its Linux
-# runners ship ShellCheck, so that is where the gate is armed.
+# The binary: ShellCheck 0.11.0, the public CI's version. When PATH does not have
+# it, it is fetched once into <git common dir>/maxine-agents/shellcheck, never
+# installed anywhere else. When the fetch fails (offline, or a platform with no
+# checksum below), whatever version PATH has is used, with a notice; with none ->
+# SKIP-with-notice, exit 0, so the suite still runs. A hosted runner
+# (publish/ci.yml: its Linux image ships ShellCheck) never fetches.
+# Selftest: tests/check-shellcheck-fetch.sh.
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution,
 # no ${var^^}. `set -u` only.
@@ -21,8 +25,49 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 cd "$repo_root" || exit 1
 
-if ! command -v shellcheck >/dev/null 2>&1; then
-    echo "check-shellcheck: SKIP — shellcheck absent; the public CI runs this gate on its Linux runners (brew install shellcheck / apt-get install shellcheck to run it here)"
+. "$repo_root/plugins/maxine-agents/lib/bounded.sh" || exit 1
+
+want=0.11.0
+version_of() { "$1" --version 2>/dev/null | sed -n 's/^version: //p'; }
+
+# fetch_shellcheck -- prints the path of the cached binary, fetching it first when the cache has none that
+# reports $want. The install lands in a temporary folder beside it and a rename puts it in place, so neither a
+# fetch that is cut off nor two runs at once leave a partial binary there. pip refuses a file whose checksum is
+# not listed. Call it in a subshell: its EXIT trap, which bash also runs on INT, TERM and HUP, removes the folder.
+fetch_shellcheck() {
+    local dir bin
+    dir=$(git rev-parse --git-common-dir) || return 1
+    dir="$dir/maxine-agents/shellcheck"
+    bin="$dir/shellcheck-$want"
+    if [ "$(version_of "$bin")" != "$want" ]; then
+        mkdir -p "$dir" || return 1
+        tmp=$(mktemp -d "$dir/tmp.XXXXXX") || return 1
+        trap 'rm -rf "${tmp:?}"' EXIT
+        # sha256 of the wheels for macOS arm64, macOS x86_64 and manylinux x86_64
+        printf 'shellcheck-py==%s.1 --hash=sha256:%s --hash=sha256:%s --hash=sha256:%s\n' "$want" \
+            6b88d0a244c82ed07e06a53e444da841f69330ca59ae15d4a66c391655dae7a0 \
+            b6a3fee28efda2e16e38d6e6d59faf7224300256456639727370d404730849e8 \
+            1b274df81de5b000ff78db433e7328b87e52e3c38481c60f8e488c3095beef05 > "$tmp/requirements.txt"
+        devloop_bounded 120 python3 -m pip install -q --disable-pip-version-check --no-cache-dir --no-deps \
+            --only-binary :all: --require-hashes --target "$tmp" -r "$tmp/requirements.txt" >&2 \
+            && [ "$(version_of "$tmp/bin/shellcheck")" = "$want" ] && mv -f "$tmp/bin/shellcheck" "$bin"
+    fi
+    [ "$(version_of "$bin")" = "$want" ] && printf '%s\n' "$bin"
+}
+
+sc=$(command -v shellcheck)
+why="shellcheck absent"
+if [ "$(version_of "$sc")" != "$want" ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+    if fetched=$(fetch_shellcheck); then
+        sc=$fetched
+    else
+        failed="the fetch of $want failed (offline, or no pinned build for this platform?)"
+        why="$why and $failed"
+        [ -z "$sc" ] || echo "check-shellcheck: $failed; using the version on PATH"
+    fi
+fi
+if [ -z "$sc" ]; then
+    echo "check-shellcheck: SKIP — $why; the public CI runs this gate on its Linux runners (brew install shellcheck / apt-get install shellcheck to run it here)"
     exit 0
 fi
 
@@ -41,10 +86,10 @@ if [ -z "$files" ]; then
     exit 0
 fi
 n=$(printf '%s\n' "$files" | grep -c .)
-version=$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p')
+version=$(version_of "$sc")
 echo "check-shellcheck: shellcheck ${version:-?} over $n file(s), --severity=warning"
 # shellcheck disable=SC2086 # one path per word: the tracked paths here never carry spaces
-if shellcheck --severity=warning $files; then
+if "$sc" --severity=warning $files; then
     echo "check-shellcheck: ok — $n file(s) clean at --severity=warning"
     exit 0
 fi

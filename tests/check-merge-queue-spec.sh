@@ -42,8 +42,8 @@ sp_t0=$SECONDS
 report() {
     local sfx="" l
     case "$1" in
-        (LOOP67[235]" mutant"*) sfx=" ($((SECONDS - sp_last))s)" ;;
-        (LOOP67[235]" ("*) l="${1%%)*}"
+        (LOOP67[235]" mutant"*|LOOP682" mutant"*) sfx=" ($((SECONDS - sp_last))s)" ;;
+        (LOOP67[235]" ("*|LOOP682" ("*) l="${1%%)*}"
             [ "$l" = "$sp_l" ] || { sp_l="$l"; sp_t0=$sp_last; }
             sfx=" ($((SECONDS - sp_t0))s)" ;;
     esac
@@ -721,6 +721,250 @@ _l672_mutant() { # _l672_mutant <name> <sed-expr> <row command...>: the row, run
 }
 _l672_mutant includes 's/printf .%s\\n. "\$cand" >> "\$2"/printf "%s\\n" "$cand" >> \/dev\/null/' _l672_row 4 1 0 b
 _l672_mutant always 's/\[ -z "\$spec_head" \] || _mq_prefer_disjoint  # GUARD:mqprefer/[ -n "$spec_head" ] || { spec_head=$branch_sha; spec_card=-; }; _mq_prefer_disjoint/; s/if \[ -n "\$spec_head" \]; then  # GUARD:mqlane/if :; then/' _l672_row_none 5
+
+# =============================================================================
+# 21. LOOP682: the rest of the ordering. One fixture for every row: K waits on CI with src/ord.txt and src/ord.h, A (the
+# head) changes src/ord.txt too, B changes a file of its own. K's lane record is written by hand, as an exit 17 leaves it.
+# worktree.root names a file, so a run ends (exit 14) right after the ordering, when it creates its worktree. Each row runs a second time
+# against a merge-queue.sh with the code it covers changed, and must go red.
+# =============================================================================
+ord_plugin="$tmp/ord-plugin"
+cp -R "$_mq_pp_copy" "$ord_plugin"
+printf '#!/bin/bash\n[ -z "${ORD_GADD:-}" ] || { "$ORD_GADD" add FIXRNEW lane-rnew >/dev/null 2>&1; echo "$?" > "$ORD_GRC"; exit 64; }\nexit 0\n' > "$ord_plugin/scripts/merge-gate.sh"
+mv "$ord_plugin/scripts/swarm-touchset.sh" "$ord_plugin/scripts/swarm-touchset-real.sh"
+printf '#!/bin/bash\n[ -z "${ORD_HOLD:-}" ] || { : > "$ORD_HOLD"; exec sleep 60; }\n[ -z "${ORD_ADD:-}" ] || "$ORD_ADD" add FIXRA lane-ra >/dev/null 2>&1\n[ -z "${ORD_PLAIN:-}" ] || { ! grep -Fxqf "$2" "$3"; exit; }\nexec "$(dirname "$0")/swarm-touchset-real.sh" "$@"\n' > "$ord_plugin/scripts/swarm-touchset.sh"
+chmod +x "$ord_plugin/scripts/merge-gate.sh" "$ord_plugin/scripts/swarm-touchset.sh"
+ord_mq="$ord_plugin/scripts/merge-queue.sh"
+_l675_start FIXRK
+mkdir -p "$work/src"; printf 'ord\n' > "$work/src/ord.txt"; printf '#define ORD 0\n' > "$work/src/ord.h"
+git -C "$work" add src/ord.txt src/ord.h; git -C "$work" commit -q -m "ordering fixture"
+git -C "$work" push -q origin main; git -C "$work" fetch -q origin main
+ord_base=$(git -C "$work" rev-parse main)
+_ord_commit() { # _ord_commit <parent> <<index lines>: a commit on <parent> with those index entries changed, no checkout
+    local ix="$tmp/ord-index" t
+    rm -f "$ix"
+    GIT_INDEX_FILE="$ix" git -C "$work" read-tree "$1" && GIT_INDEX_FILE="$ix" git -C "$work" update-index --add --index-info \
+        && t=$(GIT_INDEX_FILE="$ix" git -C "$work" write-tree) && git -C "$work" commit-tree "$t" -p "$1" -m "ordering lane" </dev/null
+}
+_ord_blob() { printf '%s\n' "$1" | git -C "$work" hash-object -w --stdin; }
+ord_blob=$(_ord_blob changed)
+_ord_file() { printf '100644 %s\t%s\n' "$ord_blob" "$1" | _ord_commit "${2:-$ord_base}"; }   # _ord_file <path> [parent]
+ord_k=$({ printf '100644 %s\tsrc/ord.txt\n' "$ord_blob"; printf '100644 %s\tsrc/ord.h\n' "$ord_blob"; } | _ord_commit "$ord_base")
+ord_old=$(_ord_file src/ord-old.txt)
+git -C "$work" branch lane-rk "$ord_k"
+git -C "$work" branch lane-ra "$(_ord_file src/ord.txt)"
+git -C "$work" branch lane-rb "$(_ord_file src/ord-b.txt)"
+_ord_lane() { (cd "$work" && "$lane" set "$@") >/dev/null; }
+# written once: every other lane's record is as new or newer, and K is never in the queue
+_ord_lane FIXRK state=ci-wait branch=lane-rk "src=$ord_k" "head=$ord_k" "base=$ord_base" pr=42 tier=L
+_ord_run() { # _ord_run [VAR=value...] -- <card>:<branch>...: that queue, one process-one; sets out, rc, ord_left
+    local e=() q
+    while [ "$1" != -- ]; do e[${#e[@]}]="$1"; shift; done
+    shift
+    for q in "$@"; do printf '%s\t%s\n' "${q%%:*}" "${q#*:}"; done > "$mq_qf"
+    out=$(cd "$work" && env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_WORKTREE_ROOT=src/ord.txt \
+        MAXINE_AGENTS_MQ_ORDER_SECONDS=300 ${e[@]+"${e[@]}"} "$ord_mq" process-one 2>&1); rc=$?
+    ord_left=$(cut -f1 "$mq_qf" | tr '\n' ' ')
+}
+_ord_took() { # _ord_took <card>: it was taken ahead of the head A, which is back in front of the queue
+    case "$out" in (*"$1 taken ahead of FIXRA: its files do not overlap FIXRK's"*) ;; (*) return 1 ;; esac
+    case "$ord_left" in ("FIXRA "*) ;; (*) return 1 ;; esac
+    case " $ord_left" in (*" $1 "*) return 1 ;; esac
+}
+_ord_kept() { # the head A was processed and nothing went ahead of it
+    [ "$rc" = 14 ] || return 1
+    case "$out" in (*"taken ahead of"*) return 1 ;; (*"cannot create the integration worktree"*) ;; (*) return 1 ;; esac
+    case " $ord_left" in (*" FIXRA "*) return 1 ;; esac
+}
+_ord_unpush() { # a run that pushed B: as if it never had, the remote-tracking ref (the next push's lease) included
+    git -C "$origin" update-ref -d refs/heads/lane-rb; git -C "$work" update-ref -d refs/remotes/origin/lane-rb
+    rm -f "$l675_rev/spec-FIXRB"; _ord_lane FIXRB state=rework src=- head=- base=-
+}
+_ord_mutant() { # _ord_mutant <name> <sed-expr> <row>: the row, against merge-queue.sh with that change, must go red
+    local m="$ord_plugin/scripts/mq-mut-$1.sh" r
+    sed "$2" "$ord_plugin/scripts/merge-queue.sh" > "$m"; chmod +x "$m"
+    ! cmp -s "$ord_plugin/scripts/merge-queue.sh" "$m"; report "LOOP682 mutant $1: the sed changes the script" $?
+    ( ord_mq="$m"; "$3" ) >/dev/null 2>&1; r=$?
+    [ "$r" -ne 0 ]; report "LOOP682 mutant $1: $3 goes red" $?
+}
+
+# (a) a lane re-added after rework (its tip is no longer the one its record names) is a candidate like any other, and its old
+# pushed head is not one to build on, though it is the most recently updated
+_ord_row_rework() {
+    git -C "$work" branch -f lane-rl "$(_ord_file src/ord-l.txt)"
+    _ord_lane FIXRL state=rework branch=lane-rl "src=$ord_old" "head=$ord_old" "base=$ord_base" pr=42
+    : > "$mq_qf"
+    run_mq add FIXRL lane-rl >/dev/null
+    case "$(cd "$work" && "$lane" get FIXRL)" in (*'"state":"queued"'*"\"head\":\"$ord_old\""*) ;; (*) return 2 ;; esac
+    _ord_run -- FIXRA:lane-ra FIXRL:lane-rl
+    _ord_took FIXRL
+}
+_ord_row_rework; report "LOOP682 (a): a reworked and re-added lane is taken ahead, built on the lane waiting on CI" $?
+# (b) a lane whose recorded source is still its tip is skipped (its record is on an older base, so it is not one to build on)
+_ord_row_same() {
+    git -C "$work" branch -f lane-rl "$(_ord_file src/ord-l.txt)"
+    _ord_lane FIXRL state=queued branch=lane-rl "src=$(git -C "$work" rev-parse lane-rl)" "head=$ord_old" "base=$ord_old" pr=42
+    _ord_run -- FIXRA:lane-ra FIXRL:lane-rl
+    _ord_kept
+}
+_ord_row_same; report "LOOP682 (b): a lane whose recorded source is still its tip is not taken ahead" $?
+_ord_mutant byhead 's/ src)" != "\$s" \] || continue$/ head)" = "" ] || continue/' _ord_row_rework
+_ord_mutant picktip '/# GUARD:mqpicktip$/d' _ord_row_rework
+_ord_mutant noskip '/ src)" != "\$s" \] || continue$/d' _ord_row_same
+
+# (c) the window: the head and the next nine queued lanes, never the tenth
+_ord_row_window() {
+    local n=1 q=""
+    while [ "$n" -le 8 ]; do q="$q FIXRW$n:lane-ra"; n=$((n + 1)); done
+    # shellcheck disable=SC2086
+    _ord_run -- FIXRA:lane-ra $q FIXRB:lane-rb
+    _ord_took FIXRB || return 1
+    # shellcheck disable=SC2086
+    _ord_run -- FIXRA:lane-ra $q FIXRW9:lane-ra FIXRB:lane-rb
+    _ord_kept
+}
+_ord_row_window; report "LOOP682 (c): the ninth queued lane is looked at, the tenth is not" $?
+_ord_mutant window 's/head -9 "\$qfile"/head -10 "$qfile"/' _ord_row_window
+
+_ord_chain() { # _ord_chain <P's tip> <P's head> <M's head>: M waits on CI, built on P's head; P is queued again
+    git -C "$work" branch -f lane-rp "$1"; git -C "$work" branch -f lane-rm "$3"
+    _ord_lane FIXRP state=queued branch=lane-rp "src=$ord_old" "head=$2" "base=$ord_base" pr=42
+    _ord_lane FIXRM state=ci-wait branch=lane-rm "src=$3" "head=$3" "base=$ord_base" pr=42
+    printf 'FIXRP\t%s\nFIXRM\t%s\n' "$2" "$3" > "$l675_rev/spec-FIXRM"
+}
+_ord_unchain() { _ord_lane FIXRM state=rework; _ord_lane FIXRP state=rework; rm -f "$l675_rev/spec-FIXRM"; }
+
+# (d) a lane in the chain being built on is never a candidate: M waits on CI on P's head and takes P's file back out, so the
+# two do not overlap, and P's branch was moved to that pushed head, so the skip in (b) does not cover it
+_ord_row_chain() {
+    local p m
+    p=$(_ord_file src/ord-p.txt)
+    m=$({ printf '0 0000000000000000000000000000000000000000\tsrc/ord-p.txt\n'; printf '100644 %s\tsrc/ord.txt\n' "$ord_blob"; } | _ord_commit "$p")
+    _ord_chain "$p" "$p" "$m"
+    _ord_run MAXINE_AGENTS_MERGE_SPECULATIONDEPTH=2 -- FIXRA:lane-ra FIXRP:lane-rp
+    _ord_unchain
+    _ord_kept
+}
+_ord_row_chain; report "LOOP682 (d): a lane in the chain being built on is not taken ahead" $?
+_ord_mutant chain '/^        if \[ "\$c" = "\$spec_card" \] ||/d' _ord_row_chain
+_ord_mutant tiphead '/# GUARD:mqtiphead$/s/ || \[ "\$t" = .* \] # GUARD/ # GUARD/' _ord_row_chain
+
+# (e) over 2000 changed files: the include (of K's src/ord.h) is not followed, the plain file sets decide, one line says so.
+# ORD_PLAIN: the comparison stub matches whole lines with one grep, since the real one takes seconds on 2000 files
+ord_big=$({ printf '100644 %s\tsrc/ord-big.c\n' "$(_ord_blob '#include "ord.h"')"
+    awk -v b="$ord_blob" 'BEGIN { for (i = 1; i <= 2000; i++) printf "100644 %s\tord-big/%d\n", b, i }'; } | _ord_commit "$ord_base")
+git -C "$work" branch lane-rg "$ord_big"
+_ord_row_big() {
+    _ord_run ORD_PLAIN=1 -- FIXRA:lane-ra FIXRG:lane-rg
+    case "$out" in (*"FIXRG: include graph unreadable (2001 changed files) -- comparing plain file sets"*) _ord_took FIXRG ;; (*) false ;; esac
+}
+_ord_row_big; report "LOOP682 (e): a lane of over 2000 files is compared by its plain file set, and a line says so" $?
+_ord_mutant big 's/\[ "\$n" -gt 2000 \]/[ "$n" -gt 999999 ]/' _ord_row_big
+
+# (f) a lane whose changed files cannot be listed (no merge base with the default branch) counts as overlapping; the next is looked at
+git -C "$work" branch lane-ro "$(git -C "$work" commit-tree "$ord_base^{tree}" -m orphan </dev/null)"
+_ord_row_unlisted() {
+    _ord_run -- FIXRA:lane-ra FIXRO:lane-ro FIXRB:lane-rb
+    case "$out" in (*"FIXRO: include graph unreadable (its changed files cannot be listed) -- treated as overlapping"*) _ord_took FIXRB ;; (*) false ;; esac
+}
+_ord_row_unlisted; report "LOOP682 (f): a lane whose changed files cannot be listed is passed over, the next one taken" $?
+_ord_mutant unlisted '/-- treated as overlapping"$/{n;s/return 1/return 0/;}' _ord_row_unlisted
+
+# (g) a rename counts as both names: a lane that moves src/ord.txt away overlaps K, which changes it
+git -C "$work" branch lane-rr "$({ printf '0 0000000000000000000000000000000000000000\tsrc/ord.txt\n'
+    printf '100644 %s\tsrc/ord-moved.txt\n' "$(git -C "$work" rev-parse "$ord_base:src/ord.txt")"; } | _ord_commit "$ord_base")"
+_ord_row_rename() { _ord_run -- FIXRA:lane-ra FIXRR:lane-rr; _ord_kept; }
+_ord_row_rename; report "LOOP682 (g): a lane that renames a file K changes overlaps it" $?
+_ord_mutant rename 's/diff --no-renames --name-only "\$base_tip/diff -M --name-only "$base_tip/' _ord_row_rename
+
+# (h) the lane taken ahead is pushed to its own push remote, not to the head's
+git init -q --bare "$tmp/ord-fork.git"
+_ord_row_push() {
+    local f u
+    git -C "$work" remote rename origin upstream >/dev/null 2>&1
+    git -C "$work" remote add fork "$tmp/ord-fork.git"; git -C "$work" config checkout.defaultRemote upstream
+    git -C "$work" config branch.lane-rb.pushRemote fork
+    _ord_run MAXINE_AGENTS_WORKTREE_ROOT=.claude/worktrees -- FIXRA:lane-ra FIXRB:lane-rb
+    f=$(git -C "$tmp/ord-fork.git" rev-parse --verify -q refs/heads/lane-rb); u=$(_l675_remote lane-rb)
+    git -C "$work" config --unset checkout.defaultRemote; git -C "$work" config --unset branch.lane-rb.pushRemote
+    git -C "$work" remote remove fork; git -C "$work" remote rename upstream origin >/dev/null 2>&1
+    git -C "$tmp/ord-fork.git" update-ref -d refs/heads/lane-rb
+    _ord_unpush
+    [ "$rc" = 17 ] && _ord_took FIXRB && [ -n "$f" ] && _l675_has "$ord_k" "$f" && [ -z "$u" ]
+}
+_ord_row_push; report "LOOP682 (h): a lane taken ahead goes to its own push remote" $?
+_ord_mutant push '/^    wt="\$root\/\$wt_root\/mq-\$card"; gh_cwd="\$wt"$/{n;d;}' _ord_row_push
+
+# (i) a TERM while the lanes are compared leaves no scratch folder and no lock
+_ord_row_term() {
+    local t="$tmp/ord-tmp" p n=0 r
+    rm -rf "${t:?}"; mkdir -p "$t"
+    printf 'FIXRA\tlane-ra\nFIXRB\tlane-rb\n' > "$mq_qf"
+    ( cd "$work" || exit 1
+      exec env FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files TMPDIR="$t" ORD_HOLD="$t/held" \
+          perl -e 'setpgrp(0, 0); exec @ARGV' "$ord_mq" process-one ) >/dev/null 2>&1 &
+    p=$!
+    while [ ! -e "$t/held" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+    ls -d "$t"/mq-wset.* >/dev/null 2>&1 || { kill -KILL -- "-$p" 2>/dev/null; rm -rf "${l675_rev:?}/merge.lock"; return 2; }
+    kill -TERM -- "-$p" 2>/dev/null
+    wait "$p" 2>/dev/null; r=$?
+    [ "$r" = 143 ] && [ -z "$(ls -d "$t"/mq-wset.* 2>/dev/null)" ] && [ ! -e "$l675_rev/merge.lock" ]
+}
+_ord_row_term; report "LOOP682 (i): a TERM while the lanes are compared leaves no mq-wset folder and no lock" $?
+_ord_mutant term '/^    trap .*_mq_rm_wt.* EXIT$/s/\[ -z "\$mq_sd" \] || rm -rf "\$mq_sd"; //' _ord_row_term
+
+# (j) LOOP676: the rewrite that puts the head back shares the queue file's lock: an add that lands between its read and
+# its rename (a PATH shim for `mv` starts it there; its `sleep` shim says that it waits) is still queued afterwards
+mkdir -p "$tmp/ord-mv" "$tmp/ord-sleep"
+cat > "$tmp/ord-mv/mv" <<'EOF'
+#!/bin/bash
+for q_to in "$@"; do :; done
+case "$q_to" in
+    (*/merge-queue.txt)
+        if ! mkdir "${Q_MARK:?}" 2>/dev/null && mkdir "$Q_MARK/swap" 2>/dev/null; then
+            ( PATH="${Q_SLEEP:?}:$PATH"; "${Q_MQ:?}" add FIXRNEW lane-rnew > "$Q_MARK/out" 2>&1; echo "$?" > "$Q_MARK/rc" ) </dev/null >/dev/null 2>&1 &
+            n=0
+            while [ ! -s "$Q_MARK/rc" ] && [ ! -e "$Q_MARK/waits" ] && [ "$n" -lt 600 ]; do /bin/sleep 0.05; n=$((n + 1)); done
+        fi ;;
+esac
+exec /bin/mv "$@"
+EOF
+printf '#!/bin/bash\n: > "${Q_MARK:?}/waits"\nexec /bin/sleep "$@"\n' > "$tmp/ord-sleep/sleep"
+chmod +x "$tmp/ord-mv/mv" "$tmp/ord-sleep/sleep"
+_ord_row_swaplock() {
+    local m="$tmp/ord-mark" n=0
+    rm -rf "${m:?}"
+    _ord_run Q_MARK="$m" Q_MQ="$ord_mq" Q_SLEEP="$tmp/ord-sleep" PATH="$tmp/ord-mv:$gh_bin:$PATH" -- FIXRA:lane-ra FIXRB:lane-rb
+    while [ ! -s "$m/rc" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+    _ord_took FIXRB && [ "$(cat "$m/rc" 2>/dev/null)" = 0 ] && [ "$(cut -f1 "$mq_qf" | tr '\n' ' ')" = "FIXRA FIXRNEW " ]
+}
+_ord_row_swaplock; report "LOOP682 (j): a lane added while the head is put back is still queued" $?
+_ord_mutant swaplock '/# GUARD:mqlockswap$/d' _ord_row_swaplock
+
+# (k) at depth 2 nothing is built on a chain that holds a reworked lane's old head: M waits on P's old head, P was reworked
+# since, so B is built on K alone
+_ord_row_oldchain() {
+    _ord_chain "$(_ord_file src/ord-p.txt)" "$ord_old" "$(_ord_file src/ord-m.txt "$ord_old")"
+    _ord_run MAXINE_AGENTS_MERGE_SPECULATIONDEPTH=2 MAXINE_AGENTS_WORKTREE_ROOT=.claude/worktrees -- FIXRB:lane-rb
+    _ord_unchain; _ord_unpush
+    case "$out" in (*"is built on FIXRK, not merged yet"*) [ "$rc" = 17 ] ;; (*) false ;; esac
+}
+_ord_row_oldchain; report "LOOP682 (k): at depth 2 nothing is built on a chain holding a reworked lane's old head" $?
+_ord_mutant waittip '/# GUARD:mqwaittip$/d' _ord_row_oldchain
+
+# (l) LOOP676: the queue file's lock is free again after the swap: an add from inside the gate of the lane taken ahead goes in
+_ord_row_gateadd() {
+    rm -f "$tmp/ord-grc"
+    _ord_run ORD_GADD="$ord_mq" ORD_GRC="$tmp/ord-grc" MAXINE_AGENTS_WORKTREE_ROOT=.claude/worktrees -- FIXRA:lane-ra FIXRB:lane-rb
+    _ord_took FIXRB && [ "$(cat "$tmp/ord-grc" 2>/dev/null)" = 0 ] && [ "$ord_left" = "FIXRA FIXRNEW " ]
+}
+_ord_row_gateadd; report "LOOP682 (l): an add while the gate of a lane taken ahead runs goes in at once" $?
+_ord_mutant swapunlock '/# GUARD:mqunlockswap$/d' _ord_row_gateadd
+
+# (m) the head added again while the lanes are compared is put back once, not twice
+_ord_row_once() { _ord_run ORD_ADD="$ord_mq" -- FIXRA:lane-ra FIXRB:lane-rb; _ord_took FIXRB && [ "$ord_left" = "FIXRA " ]; }
+_ord_row_once; report "LOOP682 (m): a head added again during the ordering is in the queue once" $?
+_ord_mutant once 's/ && \$1 != h//' _ord_row_once
 
 if [ "$fail" -eq 0 ]; then
     echo "check-merge-queue-spec: ok (all checks passed)"

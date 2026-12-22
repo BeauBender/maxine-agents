@@ -1,6 +1,6 @@
 {
   "name": "maxine-agents",
-  "version": "0.39.0",
+  "version": "0.39.6",
   "description": "An Issues-backed kanban with git-ref claims, an orchestrator that routes work by model tier, a three-pass review panel and a gated merge, plus the agentic-readiness, agentic-proficiency and progress skills. The PR flow needs GitHub and an authenticated gh. Runs in Claude Code only, not in claude.ai or Cowork.",
   "author": {
     "name": "BeauBender"

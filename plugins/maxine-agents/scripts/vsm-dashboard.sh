@@ -117,7 +117,7 @@ fi
 # Empty/missing telemetry -> a clean empty-state page, still exit 0.
 # ---------------------------------------------------------------------------
 
-TMPFILE="$(mktemp "${TMPDIR:-/tmp}/vsm-dashboard-XXXXXX.html")"
+TMPFILE="$(mktemp "${TMPDIR:-/tmp}/vsm-dashboard-XXXXXX")"
 
 if [ "$cards_seen" -eq 0 ]; then
     {

@@ -512,6 +512,50 @@ runhook ''
 check_rc "hook: an empty payload exits 0" 0 "$HRC"
 check_empty "hook: an empty payload prints nothing" "$HOUT"
 
+# LOOP685: the hand-back is an agent's last tool call, and its two hook events can arrive in either order.
+# lifecycle <id> <event>... -- replays S(tart) X(stop) and P/E = PreToolUse/PostToolUse of the hand-back,
+# p/e = the same of Bash; LIFE gets one digit per event: 1 while the ledger counts the agent as running.
+lifecycle() {
+    local id="$1" e ev tool; shift; LIFE=""
+    for e in "$@"; do
+        case "$e" in S) ev=SubagentStart ;; X) ev=SubagentStop ;; P|p) ev=PreToolUse ;; E|e) ev=PostToolUse ;; esac
+        case "$e" in P|E) tool=',"tool_name":"SubagentHandback"' ;; p|e) tool=',"tool_name":"Bash"' ;; *) tool="" ;; esac
+        runhook '{"session_id":"sess9","hook_event_name":"'"$ev"'","agent_id":"'"$id"'"'"$tool"'}'
+        LIFE="$LIFE$(aw list --live | grep -c "\"agent\":\"$id\"")"
+    done
+}
+check_life() { if [ "$LIFE" = "$2" ]; then report "$1" 0; else report "$1 (expected [$2], got [$LIFE])" 1; fi; }
+lifecycle b1 S p e P E X
+check_life "LOOP685: hand-back, then SubagentStop: not live from the hand-back on" 111100
+lifecycle b2 S p e P X E
+check_life "LOOP685: SubagentStop, then the late hand-back event: the agent stays not live" 111100
+lifecycle b3 S P E p e P E X p e P E
+check_life "LOOP685: work after an interim hand-back, or after a stop, is live again until the next hand-back" 110111001110
+lifecycle b6 S P p E
+check_contains "LOOP685: a hand-back event after the next tool's start keeps that start beat" '"beat":"start","beat_tool":"Bash"' "$(rec b6)"
+lifecycle b7 S P p E e
+check_life "LOOP685: a hand-back event after the next tool's start: the agent stays live" 11111
+
+mut="$tmp/mut685"
+mkdir -p "$mut/hooks" "$mut/scripts"
+cp -R "$plugin_root/lib" "$plugin_root/defaults.json" "$mut/"
+cp "$hook" "$mut/hooks/"
+real_hook="$hook"; hook="$mut/hooks/agent-spawn-ledger.sh"
+mutate() { # mutate <sed expression> -- the hook runs a watchdog changed by it
+    sed "$1" "$wd" > "$mut/scripts/agent-watchdog.sh"; chmod +x "$mut/scripts/agent-watchdog.sh"
+    if cmp -s "$wd" "$mut/scripts/agent-watchdog.sh"; then report "LOOP685: the mutant differs ($1)" 1; fi
+}
+mutate '/end:SubagentHandback/,/^    fi$/d'
+lifecycle b4 S p e P X E
+check_life "LOOP685: mutant without the hand-back completion: the late event leaves the agent live" 111101
+mutate 's/^        took-over|abandoned) exit 0 ;;$/        took-over|abandoned|done) exit 0 ;;/'
+lifecycle b5 S P E p e P E X p e P E
+check_life "LOOP685: mutant that never revives a done record: a working agent reads as not live" 110000000000
+mutate 's/SubagentHandback \] || exit 0$/SubagentHandback ] || :/'
+lifecycle b8 S P p E e
+check_life "LOOP685: mutant that ignores the newer start beat: a working agent reads as not live" 11101
+hook="$real_hook"
+
 # hooks.json registers the hook for all four events, ahead of the cleanup hook
 hj="$plugin_root/hooks/hooks.json"
 for ev in SubagentStart SubagentStop PreToolUse PostToolUse; do

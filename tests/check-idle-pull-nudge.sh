@@ -158,14 +158,17 @@ for variant in default zero; do
 done
 grep -q '"maxIdleNudges": 3' "$plugin_root/defaults.json" && report "defaults.json declares pullMode.maxIdleNudges 3" 0 || report "defaults.json declares pullMode.maxIdleNudges" 1
 
-# 10c. mktemp succeeds but the mv fails: no nudge, rc 0, nothing printed
-rm3="$tmp/r10c"; mkrepo "$rm3" "$cfg" card
-mvshim="$tmp/mvshim"; mkdir -p "$mvshim"; printf '#!/bin/bash\nexit 1\n' > "$mvshim/mv"; chmod +x "$mvshim/mv"
-stretch 70
-out=$(printf '%s' "$(payload mvfail)" | (cd "$rm3" && PATH="$mvshim:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$hook") 2>&1); rc=$?
-quiet "mv fails after the temp file was made: no nudge, rc 0"
-# shellcheck disable=SC2010 # the directory holds only names this test and the nudge write
-[ -z "$(ls -A "$rm3/.claude" | grep 'idle-nudge' || true)" ] && report "failed mv leaves no temp file behind" 0 || report "failed mv left: $(ls -A "$rm3/.claude" | grep idle-nudge)" 1
+# 10c. mktemp succeeds but a mv fails, the first one (the temp file's suffix) or the last (into the log): no nudge, rc 0
+mvshim="$tmp/mvshim"; mkdir -p "$mvshim"
+for dest in '*.log' '*/.idle-nudge.log'; do
+    rm3="$tmp/r10c-${#dest}"; mkrepo "$rm3" "$cfg" card
+    printf '%s\n' '#!/bin/bash' "case \"\$2\" in $dest) exit 1 ;; esac" 'exec /bin/mv "$@"' > "$mvshim/mv"; chmod +x "$mvshim/mv"
+    stretch 70
+    out=$(printf '%s' "$(payload mvfail)" | (cd "$rm3" && PATH="$mvshim:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$hook") 2>&1); rc=$?
+    quiet "mv to $dest fails after the temp file was made: no nudge, rc 0"
+    # shellcheck disable=SC2010 # the directory holds only names this test and the nudge write
+    [ -z "$(ls -A "$rm3/.claude" | grep 'idle-nudge' || true)" ] && report "failed mv to $dest leaves no temp file behind" 0 || report "failed mv to $dest left: $(ls -A "$rm3/.claude" | grep idle-nudge)" 1
+done
 
 # 11. (security I1) a hostile ready id never reaches the model-visible line
 rh="$tmp/r11"; mkrepo "$rh" "$cfg"
@@ -241,6 +244,33 @@ shimd="$tmp/shim"; mkdir -p "$shimd"; shimname="mk""temp"; printf '#!/bin/bash\n
 stretch 42
 out=$(printf '%s' "$(payload w1)" | (cd "$rw" && PATH="$shimd:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$hook") 2>&1); rc=$?
 quiet "dedupe write fails: no nudge, rc 0"
+
+# 20. a run killed at its last mv leaves its temp file behind; the next two runs still work: this hook, and the board and
+# the dashboard, which fill their page through a temp file the same way
+killd="$tmp/killmv"; mkdir -p "$killd"
+printf '%s\n' '#!/bin/bash' 'case "$2" in */.idle-nudge.log|*.html) kill -9 "$PPID"; exit 1 ;; esac' 'exec /bin/mv "$@"' > "$killd/mv"; chmod +x "$killd/mv"
+rk="$tmp/r20"; mkrepo "$rk" "$cfg" card
+stretch 80
+out=$(printf '%s' "$(payload k1)" | (cd "$rk" && PATH="$killd:$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$hook") 2>&1)
+# check-still-actionable.sh exempts only this name shape from uncommitted work
+left=$(find "$rk/.claude" -name '.idle-nudge.??????.log' | wc -l | tr -d ' ')
+[ "$left" = 1 ]; report "killed nudge: one leftover temp file, named as the Stop hook exempts it (got $left)" $?
+for i in 81 82; do
+    stretch "$i"; run "$rk" "$(payload k1)"
+    [ "$rc" -eq 2 ]; report "leftover nudge temp file: stretch $i is still nudged (rc=$rc out=$out)" $?
+done
+ktmp="$tmp/r20tmp"; mkdir -p "$ktmp"
+page() { (cd "$rk" && TMPDIR="$ktmp" PATH="${2:-}$PATH" CLAUDE_PLUGIN_ROOT="$plugin_root" "$plugin_root/scripts/$1" --output "$tmp/$1.html") 2>&1; }
+for s in kanban-board.sh vsm-dashboard.sh; do
+    out=$(page "$s" "$killd:")
+    [ ! -e "$tmp/$s.html" ] && [ -n "$(find "$ktmp" -name "${s%.sh}-??????*")" ]
+    report "$s killed before its page is in place: a leftover temp file, no page (out=$out)" $?
+    for i in 1 2; do
+        rm -f "$tmp/$s.html"; out=$(page "$s"); rc=$?
+        [ "$rc" -eq 0 ] && [ "$out" = "$tmp/$s.html" ] && grep -q '</html>' "$tmp/$s.html"
+        report "$s with a leftover temp file: run $i writes the page at the path it prints (rc=$rc out=$out)" $?
+    done
+done
 
 # 19. the uncommitted-work exemption lists the state log
 grep -q 'idle-nudge' "$plugin_root/hooks/check-still-actionable.sh" && report "check-still-actionable.sh exempts .idle-nudge.log from uncommitted work" 0 || report "check-still-actionable.sh exempts .idle-nudge.log" 1

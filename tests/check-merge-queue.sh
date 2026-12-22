@@ -186,6 +186,7 @@ out=$(run_mq add FIXA lane-a); rc=$?
 check_rc "add exits 0" 0 "$rc"
 out=$(run_mq add FIXA lane-a)
 check_contains "re-add is a dedup no-op" "already queued" "$out"
+[ ! -L "$work/.git/maxine-agents/swarm/merge-queue.lock" ]; report "LOOP676: ...and leaves no lock on the queue file" $?
 out=$(run_mq status)
 check_contains "status shows the entry" "FIXA" "$out"
 lane_line=$(cd "$work" && "$lane" get FIXA)
@@ -340,6 +341,106 @@ printf '1000000\n' > "$work/.git/maxine-agents/swarm/merge.lock/ts"
 out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files MAXINE_AGENTS_GATE_TEST=false "$mq" process-one 2>&1); rc=$?
 check_rc "a stale (old + dead-pid) lock is stolen and processing proceeds" 11 "$rc"
 check_contains "the steal is announced" "stealing a stale lock" "$out"
+
+# 5b. LOOP676: the queue file's own lock. Every rewrite of merge-queue.txt and every append to it happens under one short
+# lock (merge-queue.lock, a link whose text is "<pid>.<epoch>"), so an add that lands between the pop's read and its rename
+# is not lost. A PATH shim for `mv` starts the add exactly there and holds the rename until the add has ended or waits for the lock
+# (the add's own `sleep` shim says so). The popped card's branch does not exist, so each run ends right after its pop.
+q_dir="$work/.git/maxine-agents/swarm"; q_lock="$q_dir/merge-queue.lock"
+mkdir -p "$tmp/q-mv" "$tmp/q-sleep" "$tmp/q-mkdir"
+cat > "$tmp/q-mv/mv" <<'EOF'
+#!/bin/bash
+for q_to in "$@"; do :; done
+case "$q_to" in
+    (*/merge-queue.txt)
+        if mkdir "${Q_MARK:?}" 2>/dev/null; then
+            ( PATH="${Q_SLEEP:?}:$PATH"; "${Q_MQ:?}" add FIXQNEW lane-qnew > "$Q_MARK/out" 2>&1; echo "$?" > "$Q_MARK/rc" ) </dev/null >/dev/null 2>&1 &
+            n=0
+            while [ ! -s "$Q_MARK/rc" ] && [ ! -e "$Q_MARK/waits" ] && [ "$n" -lt 600 ]; do /bin/sleep 0.05; n=$((n + 1)); done
+        fi ;;
+esac
+exec /bin/mv "$@"
+EOF
+printf '#!/bin/bash\n: > "${Q_MARK:?}/waits"\nexec /bin/sleep "$@"\n' > "$tmp/q-sleep/sleep"
+chmod +x "$tmp/q-mv/mv" "$tmp/q-sleep/sleep"
+_q_row_interleave() { # _q_row_interleave <merge-queue.sh>: rc 0 when the lane added in the middle of the pop is still queued
+    local m="$tmp/q-mark" n=0
+    rm -rf "${m:?}"
+    printf 'FIXQOLD\tno-such-branch\n' > "$q_dir/merge-queue.txt"
+    out=$(cd "$work" && Q_MARK="$m" Q_MQ="$1" Q_SLEEP="$tmp/q-sleep" PATH="$tmp/q-mv:$PATH" KANBAN_SOURCE=files "$1" process-one 2>&1); rc=$?
+    while [ ! -s "$m/rc" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+    [ "$rc" = 14 ] && [ "$(cat "$m/rc" 2>/dev/null)" = 0 ] && [ "$(cat "$q_dir/merge-queue.txt")" = "FIXQNEW	lane-qnew" ]
+}
+_q_row_interleave "$mq"; report "LOOP676: an add between the pop's read and its rename is still in the queue afterwards" $?
+[ -e "$tmp/q-mark/waits" ]; report "LOOP676: ...because the add waited for the queue file's lock" $?
+check_contains "LOOP676: ...and its lane is queued" '"state":"queued"' "$(cd "$work" && "$lane" get FIXQNEW)"
+[ ! -L "$q_lock" ]; report "LOOP676: ...and no lock is left" $?
+for q_who in add pop; do
+    q_mut="$tmp/q-mut-$q_who"
+    cp -R "$_mq_pp_copy" "$q_mut"
+    sed "/# GUARD:mqlock$q_who\$/d" "$_mq_pp_copy/scripts/merge-queue.sh" > "$q_mut/scripts/merge-queue.sh"
+    ! cmp -s "$_mq_pp_copy/scripts/merge-queue.sh" "$q_mut/scripts/merge-queue.sh"; report "LOOP676 mutant $q_who: the sed changes the script" $?
+    _q_row_interleave "$q_mut/scripts/merge-queue.sh"; q_r=$?
+    [ "$q_r" -ne 0 ]; report "LOOP676 mutant $q_who: with no lock in the $q_who the added lane is lost" $?
+done
+
+# the lock is held for the whole bound by a live process (an old lock is not enough to steal it): add and process-one both
+# exit 13 and change nothing. Beside them, in their own repositories (each waits out the same bound): a lock text that is
+# not "<digits>.<digits>" is never evaluated or stolen, and a dead holder's lock that a new live holder takes over while
+# the add is stealing it (the `mkdir` shim does that at the steal's claim) is left to the new holder.
+cat > "$tmp/q-mkdir/mkdir" <<'EOF'
+#!/bin/bash
+for q_to in "$@"; do :; done
+case "$q_to" in (*/merge-queue.lock.*) rm -f "${q_to%/*}/merge-queue.lock"; ln -s "${Q_LIVE:?}" "${q_to%/*}/merge-queue.lock" ;; esac
+exec /bin/mkdir "$@"
+EOF
+chmod +x "$tmp/q-mkdir/mkdir"
+_q_repo() { # _q_repo <name> <lock text> [VAR=value...]: a repository whose queue file is locked, and an add in it, in the background
+    local r="$tmp/q-$1" t="$2"
+    shift 2
+    git init -q "$r" && mkdir -p "$r/.git/maxine-agents/swarm" && ln -s "$t" "$r/.git/maxine-agents/swarm/merge-queue.lock"
+    ( cd "$r" || exit 1; env KANBAN_SOURCE=files "$@" "$mq" add FIXQR lane-qr > "$r.out" 2>&1; echo "$?" > "$r.rc" ) &
+}
+printf 'FIXQOLD\tno-such-branch\n' > "$q_dir/merge-queue.txt"
+(cd "$work" && "$lane" set FIXQHELD state=rework) >/dev/null
+ln -s "$$.1000000" "$q_lock"
+q_live="$$.$(date -u +%s)"
+_q_repo text '999999.x[$(touch PWN-q)]'; q_p1=$!
+_q_repo steal 999999.1000000 PATH="$tmp/q-mkdir:$PATH" Q_LIVE="$q_live"; q_p2=$!
+run_mq add FIXQHELD lane-qheld > "$tmp/q-held.out" & q_p3=$!
+q_t0=$SECONDS
+out=$(run_mq process-one); rc=$?
+check_rc "LOOP676: process-one exits 13 when the queue file's lock stays held" 13 "$rc"
+check_contains "LOOP676: ...saying which lock, and that nothing was taken" "merge-queue.lock was not free within 10s -- nothing taken" "$out"
+wait "$q_p3"; rc=$?
+check_rc "LOOP676: add exits 13 when the queue file's lock stays held" 13 "$rc"
+check_contains "LOOP676: ...naming the card that was not added" "merge-queue.lock was not free within 10s; FIXQHELD was NOT added" "$(cat "$tmp/q-held.out")"
+q_secs=$((SECONDS - q_t0))
+[ "$q_secs" -le 45 ]; report "LOOP676: ...both within the retry's bound ($q_secs s)" $?
+[ "$(cat "$q_dir/merge-queue.txt")" = "FIXQOLD	no-such-branch" ]; report "LOOP676: ...the queue file is unchanged" $?
+check_contains "LOOP676: ...and so is the lane's state" '"state":"rework"' "$(cd "$work" && "$lane" get FIXQHELD)"
+[ "$(readlink "$q_lock")" = "$$.1000000" ]; report "LOOP676: ...and a live holder's old lock is not stolen" $?
+[ ! -e "$q_dir/merge.lock" ]; report "LOOP676: ...and the run lock is released" $?
+wait "$q_p1" "$q_p2"
+[ "$(cat "$tmp/q-text.rc")" = 13 ] && [ ! -e "$tmp/q-text/PWN-q" ] && [ -L "$tmp/q-text/.git/maxine-agents/swarm/merge-queue.lock" ]
+report "LOOP676: a lock text that is not two numbers is neither run nor stolen (exit 13)" $?
+[ "$(cat "$tmp/q-steal.rc")" = 13 ] && [ "$(readlink "$tmp/q-steal/.git/maxine-agents/swarm/merge-queue.lock")" = "$q_live" ]
+report "LOOP676: a steal never removes the lock of a holder that came after the dead one (exit 13)" $?
+rm -f "$q_lock"
+# a dead holder's lock is stolen
+ln -s 999999.1000000 "$q_lock"
+out=$(run_mq add FIXQDEAD lane-qdead); rc=$?
+check_rc "LOOP676: add steals a dead holder's old lock and succeeds" 0 "$rc"
+check_contains "LOOP676: ...the lane is queued" "FIXQDEAD	lane-qdead" "$(cat "$q_dir/merge-queue.txt")"
+[ -z "$(ls -d "$q_lock"* 2>/dev/null)" ] && [ ! -L "$q_lock" ]; report "LOOP676: ...and neither the lock nor the steal's claim is left" $?
+# a steal killed half way leaves its claim beside the dead lock: an old claim is removed, so it cannot block the queue for good
+ln -s 999999.1000000 "$q_lock"
+mkdir "$q_lock.999999.1000000"; touch -t 202001010000 "$q_lock.999999.1000000"
+out=$(run_mq add FIXQCLAIM lane-qclaim); rc=$?
+[ "$rc" = 0 ] && [ -z "$(ls -d "$q_lock"* 2>/dev/null)" ]
+report "LOOP676: a claim abandoned by a killed steal is removed and the add succeeds (exit $rc)" $?
+rm -f "$q_lock"; rmdir "$q_lock.999999.1000000" 2>/dev/null
+: > "$q_dir/merge-queue.txt"
 
 # =============================================================================
 # 6. The dispatch table must DISTINGUISH causes: an orchestrator routes 11
@@ -1452,6 +1553,11 @@ while [ ! -e "$mqt_mark" ] && [ "$n" -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
 mqt_wgd=$(git -C "$work/.claude/worktrees/mq-FIXTERM" rev-parse --absolute-git-dir 2>/dev/null)
 [ -n "$mqt_wgd" ] && [ -f "$mqt_wgd/devloop-owned" ] && report "the mq-<card> worktree carries the loop's creation marker" 0 \
     || report "the mq-<card> worktree carries the loop's creation marker" 1
+# LOOP676: the run lock is held by that run, the queue file's lock is not: an add goes in at once
+out=$(run_mq add FIXQGATE lane-qgate); rc=$?
+[ "$rc" = 0 ] && [ -d "$q_dir/merge.lock" ] && [ "$(cat "$q_dir/merge-queue.txt")" = "FIXQGATE	lane-qgate" ]
+report "LOOP676: an add while a gate runs does not wait for the run (exit $rc)" $?
+: > "$q_dir/merge-queue.txt"
 kill -TERM -- "-$mqt_pid" 2>/dev/null
 wait "$mqt_pid" 2>/dev/null
 [ ! -d "$work/.claude/worktrees/mq-FIXTERM" ] && report "TERM: no mq-FIXTERM directory is left" 0 \

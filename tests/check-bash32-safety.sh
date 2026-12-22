@@ -100,6 +100,12 @@ arrdecl_in_scope() {
 }
 arrdecl_hits() { sed 's/#.*$//' "$1" | awk -v kw="${word_local}|${word_declare}" "$awk_arrdecl"; }
 
+# A mktemp template with characters after its X's (`a.XXXXXX.log`): BSD mktemp replaces only trailing X's, so every run
+# asks for the same literal path, and two runs at once, or a leftover file, make it fail. Scoped to shipped shell.
+frag1="mk"; frag2="temp"; word_mkt="${frag1}${frag2}"
+pattern_mktsuffix="(^|[^[:alnum:]_-])${word_mkt}[[:space:]][^;|&]*XXX+[\"']?[^]X\"'[:space:])};|&<>\`]"
+mktsuffix_hits() { sed -E 's/(^|[[:space:]])#.*$//' "$1" | grep -nE "$pattern_mktsuffix"; }
+
 # report_hits <file> <description> <grep -n output, possibly multi-line>
 # Iterates hit lines via a heredoc (not a stdin-sharing pipe) — the house
 # convention already used by tests/check-defaults-complete.sh for exactly
@@ -164,6 +170,12 @@ check_file() {
         report_hits "$f" "an array declared with no value (bash 5 leaves it unset: a length read or an append under set -u aborts the command; give each name =())" \
             "$(arrdecl_hits "$f")"
     fi
+
+    case "$f" in
+        "$repo_root"/plugins/*)
+            report_hits "$f" "a ${word_mkt} template with characters after its X's (macOS replaces only trailing X's, so every run gets the same path; end it in X's and add a suffix by rename)" \
+                "$(mktsuffix_hits "$f")" ;;
+    esac
 
     # Unbalanced case arms inside a multi-line $( ... ): bash 3.2 delimits a
     # command substitution by COUNTING PARENS (grammar-aware parse_comsub
@@ -251,6 +263,21 @@ rm -rf "${ad_tmp:?}"
 if [ "$n_bad" -ne 2 ] || [ "$n_good" -ne 0 ]; then
     fail=1; fail_count=$((fail_count + 1))
     echo "check-bash32-safety: FAIL — the no-value array rule flagged $n_bad of 2 hazard lines and $n_good of 0 safe ones on its fixtures" >&2
+fi
+
+# The template rule on its fixtures: a suffix inside the quotes, after them, after -t, or from a variable is flagged; a
+# trailing-X template (quoted, bare, -d with a path after the substitution) and both kinds of comment are not.
+mt_tmp=$(mktemp -d "${TMPDIR:-/tmp}/check-bash32-mktsuffix.XXXXXX") || exit 1
+M="$word_mkt"
+printf '%s\n' "a=${d}($M \"${d}t/a.XXXXXX.log\") || exit 0" "b=${d}($M ${d}t/b-XXXXXX\"${d}ext\")" "c=${d}($M -t c-XXXXXX.md)" \
+    "e=${d}($M \"${d}{t#x}/e.XXXXXX${d}ext\")" > "${mt_tmp:?}/bad.sh"
+printf '%s\n' "a=${d}($M \"${d}t/a.XXXXXX\" 2>/dev/null) || exit 0" "b=${d}($M ${d}t/b-XXXXXX)" "c=${d}($M -d \"${d}t/c.XXXXXX\")/c.html" \
+    "# $M \"${d}t/a.XXXXXX.log\"" "e=${d}($M \"${d}t/e.XXXXXX\") # not e.XXXXXX.log" > "${mt_tmp:?}/good.sh"
+n_bad=$(mktsuffix_hits "$mt_tmp/bad.sh" | grep -c .); n_good=$(mktsuffix_hits "$mt_tmp/good.sh" | grep -c .)
+rm -rf "${mt_tmp:?}"
+if [ "$n_bad" -ne 4 ] || [ "$n_good" -ne 0 ]; then
+    fail=1; fail_count=$((fail_count + 1))
+    echo "check-bash32-safety: FAIL — the template rule flagged $n_bad of 4 hazard lines and $n_good of 0 safe ones on its fixtures" >&2
 fi
 
 # Coverage guard: a shell-level abort inside check_file (as above) ends the

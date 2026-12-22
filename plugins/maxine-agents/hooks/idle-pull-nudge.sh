@@ -99,7 +99,10 @@ case "$max" in ''|*[!0-9]*) max=3 ;; esac
 count=$((pcount + 1))
 
 # record this idle stretch before speaking; a failed write means no nudge (never spam)
-tmpf=$(mktemp "$cdir/.idle-nudge.XXXXXX.log" 2>/dev/null) || exit 0
+tmpf=$(mktemp "$cdir/.idle-nudge.XXXXXX" 2>/dev/null) || exit 0
+# the Stop hook counts a leftover temp file as uncommitted work unless its name ends in .log
+mv "$tmpf" "$tmpf.log" 2>/dev/null || { rm -f "${tmpf:?}" 2>/dev/null; exit 0; }
+tmpf="$tmpf.log"
 if { [ -f "$log" ] && awk -v s="$sid" '$1 != s' "$log" 2>/dev/null | tail -n 49; printf '%s %s %s %s\n' "$sid" "$stamp" "$head_tok" "$count"; } > "$tmpf" 2>/dev/null \
     && _inudge_state_ok && mv "$tmpf" "$log" 2>/dev/null; then
     :

@@ -24,10 +24,29 @@ report() {
     else
         fail=$((fail + 1))
         echo "FAIL - $1" >&2
+        [ ! -f "$tmp/last-run" ] || sed 's/^/    /' "$tmp/last-run" >&2
     fi
+}
+# recorded <name> <command>: writes $tmp/<name>, which runs the command and keeps what it saw (exit code, output, the
+# repository's sweep log) in $tmp/last-run, printed by a failing row.
+recorded() {
+    cat > "$tmp/$1" <<WRAPEOF
+#!/bin/bash
+log="\$(cd "\$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd -P)/.claude/.subagentstop.log"
+f="$tmp/run.\$\$"
+"$2" "\$@" > "\$f.out" 2> "\$f.err"
+rc=\$?
+cat "\$f.out"
+cat "\$f.err" >&2
+{ echo "last run: ${2##*/} \$* (exit \$rc)"; echo "output:"; cat "\$f.out" "\$f.err"; echo "log:"; tail -n 20 "\$log" 2>/dev/null; } > "\$f"
+mv "\$f" "$tmp/last-run"
+exit "\$rc"
+WRAPEOF
+    chmod +x "$tmp/$1"
 }
 
 [ -x "$hook" ] || report "cleanup-agent-worktrees.sh is executable" 1
+recorded hook "$hook"; hook="$tmp/hook"
 
 # ===========================================================================
 # 1. On-switch: no maxine-agents.json -> exit 0, zero output, no worktree touched.
@@ -325,11 +344,7 @@ inside_case() {
     mkdir -p "$work/$rel/agent-o"
     printf 'orphan\n' > "$work/$rel/agent-o/f.txt"
     printf 'owner new\n' > "$work/owner-new.txt"
-    # a process snapshot that misses the hook's own pid keeps the directory (the safe side): up to three stops
-    for _try in 1 2 3; do
-        out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
-        [ -e "$work/$rel/agent-o" ] || break
-    done
+    out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
     report "$label: the unregistered agent-o directory is deleted" "$([ ! -e "$work/$rel/agent-o" ] && echo 0 || echo 1)"
     git -C "$work" status --porcelain | grep -qx '?? owner-new.txt'
     report "$label: the main checkout's file is still uncommitted" "$?"

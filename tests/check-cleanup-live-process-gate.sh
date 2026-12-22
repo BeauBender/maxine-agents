@@ -37,11 +37,30 @@ report() {
     else
         fail=$((fail + 1))
         echo "FAIL - $1" >&2
+        [ ! -f "$tmp/last-run" ] || sed 's/^/    /' "$tmp/last-run" >&2
     fi
+}
+# recorded <name> <command>: writes $tmp/<name>, which runs the command and keeps what it saw (exit code, output, the
+# repository's sweep log) in $tmp/last-run, printed by a failing row.
+recorded() {
+    cat > "$tmp/$1" <<WRAPEOF
+#!/bin/bash
+log="\$(cd "\$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd -P)/.claude/.subagentstop.log"
+f="$tmp/run.\$\$"
+"$2" "\$@" > "\$f.out" 2> "\$f.err"
+rc=\$?
+cat "\$f.out"
+cat "\$f.err" >&2
+{ echo "last run: ${2##*/} \$* (exit \$rc)"; echo "output:"; cat "\$f.out" "\$f.err"; echo "log:"; tail -n 20 "\$log" 2>/dev/null; } > "\$f"
+mv "\$f" "$tmp/last-run"
+exit "\$rc"
+WRAPEOF
+    chmod +x "$tmp/$1"
 }
 skip() { echo "SKIP - $1 ($2)"; }
 
 [ -x "$hook" ] || report "cleanup-agent-worktrees.sh is executable" 1
+recorded hook "$hook"; hook="$tmp/hook"
 
 # --- helpers ---------------------------------------------------------------
 # new_repo <dir> [config-json]: fixture repo with dev-loop enabled.
@@ -289,13 +308,30 @@ out=$(run_hook "$hook" "$tmp/w8b/link" '{"agent_id":"nobody"}' REAP_SNAPSHOT_CMD
 report "symlinked spelling: a true orphan directory is still reaped" "$([ ! -d "$orph8" ] && echo 0 || echo 1)"
 
 # ===========================================================================
+# 9. A listing that names the hook's own pid first and is longer than a pipe holds, as on a busy machine, is a usable
+#    one: whoever looks for the pid may stop reading at the match, and the worktree must still go.
+# ===========================================================================
+longstub="$tmp/snapshot-long.sh"
+cat > "$longstub" <<'STUB'
+#!/bin/bash
+printf 'p%s\ncstub\nn/\n' "$PPID"
+awk 'BEGIN { for (i = 1; i <= 20000; i++) printf "p%d\ncfiller\nn/filler/%d\n", 1000000 + i, i }'
+STUB
+chmod +x "$longstub"
+w9="$tmp/w9"
+new_repo "$w9"
+add_wt "$w9" g9
+out=$(run_hook "$hook" "$w9" '{"agent_id":"g9"}' REAP_SNAPSHOT_CMD="$longstub")
+report "long listing, the hook's own pid first: worktree removed" "$([ ! -d "$w9/.claude/worktrees/agent-g9" ] && echo 0 || echo 1)"
+
+# ===========================================================================
 # 7. Mutation probe: a copy of the plugin with the gate neutralized turns the
 #    kept cases red (removed instead of kept).
 # ===========================================================================
 if [ "$live_ok" -eq 1 ]; then
     mut="$tmp/mut-plugin"
     cp -R "$plugin_root" "$mut"
-    mhook="$mut/hooks/cleanup-agent-worktrees.sh"
+    recorded mhook "$mut/hooks/cleanup-agent-worktrees.sh"; mhook="$tmp/mhook"
     # the gate lives in the sweep lib the hook sources
     glib="$plugin_root/lib/worktree-sweep.sh"
     sed 's/^reap_proc_gate() {$/reap_proc_gate() { return 0/' "$glib" > "$mut/lib/worktree-sweep.sh"
