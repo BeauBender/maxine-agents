@@ -149,7 +149,7 @@ missed, ignored, or fired outside a turn boundary a hook can see.
    entry is a **gap** — the two-act discipline was skipped in the moment.
 3. For every gap, auto-draft a prevention card (same template
    `file-friction.sh` uses: What happened / Goal / Acceptance criteria)
-   and file it via `/maxine-agents:file-card --prefix FIX ...` — don't just
+   and file it via `/maxine-agents:file-card --prefix FIX --origin reflect ...` — don't just
    report the gap, close it the same way `/maxine-agents:friction` would have
    in the moment. Fold these into Agent A/B/C's card-able findings in §5b
    rather than a separate list.
@@ -172,7 +172,7 @@ a one-off is noise; **a pattern is a finding**.
   changes when a lighter check would do. (d) Missing tests — PRs that
   landed without exercising the new code path. For EACH finding, produce a
   concrete artifact: a new card (to be filed via `/maxine-agents:file-card
-  --prefix FIX ...`), a new memory file, or a new hook/script proposal —
+  --prefix FIX --origin reflect ...`), a new memory file, or a new hook/script proposal —
   name the file/card and write its content inline in your reply. Skip
   findings without a concrete artifact. Group by Critical / Important /
   Suggestion. Cite specific PR numbers."_
@@ -276,7 +276,7 @@ Collect every recommendation from Agents A–D into one deduped list
 (cross-agent repeats are higher-confidence). Use `AskUserQuestion` ONCE
 (multi-select) listing each as a proposed card — `PERF<N>` for
 perf/codification/subagent items, `FIX<N>` for bugs/flakes. For each
-picked item, file it via `/maxine-agents:file-card --prefix <PERF|FIX> ...`,
+picked item, file it via `/maxine-agents:file-card --prefix <PERF|FIX> --origin reflect ...`,
 carrying `requires:`/`gate:` front-matter; for Agent D items that suggest
 delegating to a subagent, put an "execute via / create a specialized
 subagent" directive in the card body.
@@ -300,7 +300,7 @@ will drift from the plugin's own copy. Repo-specific findings ship
 directly as before.
 
 Cap ~5 per category; bundle the rest into a `REFLECT<N>-followups` rollup
-card (`/maxine-agents:file-card --prefix REFLECT ...`). Use **one `Write` per
+card (`/maxine-agents:file-card --prefix REFLECT --origin reflect ...`). Use **one `Write` per
 memory file** so a mid-run failure leaves a coherent tree.
 
 ### 5d. Candidate sweep (LOOP14)

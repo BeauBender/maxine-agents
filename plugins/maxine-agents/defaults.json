@@ -155,7 +155,8 @@
   "review": {
     "maxRounds": 3,
     "maxRefresh": 3,
-    "onCap": "escalate"
+    "onCap": "escalate",
+    "findingDoor": "report"
   },
   "prs": {
     "stacking": "auto"

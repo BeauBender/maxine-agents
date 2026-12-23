@@ -118,4 +118,4 @@ fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/doc-regen.XXXXXX") || exit 1
 trap 'rm -rf "$scratch"' EXIT
 brief > "$scratch/${card_id}.md"
-"$_drb_dir/file-card.sh" --id "$card_id" --file "$scratch/${card_id}.md"
+"$_drb_dir/file-card.sh" --id "$card_id" --file "$scratch/${card_id}.md" --origin doc-regen

@@ -80,7 +80,7 @@ git -C "$work" add -- .claude/maxine-agents.json
 git -C "$work" commit -q -m config
 git -C "$work" push -q origin main 2>/dev/null
 
-out=$(cd "$work" && KANBAN_SOURCE=files "$scripts/file-card.sh" --prefix FIX --file "$card" --source files 2>&1); rc=$?
+out=$(cd "$work" && KANBAN_SOURCE=files "$scripts/file-card.sh" --origin selftest --prefix FIX --file "$card" --source files 2>&1); rc=$?
 [ "$rc" -eq 0 ]; report "file-card.sh succeeds once opted in (rc=$rc)" $?
 out=$(cd "$work" && KANBAN_SOURCE=files "$scripts/kanban.sh" stage "$ful" backlog 2>&1); rc=$?
 [ "$rc" -eq 0 ]; report "kanban.sh stage succeeds once opted in (rc=$rc)" $?

@@ -230,7 +230,7 @@ else
 
     file_card_rc=0
     file_card_out=$(KANBAN_ISSUES_REPO="$target_repo" CLAIM_GH_REPO="$target_repo" \
-        "$script_dir/file-card.sh" --prefix "$promo_prefix" --file "$card_file" --source issues) || file_card_rc=$?
+        "$script_dir/file-card.sh" --prefix "$promo_prefix" --file "$card_file" --origin promotion --source issues) || file_card_rc=$?
     # exit 3 is the opt-in refusal; file-card.sh already printed its one line on stderr
     [ "$file_card_rc" -ne 3 ] || exit 3
     [ "$file_card_rc" -eq 0 ] || die "file-card.sh failed to file the promoted card against ${target_repo}"

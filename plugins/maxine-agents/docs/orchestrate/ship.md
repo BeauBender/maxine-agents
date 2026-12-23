@@ -117,7 +117,7 @@ so the parent carries the branch both ways:
 The rework brief tells the fresh implementer to start every commit subject with `<card id>: ` and to commit only on the worktree branch it was given.
 
 Bounded by `swarm.reworkRounds` (fix rounds per panel); `review.maxRounds` bounds the panels with findings per card, and at the cap the table in /maxine-agents:review step 4 applies. The fresh brief needs the foreground-only / commit-incrementally rules asserted
-explicitly.
+explicitly. Which findings get a card instead: `${CLAUDE_PLUGIN_ROOT}/docs/review-contract.md`, point 5 of the orchestrator's list.
 
 ## Escalate
 
@@ -131,12 +131,6 @@ carries `model: <topTier>`, the original epic and host `requires:`, and the WIP 
 It is ready immediately, so a later iteration spawns a topTier implementer for it; escalation never waits on the
 user — it is how the loop stays autonomous when a cheap model cannot finish
 (an escalation pickup is not escalated again: re-file it smaller or close it with the reason, routing.md).
-
-## Out-of-scope findings become cards
-
-A review finding real-but-broader than this card is never dropped and never widens the diff — file it on
-the spot: `/maxine-agents:file-card --prefix FIX ... --origin review` (the `--origin` label/telemetry keeps "is
-review triage actually filing" a measured rate in `vsm-report.sh`).
 
 ## Review-catch telemetry
 

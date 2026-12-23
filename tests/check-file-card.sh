@@ -125,7 +125,7 @@ good_card="$cards_dir/good.md"
 write_valid_card "$good_card" "First card"
 
 # --- T1: mint the first id for a fresh prefix -------------------------------
-out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$good_card" --kebab first-card 2>&1)
+out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$good_card" --kebab first-card 2>&1)
 rc=$?
 report "T1: exits 0 minting the first id" "$rc"
 case "$out" in
@@ -168,7 +168,7 @@ git -C "$fwork" push -q origin main
 
 card2="$cards_dir/card2.md"
 write_valid_card "$card2" "Second card"
-out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card2" --kebab second-card 2>&1)
+out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card2" --kebab second-card 2>&1)
 case "$out" in
     *FIX6*) report "T2: mints FIX6 given FIX1 (own) + FIX5 (planted) existing" 0 ;;
     *) report "T2: mints FIX6 given FIX1 (own) + FIX5 (planted) existing -- got: $out" 1 ;;
@@ -182,7 +182,7 @@ git -C "$fwork" push -q origin "${fake_tip}:refs/maxine-agents/claim/FIX7"
 
 card3="$cards_dir/card3.md"
 write_valid_card "$card3" "Third card"
-out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card3" --kebab third-card 2>&1)
+out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card3" --kebab third-card 2>&1)
 case "$out" in
     *FIX8*) report "T3: collision on pre-claimed FIX7 retries to FIX8" 0 ;;
     *) report "T3: collision on pre-claimed FIX7 retries to FIX8 -- got: $out" 1 ;;
@@ -217,7 +217,7 @@ dd_tree=$(printf '' | git -C "$dwork" hash-object -t tree -w --stdin)
 git -C "$dwork" update-ref refs/heads/origin/main "$(git -C "$dwork" commit-tree "$dd_tree" -m decoy)"
 card_d="$cards_dir/card-decoy.md"
 write_valid_card "$card_d" "Decoy-shadowed card"
-out=$(cd "$dwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card_d" --kebab decoy-card 2>&1)
+out=$(cd "$dwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card_d" --kebab decoy-card 2>&1)
 case "$out" in
     *FIX6*) report "T3b: a local origin/main branch does not hide FIX5 on the remote (mints FIX6)" 0 ;;
     *) report "T3b: a local origin/main branch does not hide FIX5 on the remote -- got: $out" 1 ;;
@@ -227,14 +227,14 @@ git -C "$dwork" update-ref -d refs/heads/origin/main
 # --- T4: --prefix/--id both omitted defaults to the first cardPrefixes ------
 card4="$cards_dir/card4.md"
 write_valid_card "$card4" "Fourth card"
-out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --file "$card4" --kebab fourth-card 2>&1)
+out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --file "$card4" --kebab fourth-card 2>&1)
 case "$out" in
     *FIX9*) report "T4: omitted --prefix/--id defaults to configured cardPrefixes (FIX9)" 0 ;;
     *) report "T4: omitted --prefix/--id defaults to configured cardPrefixes (FIX9) -- got: $out" 1 ;;
 esac
 
 # --- T5: CLI-arg error -- missing --file -------------------------------------
-out=$(cd "$fwork" && "$file_card" --prefix FIX 2>&1)
+out=$(cd "$fwork" && "$file_card" --origin selftest --prefix FIX 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ]; then
     report "T5: missing --file exits non-zero" 0
@@ -254,7 +254,7 @@ multikind="$cards_dir/multikind.md"
 write_valid_card "$multikind" "Multi kind"
 sed 's/^kind: chore$/kind: fix harness/' "$multikind" > "$multikind.tmp" && mv "$multikind.tmp" "$multikind"
 for kc in nokind badkind multikind; do
-    out=$(cd "$fwork" && "$file_card" --prefix FIX --file "$cards_dir/$kc.md" --kebab "$kc" 2>&1)
+    out=$(cd "$fwork" && "$file_card" --origin selftest --prefix FIX --file "$cards_dir/$kc.md" --kebab "$kc" 2>&1)
     rc=$?
     [ "$rc" -ne 0 ] && report "T6k: $kc card exits non-zero" 0 || report "T6k: $kc card exits non-zero" 1
     case "$out" in
@@ -271,7 +271,7 @@ done
 # --- T6: front-matter validation error -- missing model: --------------------
 bad_card="$cards_dir/bad.md"
 write_card_missing_model "$bad_card"
-out=$(cd "$fwork" && "$file_card" --prefix FIX --file "$bad_card" 2>&1)
+out=$(cd "$fwork" && "$file_card" --origin selftest --prefix FIX --file "$bad_card" 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ]; then
     report "T6: card missing model: exits non-zero" 0
@@ -286,7 +286,7 @@ esac
 # filing should still land on FIX10 (T4 minted FIX9).
 card6="$cards_dir/card6.md"
 write_valid_card "$card6" "Sixth card"
-out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card6" --kebab sixth-card 2>&1)
+out=$(cd "$fwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card6" --kebab sixth-card 2>&1)
 case "$out" in
     *FIX10*) report "T6: rejected filing did not burn a mint number (next is still FIX10)" 0 ;;
     *) report "T6: rejected filing did not burn a mint number (next is still FIX10) -- got: $out" 1 ;;
@@ -295,7 +295,7 @@ esac
 # --- T7: explicit --id mode (slug-style id, no numeric mint) ----------------
 card7="$cards_dir/card7.md"
 write_valid_card "$card7" "Seventh card"
-out=$(cd "$fwork" && "$file_card" --id CHORE-demo-thing --file "$card7" 2>&1)
+out=$(cd "$fwork" && "$file_card" --origin selftest --id CHORE-demo-thing --file "$card7" 2>&1)
 rc=$?
 report "T7: explicit --id mode exits 0" "$rc"
 staged7=$(find "$fwork/kanban/backlog" -maxdepth 1 -name 'CHORE-demo-thing-*.md' 2>/dev/null | head -1)
@@ -318,7 +318,7 @@ export PATH="$gh_bin_dir:$PATH"
 
 card8="$cards_dir/card8.md"
 write_valid_card "$card8" "Issues-mode card"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card8" --kebab issues-card --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card8" --kebab issues-card --source issues 2>&1)
 rc=$?
 report "T8: issues-mode filing exits 0" "$rc"
 case "$out" in
@@ -360,7 +360,7 @@ jq -n '{title:"Old e2e card (closed anomalous)", body:"planted by T8b",
 echo 2 > "$gh_state_dir/issue-counter"
 card9="$cards_dir/card9.md"
 write_valid_card "$card9" "Post-anomaly card"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$card9" --kebab post-anomaly --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$card9" --kebab post-anomaly --source issues 2>&1)
 rc=$?
 report "T8b: issues-mode filing exits 0 with a closed anomalous id present" "$rc"
 case "$out" in
@@ -468,7 +468,7 @@ issue_labels() { jq -r '.labels | join(",")' "$gh_state_dir/issues/$1.json" 2>/d
 
 # --- L1: session A files ZC1; its claim ends as a MINTED tombstone ------------
 card_l1="$cards_dir/l1.md"; write_valid_card "$card_l1" "Session A card"
-out_a=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZC --file "$card_l1" --kebab session-a --source issues 2>&1)
+out_a=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZC --file "$card_l1" --kebab session-a --source issues 2>&1)
 rc=$?
 report "L1: session A files its card (exit 0)" "$rc"
 case "$out_a" in
@@ -491,7 +491,7 @@ cache_before=$(cat "$iwork2/.claude/.issues-ready-cache.tsv")
 printf '%s' 999 > "$tmp/lag-count"
 card_l2="$cards_dir/l2.md"; write_valid_card "$card_l2" "Session B card"
 out_b=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$a_num" LAG_HIDE_COUNT="$tmp/lag-count" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZC --file "$card_l2" --kebab session-b --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZC --file "$card_l2" --kebab session-b --source issues 2>&1)
 rc=$?
 report "L2: session B files its card (exit 0)" "$rc"
 case "$out_b" in
@@ -521,7 +521,7 @@ esac
 calls_before=$(grep -c '^issue create' "$gh_state_dir/calls.log" 2>/dev/null || true)
 card_l4="$cards_dir/l4.md"; write_valid_card "$card_l4" "Never filed"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_FAIL="$tmp/lag-fail" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZC --file "$card_l4" --kebab never --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZC --file "$card_l4" --kebab never --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L4: with the Issues API unreachable the mint exits non-zero (rc=$rc)" $?
 case "$out" in
@@ -538,7 +538,7 @@ rm -f "$tmp/lag-fail"
 # --- L5: no minted tombstone to stop it (a session without LOOP186, or a reaped ref) and a lagging
 # index: both sessions file the same id; the LATER filer yields, re-mints and re-labels its own Issue
 card_l5a="$cards_dir/l5a.md"; write_valid_card "$card_l5a" "First filer"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZD --file "$card_l5a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZD --file "$card_l5a" --kebab first --source issues 2>&1)
 d_first=$(printf '%s\n' "$out" | sed -n 's/.*ZD1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$d_first" ]; report "L5: fixture: the first filer holds ZD1 as issue #${d_first:-?}" $?
 git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZD1   # the ref guard is gone
@@ -546,7 +546,7 @@ printf '%s' 2 > "$tmp/lag-count"   # B's scan and its create-or-update lookup bo
 card_l5b="$cards_dir/l5b.md"; write_valid_card "$card_l5b" "Second filer"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$d_first" LAG_HIDE_COUNT="$tmp/lag-count" \
     FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZD --file "$card_l5b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZD --file "$card_l5b" --kebab second --source issues 2>&1)
 rc=$?
 report "L5: the second filer exits 0" "$rc"
 case "$out" in
@@ -580,7 +580,7 @@ n_zd1=$(grep -l '"id:ZD1"' "$gh_state_dir"/issues/*.json 2>/dev/null | wc -l | t
 # --- L6: the same collision, but the re-label (gh issue edit) fails: the winner's id must not be
 # left a live claim of this exited session, and the new id must not be released plainly
 card_l6a="$cards_dir/l6a.md"; write_valid_card "$card_l6a" "First filer E"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZE --file "$card_l6a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZE --file "$card_l6a" --kebab first --source issues 2>&1)
 e_first=$(printf '%s\n' "$out" | sed -n 's/.*ZE1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$e_first" ]; report "L6: fixture: the first filer holds ZE1 as issue #${e_first:-?}" $?
 git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZE1
@@ -589,7 +589,7 @@ printf '%s' 2 > "$tmp/lag-count"
 card_l6b="$cards_dir/l6b.md"; write_valid_card "$card_l6b" "Second filer E"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$e_first" LAG_HIDE_COUNT="$tmp/lag-count" LAG_EDIT_FAIL="$tmp/lag-edit-fail" TMPDIR="$tmp/ktmp" \
     FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZE --file "$card_l6b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZE --file "$card_l6b" --kebab second --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L6: the second filer fails when the re-label fails (rc=$rc)" $?
 case "$out" in
@@ -615,7 +615,7 @@ report "L6: ...and leaves no card copy behind" $?
 # --- L7: the re-label works but the index never shows the Issue under its new label: the "not
 # re-staging" die. Both claims end minted, the card copy is kept and named, the Issue has the new label
 card_l7a="$cards_dir/l7a.md"; write_valid_card "$card_l7a" "First filer F"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZF --file "$card_l7a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZF --file "$card_l7a" --kebab first --source issues 2>&1)
 f_first=$(printf '%s\n' "$out" | sed -n 's/.*ZF1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$f_first" ]; report "L7: fixture: the first filer holds ZF1 as issue #${f_first:-?}" $?
 f_second=$((f_first + 1))
@@ -625,7 +625,7 @@ card_l7b="$cards_dir/l7b.md"; write_valid_card "$card_l7b" "Second filer F"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$f_first" LAG_HIDE_COUNT="$tmp/lag-count" \
     TMPDIR="$tmp/ktmp" LAG_BLIND_NUM="$f_second" LAG_BLIND_Q='labels=id%3AZF2' \
     FILE_CARD_VISIBILITY_RETRIES=2 FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZF --file "$card_l7b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZF --file "$card_l7b" --kebab second --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L7: the second filer dies when the index never shows the re-label (rc=$rc)" $?
 case "$out" in
@@ -652,7 +652,7 @@ esac
 # --- L8: the collision re-mint cannot claim ANY id (a rival holds the next one live, one retry): it
 # must fail loudly, leave its Issue labeled with the id it filed under, and never "re-label" to the old id
 card_l8a="$cards_dir/l8a.md"; write_valid_card "$card_l8a" "First filer H"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZH --file "$card_l8a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZH --file "$card_l8a" --kebab first --source issues 2>&1)
 h_first=$(printf '%s\n' "$out" | sed -n 's/.*ZH1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$h_first" ]; report "L8: fixture: the first filer holds ZH1 as issue #${h_first:-?}" $?
 h_second=$((h_first + 1))
@@ -664,7 +664,7 @@ printf '%s' 2 > "$tmp/lag-count"
 card_l8b="$cards_dir/l8b.md"; write_valid_card "$card_l8b" "Second filer H"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$h_first" LAG_HIDE_COUNT="$tmp/lag-count" \
     FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=1 \
-    "$file_card" --prefix ZH --file "$card_l8b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZH --file "$card_l8b" --kebab second --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L8: the second filer fails (rc=$rc)" $?
 case "$out" in
@@ -692,7 +692,7 @@ git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZH2
 # --- L9: the re-mint's scan fails after the old id was handed off: the exit trap must not release
 # (delete) the winner's minted tombstone
 card_l9a="$cards_dir/l9a.md"; write_valid_card "$card_l9a" "First filer G"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZG --file "$card_l9a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZG --file "$card_l9a" --kebab first --source issues 2>&1)
 g_first=$(printf '%s\n' "$out" | sed -n 's/.*ZG1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$g_first" ]; report "L9: fixture: the first filer holds ZG1 as issue #${g_first:-?}" $?
 git -C "$iorigin" update-ref -d refs/maxine-agents/claim/ZG1
@@ -700,7 +700,7 @@ printf '%s' 2 > "$tmp/lag-count"; rm -f "$tmp/lag-scan-count"
 card_l9b="$cards_dir/l9b.md"; write_valid_card "$card_l9b" "Second filer G"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$g_first" LAG_HIDE_COUNT="$tmp/lag-count" \
     LAG_SCAN_FAIL_AT=2 LAG_SCAN_COUNT="$tmp/lag-scan-count" FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZG --file "$card_l9b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZG --file "$card_l9b" --kebab second --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L9: the second filer fails when the re-mint scan fails (rc=$rc)" $?
 case "$(claim_subject ZG1)" in
@@ -713,7 +713,7 @@ esac
 # round 2 mints ZJ3 and its re-label is refused. ZJ3 never reached our Issue: the exit trap must not
 # write "released ZJ3 (minted <our issue>)" -- that would tombstone an id our Issue does not carry.
 card_l10a="$cards_dir/l10a.md"; write_valid_card "$card_l10a" "First filer J"
-out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix ZJ --file "$card_l10a" --kebab first --source issues 2>&1)
+out=$(cd "$iwork" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix ZJ --file "$card_l10a" --kebab first --source issues 2>&1)
 j_first=$(printf '%s\n' "$out" | sed -n 's/.*ZJ1 -> issues (state:backlog, created #\([0-9]*\))$/\1/p' | tail -1)
 [ -n "$j_first" ]; report "L10: fixture: the first filer holds ZJ1 as issue #${j_first:-?}" $?
 j_second=$((j_first + 1))
@@ -724,7 +724,7 @@ card_l10b="$cards_dir/l10b.md"; write_valid_card "$card_l10b" "Second filer J"
 out=$(cd "$iwork2" && PATH="$lag_bin:$PATH" LAG_HIDE_NUM="$j_first" LAG_HIDE_COUNT="$tmp/lag-count" \
     LAG_LATE_NUM="$j_first" LAG_LATE_LABEL=id:ZJ2 LAG_EDIT_FAIL_Q=id:ZJ3 TMPDIR="$tmp/ktmp" \
     FILE_CARD_VISIBILITY_DELAY=0 FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix ZJ --file "$card_l10b" --kebab second --source issues 2>&1)
+    "$file_card" --origin selftest --prefix ZJ --file "$card_l10b" --kebab second --source issues 2>&1)
 rc=$?
 [ "$rc" -ne 0 ]; report "L10: the second filer dies in its second collision round (rc=$rc)" $?
 case "$out" in
@@ -747,6 +747,197 @@ case ",${l10_labels}," in
 esac
 
 # =============================================================================
+# THE ORIGIN AND THE REVIEW DOOR: a tracker, telemetry log and repository of their own.
+# =============================================================================
+plugin_root="$repo_root/plugins/maxine-agents"
+review_stamp="$plugin_root/scripts/review-stamp.sh"
+gwork=$(make_kanban_repo door issues)
+gstate="$tmp/gh-state-door"
+make_fake_gh "$tmp/gh-bin-door" "$gstate" >/dev/null
+glog="$tmp/door-telemetry.jsonl"
+gcard="$cards_dir/door.md"; write_valid_card "$gcard" "Door card"
+sed 's/^kind: chore$/kind: fix/' "$gcard" > "$gcard.tmp" && mv "$gcard.tmp" "$gcard"
+
+# door_config <findingDoor value, or - for none> [review.maxRounds]
+door_config() {
+    local door=""
+    [ "$1" = "-" ] || door="\"findingDoor\":\"$1\","
+    printf '{"kanban":{"source":"issues"},"cardPrefixes":["FIX"],"review":{%s"maxRounds":%s}}' "$door" "${2:-3}" > "$gwork/.claude/maxine-agents.json"
+}
+# door_file <file-card args...> -- files $gcard; sets out, rc, the Issue made (gnum, empty for none), its labels and the telemetry
+# rows of the call; gsame is 0 when the call wrote nothing at all: no gh call that writes, no claim ref
+door_file() {
+    local before after
+    before=$(cat "$gstate/issue-counter"); : > "$glog"; : > "$gstate/calls.log"
+    refs_before=$(git -C "$tmp/door-origin.git" for-each-ref)
+    out=$(cd "$gwork" && LOOP_TELEMETRY_LOG="${door_log:-$glog}" FAKE_GH_STATE_DIR="$gstate" FILE_CARD_VISIBILITY_DELAY=0 \
+        "$file_card" --prefix FIX --file "$gcard" "$@" 2>&1); rc=$?
+    after=$(cat "$gstate/issue-counter"); gnum=""; glabels=""
+    if [ "$after" != "$before" ]; then
+        gnum="$after"; glabels=",$(jq -r '.labels | join(",")' "$gstate/issues/$gnum.json"),"
+    fi
+    gsame=1
+    [ -z "$gnum" ] && [ "$refs_before" = "$(git -C "$tmp/door-origin.git" for-each-ref)" ] \
+        && ! grep -qE '^(issue (create|edit|close|reopen)|label create)' "$gstate/calls.log" && gsame=0
+    return 0
+}
+has() { case "$1" in (*"$2"*) return 0 ;; esac; return 1; }
+door_rows() { grep -c '"event":"card_door"' "$glog" || true; }
+# answered <answer> -- exactly one telemetry row, with this answer
+answered() { [ "$(door_rows)" = 1 ] && grep -q "\"event\":\"card_door\",\"answer\":\"$1\"" "$glog"; }
+
+# the card the findings are found in, and one reviewed commit
+jq -n '{title:"The reviewed card", body:"x", labels:["id:LOOP7","state:review"], state:"open"}' > "$gstate/issues/1.json"
+echo 1 > "$gstate/issue-counter"
+printf 'a\n' > "$gwork/a.txt"
+git -C "$gwork" add -- a.txt && git -C "$gwork" commit -q -m "a change"
+ghead=$(git -C "$gwork" rev-parse HEAD); gh7=$(printf '%s' "$ghead" | cut -c1-7)
+# door_stamp <card> -- a security report with every heading, stamped at the reviewed commit
+door_stamp() {
+    {
+        printf '## review-security -- %s @ %s\nVerdict: BLOCK\n' "$1" "$gh7"
+        printf '### Blockers\n- B1 the key is lost -- a.txt:1 -- Proof: ran it -- Fix: keep it\n'
+        printf '### Important\n- I1 a wrong message -- a.txt:1 -- Proof: ran it -- Fix: right it\n- O2 an old-looking id -- a.txt:1 -- Proof: ran it -- Fix: right it\n'
+        printf '### Older faults\n- O1 an old loss of data, a Blocker by its words -- a.txt:1 -- Proof: ran it -- Fix: keep it\n'
+        printf '### Notes (max 5)\n- N1 a critical Blocker, by its words only\n  - N3 is nested text\nCounted: 1 notes total, 0 unproven observations dropped\n'
+    } > "$tmp/door-report.md"
+    (cd "$gwork" && FAKE_GH_STATE_DIR="$gstate" "$review_stamp" write --head "$ghead" --base "$ghead~1" --card "$1" --pass "security=$tmp/door-report.md") > "$tmp/door-stamp.out" 2>&1 \
+        || report "door fixture: the stamp is written -- $(cat "$tmp/door-stamp.out")" 1
+}
+door_stamp LOOP7
+saved="$gwork/.claude/.pr-checks/reviews/$ghead-security.md"
+f_older="security:O1@$gh7"; f_note="security:N1@$gh7"; f_blocker="security:B1@$gh7"; f_important="security:I1@$gh7"
+
+# --- G1: no origin, no card, in every mode, before anything is written
+for m in - block off; do
+    door_config "$m"; door_file
+    [ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ]; report "G1: findingDoor $m: a card without an origin is refused and nothing is written (rc=$rc)" $?
+done
+has "$out" "--origin" && has "$out" "review" && has "$out" "friction" && has "$out" "owner"
+report "G1: ...the message lists the usual values -- $out" $?
+answered refused; report "G1: ...and the refusal is one telemetry row" $?
+
+# --- G2: block mode, one row per heading; the heading decides, not the letter and not the words
+door_config block
+door_file --origin review --finding "$f_older"
+[ "$rc" -eq 0 ] && [ -n "$gnum" ] && has "$glabels" ",origin:review," && ! has "$glabels" ",door:" && answered filed
+report "G2: an older fault is filed without a mark (rc=$rc, labels $glabels)" $?
+has "$glabels" ",found-in:LOOP7,"; report "G2: ...and says in which card it was found, from the saved report" $?
+older_num="$gnum"
+jq -r .body "$gstate/issues/${gnum:-0}.json" 2>/dev/null | grep -qF -- "$f_older"; report "G2: ...and names the finding: pass, id and commit" $?
+door_file --origin review --finding "$f_note"
+[ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ] && has "$out" "the pull request holds its text" && answered refused
+report "G2: a Note is refused, nothing is written, and the message says where its text is -- $out" $?
+for f in "$f_blocker" "$f_important" "security:O2@$gh7"; do
+    door_file --origin pre-pr-review --finding "$f"
+    [ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ] && has "$out" "fix it in this change" && answered refused
+    report "G2: $f is refused while a round is left, and nothing is written -- $out" $?
+done
+door_file --origin review
+[ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ] && has "$out" "--finding" && answered refused
+report "G2: a card from a review that names no finding is refused -- $out" $?
+door_config block 1
+for f in "$f_blocker" "$f_important"; do
+    door_file --origin review --finding "$f"
+    [ "$rc" -eq 0 ] && [ -n "$gnum" ] && ! has "$glabels" ",door:" && answered filed
+    report "G2: $f is filed once no round is left (rc=$rc, labels $glabels)" $?
+done
+door_file --origin review --finding "$f_note"
+[ "$rc" -ne 0 ] && has "$out" "the pull request holds its text"; report "G2: a Note is refused at the cap too" $?
+
+# --- G3: a finding that cannot be looked up is filed and marked
+door_config block
+# unresolved <name> <finding>
+unresolved() {
+    door_file --origin review --finding "$2"
+    [ "$rc" -eq 0 ] && has "$glabels" ",door:unresolved," && ! has "$glabels" ",door:override," && answered unresolved
+    report "G3: $1: filed and marked door:unresolved (rc=$rc, labels $glabels)" $?
+}
+unresolved "no stamp for the commit" "security:O1@0123456789"
+unresolved "the pass did not run" "spec:O1@$gh7"
+unresolved "the report holds no such id" "security:O9@$gh7"
+unresolved "an id in the text of another item is no item" "security:N3@$gh7"
+cp "$saved" "$tmp/saved.md"
+printf 'one more line\n' >> "$saved"
+unresolved "the report does not match the stamp's checksum" "$f_note"
+rm -f "$saved"
+unresolved "the report is gone" "$f_note"
+[ -n "$gnum" ] && ! has "$glabels" ",found-in:"; report "G3: ...and no card is guessed for found-in" $?
+unresolved_num="$gnum"
+cp "$tmp/saved.md" "$saved"
+
+# --- G4: a refusal is overridden with a reason, which is text and nothing else
+reason='the $(touch "'"$tmp"'/door-ran") `id` %s %n case'
+door_file --origin review --finding "$f_note" --override "$reason"
+[ "$rc" -eq 0 ] && has "$glabels" ",door:override," && answered overridden
+report "G4: an overridden refusal is filed and marked door:override (rc=$rc, labels $glabels)" $?
+jq -r .body "$gstate/issues/${gnum:-0}.json" 2>/dev/null | grep -qF -- "$reason" && [ ! -e "$tmp/door-ran" ]
+report "G4: ...and the card holds the reason word for word" $?
+door_file --origin review --finding "$f_older" --override "not needed"
+[ "$rc" -eq 0 ] && ! has "$glabels" ",door:" && answered filed; report "G4: an override that nothing needed leaves no mark" $?
+
+# --- G5: report (the default) files what block refuses, says so, and records it; off says nothing; another value is named
+for m in - report banana; do
+    door_config "$m"
+    for f in "$f_note:the pull request holds its text" "$f_blocker:fix it in this change"; do
+        door_file --origin review --finding "${f%:*}"
+        [ "$rc" -eq 0 ] && [ -n "$gnum" ] && has "$out" "${f##*:}" && ! has "$glabels" ",door:" && answered refused
+        report "G5: findingDoor $m: ${f%:*} is filed, the refusal is printed and recorded (rc=$rc, labels $glabels)" $?
+    done
+done
+has "$out" "banana"; report "G5: ...and the unknown value is named -- $out" $?
+door_config report; door_file --origin pre-pr-review
+[ "$rc" -eq 0 ] && has "$out" "--finding" && answered refused; report "G5: report: a card that names no finding is filed as before, and said" $?
+door_config off; door_file --origin review --finding "$f_note"
+[ "$rc" -eq 0 ] && ! has "$out" "pull request" && [ "$(door_rows)" = 0 ] && has "$glabels" ",found-in:LOOP7,"
+report "G5: off: the card is filed, nothing is judged, found-in stays (labels $glabels)" $?
+
+# --- G6: found-in for the other origins
+door_config block
+door_file --origin harvest --found-in LOOP7
+[ "$rc" -eq 0 ] && has "$glabels" ",found-in:LOOP7," && has "$glabels" ",origin:harvest,"; report "G6: --found-in is a label (labels $glabels)" $?
+door_file --origin harvest
+[ "$rc" -eq 0 ] && ! has "$glabels" ",found-in:" && [ "$(door_rows)" = 0 ]; report "G6: a card without one is filed as before" $?
+for id in 'LOOP8:the tracker holds no such card' 'loop7:the tracker holds no such card' 'LOOP7,door=x:must be a card id' 'LOOP7 x:must be a card id'; do
+    door_file --origin harvest --found-in "${id%%:*}"
+    [ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ] && has "$out" "${id#*:}"; report "G6: --found-in '${id%%:*}' is refused and nothing is written -- $out" $?
+done
+door_stamp "an uncarded change"
+door_file --origin review --finding "$f_older"
+[ "$rc" -eq 0 ] && ! has "$glabels" ",found-in:"; report "G6: a report on no card gives no found-in label, and its finding is filed (labels $glabels)" $?
+
+# --- G7: a telemetry log that cannot be written changes no answer
+door_stamp LOOP7
+door_log="$tmp/no-such-file/x"; : > "$tmp/no-such-file"
+door_file --origin review --finding "$f_note"; [ "$rc" -ne 0 ] && [ "$gsame" -eq 0 ] && has "$out" "the pull request holds its text"; report "G7: without a telemetry log a Note is still refused" $?
+door_file --origin review --finding "$f_older"; [ "$rc" -eq 0 ] && [ -n "$gnum" ]; report "G7: ...and an older fault still filed" $?
+door_log=""
+
+# --- G8: the reader of the labels (progress-data.sh) understands the cards made above
+drift_jq=$(sed -n "s/^_PD_DRIFT_JQ='\(.*\)'\$/\1/p" "$plugin_root/scripts/progress-data.sh")
+drift_row() { jq -r "{number: $1, created_at: \"t\", closed_at: null, labels: [.labels[] | {name: .}]} | $drift_jq" "$gstate/issues/$1.json" | cut -f4-6 | tr '\t' ' '; }
+older_row=$(drift_row "$older_num"); unresolved_row=$(drift_row "$unresolved_num")   # found in, past the door, kind fix
+[ -n "$drift_jq" ] && [ "$older_row" = "LOOP7 0 1" ]; report "G8: progress-data.sh reads the older fault's card as found in LOOP7, not past the door ($older_row)" $?
+[ "$unresolved_row" = "- 1 1" ]; report "G8: ...and the unresolved one as past the door ($unresolved_row)" $?
+
+# --- G9: every shipped call of file-card names an origin, on its line or the next one
+callers=$(cd "$plugin_root" && awk '
+    FNR == 1 { if (held != "") print held; held = "" }
+    held != "" { if ($0 !~ /--origin/) print held; held = "" }
+    /file-card(\.sh"?)?`? (--(prefix|id|file) |\\$)|via `\/maxine-agents:file-card/ && !/^#/ && !/--origin/ && FILENAME != "scripts/file-card.sh" { held = FILENAME ":" FNR ": " $0 }
+    END { if (held != "") print held }' scripts/*.sh commands/*.md README.md)
+[ -z "$callers" ]; report "G9: every shipped call of file-card names an origin -- without one: $callers" $?
+
+# --- G10: the default may stay "report" until 2027-02-01; then the rule is switched on or removed
+# door_overdue <today> <default>
+door_overdue() { [ "$2" = report ] && [ "$1" \> 2027-02-01 ]; }
+door_overdue 2027-02-02 report && ! door_overdue 2027-02-01 report && ! door_overdue 2027-02-02 block; report "G10: the deadline is 2027-02-01, and only for report" $?
+door_default=$(jq -r '.review.findingDoor' "$plugin_root/defaults.json")
+case "$door_default" in (report|block|off) report "G10: defaults.json holds review.findingDoor ($door_default)" 0 ;; (*) report "G10: defaults.json holds review.findingDoor (got $door_default)" 1 ;; esac
+! door_overdue "$(date -u +%Y-%m-%d)" "$door_default"
+report "G10: review.findingDoor is still \"report\" after 2027-02-01: read the card_door rows, then switch the rule on (\"block\") or remove it" $?
+
+# =============================================================================
 # REFS MODE (AR-16/LOOP62): the refs_all_card_ids mint-enumeration arm +
 # fail-closed die. A dedicated fake gh (fresh bin/state, PATH-prefixed only
 # for these calls) is a zero-gh tripwire distinct from the ISSUES MODE
@@ -760,7 +951,7 @@ make_fake_gh "$rgh_bin" "$rgh_state" >/dev/null
 card10="$cards_dir/card10.md"
 write_valid_card "$card10" "Refs first card"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix FIX --file "$card10" --kebab refs-first --source refs 2>&1)
+    "$file_card" --origin selftest --prefix FIX --file "$card10" --kebab refs-first --source refs 2>&1)
 rc=$?
 report "T9: refs-mode filing exits 0" "$rc"
 case "$out" in
@@ -802,7 +993,7 @@ CARD
 card11="$cards_dir/card11.md"
 write_valid_card "$card11" "Refs second card"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix FIX --file "$card11" --kebab refs-second --source refs 2>&1)
+    "$file_card" --origin selftest --prefix FIX --file "$card11" --kebab refs-second --source refs 2>&1)
 case "$out" in
     *FIX6*) report "T10: mints FIX6 given FIX1 (own) + FIX5 (planted card ref) existing" 0 ;;
     *) report "T10: mints FIX6 given FIX1 (own) + FIX5 (planted card ref) existing -- got: $out" 1 ;;
@@ -817,7 +1008,7 @@ printf '{"kanban":{"source":"refs"},"cardPrefixes":["FIX"],"tracker":{"remote":"
 card12="$cards_dir/card12.md"
 write_valid_card "$card12" "Refs card that must not mint"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix FIX --file "$card12" --kebab refs-blocked --source refs 2>&1)
+    "$file_card" --origin selftest --prefix FIX --file "$card12" --kebab refs-blocked --source refs 2>&1)
 rc=$?
 if [ "$rc" -ne 0 ]; then
     report "T11: unreachable tracker.remote fails closed (non-zero exit)" 0
@@ -836,7 +1027,7 @@ printf '{"kanban":{"source":"refs"},"cardPrefixes":["FIX"]}' > "$rwork/.claude/m
 card13="$cards_dir/card13.md"
 write_valid_card "$card13" "Refs card after recovery"
 out=$(cd "$rwork" && FAKE_GH_STATE_DIR="$rgh_state" PATH="$rgh_bin:$PATH" FILE_CARD_MAX_RETRIES=5 \
-    "$file_card" --prefix FIX --file "$card13" --kebab refs-recovered --source refs 2>&1)
+    "$file_card" --origin selftest --prefix FIX --file "$card13" --kebab refs-recovered --source refs 2>&1)
 case "$out" in
     *FIX7*) report "T11: after the tracker recovers, the mint resumes at FIX7 (no duplicate/gap from the failed attempt)" 0 ;;
     *) report "T11: after the tracker recovers, the mint resumes at FIX7 -- got: $out" 1 ;;

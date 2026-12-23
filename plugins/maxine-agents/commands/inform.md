@@ -104,7 +104,7 @@ EOF
 ```bash
 cd <repo-root>
 "${CLAUDE_PLUGIN_ROOT}/scripts/file-card.sh" \
-    --prefix INFORM \
+    --prefix INFORM --origin inform \
     --file "$SCRATCH" \
     [--kebab short-slug]
 ```

@@ -154,8 +154,7 @@ a full panel spend. Detail: `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/review.md`.
   session re-files the card at a smaller scope that can pass, or closes it with the reason, then pulls the next
   card.
 
-Out-of-scope review findings become cards on the spot (`/maxine-agents:file-card --prefix FIX ... --origin review`), never a
-wider diff. Log every reviewed card with `"${CLAUDE_PLUGIN_ROOT}/scripts/log-review-catch.sh"` (the invocation and
+Which findings get a card: point 5 of the orchestrator's list in the review contract. Log every reviewed card with `"${CLAUDE_PLUGIN_ROOT}/scripts/log-review-catch.sh"` (the invocation and
 its enums: ship.md), clean accepts included — they are the denominator the rework and escalation rates need.
 
 ### 7. Log + loop

@@ -144,7 +144,7 @@ Leave the scratch worktrees: `review-stamp.sh write` removes the ones `make-revi
    ```
    (`clean-accept` for a clean panel), and carry the outcome into the
    receipt when you build it: `--check "review=blockers:<b>,important:<i>,notes:<n>,passes:<k>"`.
-6. Findings broader than the change → `file-card.sh --origin review`.
+6. File a card only for a finding that the contract gives one (point 5 of the orchestrator's list).
 
 ### At the cap
 
@@ -157,7 +157,7 @@ goes to the Blocker row, and there is no further fix and panel. Find the card's 
 |---|---|---|---|
 | Blocker open | `review.onCap` `escalate` (default): one top-tier pickup through `escalate-card.sh`, with each open Blocker and its proof in the reason, which fixes the Blocker or cuts that part out of the change for a new card; its one panel decides (`rounds ESCALATE-<id>` has a cap of 1). `hold`: hold now. | Fresh top-tier agent | Merged; held if still blocked, with the blocked part filed as a smaller card |
 | Important open | One fix, then one panel. An Important still open after it is accepted with a reason (`--accepted`) and filed as a card. | Implementer, reviewers, orchestrator | Merged, or the Blocker row |
-| Only notes | Merge. At most one follow-up card. | Orchestrator | Merged |
+| Only notes | Merge. | Orchestrator | Merged |
 | No findings, head changed | `amend --rebased` when the change replays exactly; otherwise one panel. | Orchestrator, reviewers | Merged, or the row for what it finds |
 | Gate red after a clean panel | Fix, run the gate, then the row above. At most `swarm.reworkRounds` fixes. | Implementer | Merged or held |
 

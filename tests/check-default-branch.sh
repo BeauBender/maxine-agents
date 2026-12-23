@@ -99,11 +99,11 @@ report "3n: dep_done on an id that is not in done/ returns non-zero" $?
 
 gc="$tmp/card.md"
 printf '%s\n' '---' 'epic: tooling' 'depends_on: []' 'gate: ""' 'requires: []' 'model: sonnet' 'kind: chore' '---' '' '# PLACEHOLDER -- t' 'body' > "$gc"
-out=$(cd "$work" && FILE_CARD_MAX_RETRIES=5 "$file_card" --prefix FIX --file "$gc" --kebab t 2>&1); rc=$?
+out=$(cd "$work" && FILE_CARD_MAX_RETRIES=5 "$file_card" --origin selftest --prefix FIX --file "$gc" --kebab t 2>&1); rc=$?
 [ "$rc" -eq 0 ] && git -C "$work" ls-tree -r --name-only HEAD kanban | grep -q 'kanban/backlog/FIX1-t.md'
 report "4a: file-card files a card from the checkout parked on master ($out)" $?
 git -C "$work" checkout -q -b side
-out=$(cd "$work" && "$file_card" --prefix FIX --file "$gc" --kebab u 2>&1); rc=$?
+out=$(cd "$work" && "$file_card" --origin selftest --prefix FIX --file "$gc" --kebab u 2>&1); rc=$?
 [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "not 'master'"
 report "4b: file-card refuses when parked elsewhere and the message names master" $?
 printf '%s' "$out" | grep -q 'remote set-head origin -a'
@@ -184,7 +184,7 @@ report "13a: the evil-name fixture is built (origin/HEAD names the dashed branch
 # shellcheck source=../plugins/maxine-agents/scripts/kanban-lib.sh
 (cd "$ework" && . "$kanban_lib" && dep_done DN1) >/dev/null 2>&1
 (cd "$ework" && "$kanban_sh" gate-clear BL1 >/dev/null 2>&1)
-(cd "$ework" && FILE_CARD_MAX_RETRIES=1 "$file_card" --prefix FIX --file "$gc" --kebab v >/dev/null 2>&1)
+(cd "$ework" && FILE_CARD_MAX_RETRIES=1 "$file_card" --origin selftest --prefix FIX --file "$gc" --kebab v >/dev/null 2>&1)
 (cd "$ework" && "$touchset" verify BL1 evil-local >/dev/null 2>&1)
 [ ! -e "$evil_marker" ]
 report "13: no dash-led default-branch name runs a command through claim, dep_done or gate-clear" $?
@@ -210,7 +210,7 @@ swork=$(evil_fixture semi "$semi_branch")
 got=$(cd "$swork" && . "$kanban_lib" && _kanban_default_branch)
 [ "$got" = "main" ]
 report "17a: the helper answers main for a name holding a semicolon (got '$got')" $?
-out=$(cd "$swork" && FILE_CARD_MAX_RETRIES=1 "$file_card" --prefix FIX --file "$gc" --kebab w 2>&1); rc=$?
+out=$(cd "$swork" && FILE_CARD_MAX_RETRIES=1 "$file_card" --origin selftest --prefix FIX --file "$gc" --kebab w 2>&1); rc=$?
 [ "$rc" -ne 0 ] && ! printf '%s' "$out" | grep -F 'master;' >/dev/null && [ ! -e "$semi_marker" ]
 report "17b: file-card's refusal text holds no semicolon-bearing branch name and no marker appears (rc $rc)" $?
 pwork=$(evil_fixture plus "+master")

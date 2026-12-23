@@ -1,5 +1,5 @@
 ---
-description: Pre-PR gate. Runs the repo's gate command, runs a code review, addresses in-scope findings, files follow-up cards for out-of-scope findings, then creates the PR only if everything is green — one PR ritual (gate → review → create-only-if-green).
+description: Pre-PR gate. Runs the repo's gate command, runs a code review, fixes its findings or files a card where the review contract gives one, then creates the PR only if everything is green — one PR ritual (gate → review → create-only-if-green).
 ---
 
 **Precondition:** if the repo has no `.claude/maxine-agents.json`, stop and tell the user to run `/maxine-agents:init`; do not write anything.
@@ -58,20 +58,9 @@ user, for anything ambiguous) to proceed anyway.
 
 ### Triage non-critical findings
 
-For each Important/Suggestion finding, classify as:
-- **In scope for the current card** — directly related to what changed, or
-  a regression risk in the modified area: **fix it now** as part of this
-  PR (in the main session, by spawning an implementer at the routed tier; an implementer running this command fixes it itself).
-- **Out of scope** — touches unrelated code, requires its own design, or
-  is broader than the current card: **file a follow-up card** (template at
-  bottom) via `/maxine-agents:file-card --prefix FIX ... --origin pre-pr-review`
-  (the `--origin` attribution is how "is triage actually filing" stays a
-  measured rate in `vsm-report.sh`, not an intention).
-- **Suggestion-tier** — file as a card only if concrete and self-contained.
-  Drop nitpicks.
-
-Do not pile unrelated work into the current PR. The whole point of
-follow-up cards is to keep the current change focused.
+**Fix each Important now** as part of this PR (in the main session, by spawning an implementer at the routed tier; an implementer running this command fixes it itself).
+A finding that the contract gives a card (point 5 of the orchestrator's list) is filed from the template at the
+bottom with `/maxine-agents:file-card --prefix FIX --origin pre-pr-review --finding <pass>:<id>@<head> ...`.
 
 ### Re-run the gate if you fixed anything
 

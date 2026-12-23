@@ -134,9 +134,9 @@ scope_fm_line=""
 # -- Act 1: file the prevention card via file-card.sh ------------------------
 file_card_out=""
 if [ -n "$source_arg" ]; then
-    file_card_out=$("$script_dir/file-card.sh" --prefix "$prefix" --file "$card_file" "$source_arg")
+    file_card_out=$("$script_dir/file-card.sh" --prefix "$prefix" --file "$card_file" --origin friction "$source_arg")
 else
-    file_card_out=$("$script_dir/file-card.sh" --prefix "$prefix" --file "$card_file")
+    file_card_out=$("$script_dir/file-card.sh" --prefix "$prefix" --file "$card_file" --origin friction)
 fi
 printf '%s\n' "$file_card_out"
 

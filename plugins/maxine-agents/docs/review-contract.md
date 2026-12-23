@@ -156,8 +156,10 @@ Coverage: <what was read and run; what could not be run and why>
 4. Log one `log-review-catch.sh` row per reviewed card (clean accepts
    included) and pass the review outcome into the receipt:
    `receipt.sh build <id> ... --check "review=blockers:<b>,important:<i>,notes:<n>,passes:<k>"`.
-5. Findings broader than the card become cards (`file-card.sh --origin
-   review`), never a widened diff.
+5. **Which findings get a card.** Only the heading that holds the finding decides: an older fault gets one; a Blocker or
+   an Important is fixed in this change, and gets one only when `review-stamp.sh rounds <card>` allows no further round;
+   a Note gets none, the pull request holds its text. File it with `file-card.sh --origin review --finding
+   <pass>:<id>@<head>`; `--override "<reason>"` files a refused one (`review.findingDoor`: `docs/config-spec.md`).
 6. Name each older fault of an earlier panel that is still open (its report is in `.claude/.pr-checks/reviews/`)
    in the next panel's brief, and that panel repeats it: only the reports of the stamped head reach the receipt.
 

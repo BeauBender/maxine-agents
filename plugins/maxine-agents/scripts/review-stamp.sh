@@ -7,7 +7,7 @@
 #   write --head <sha> --base <sha> [--card <id>] --pass <name>=<report-file> ... [--accepted "<pass>:<Ix>: <reason>" ...]
 #   amend --head <new> --from <old> --accepted "<pass>:<Ix>: fixed in <sha7> | <reason>" ...
 #   amend --rebased --from <old> --head <new> [--base <ref>]   |   amend --rebased --old-base <sha> --from <old> --head <new> [--base <ref>]
-#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha> [--findings]   (print the stamp JSON, or the text of its older faults and Notes; rc 1 if none)   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
+#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha> [--findings]   (print the stamp JSON, or the text of its older faults and Notes; rc 1 if none)   |   heading --head <sha> --pass <pass>:<id>   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
 # Each subcommand's contract is documented above its arm below. Each passes[] entry is one JSON line (with important_ids), so the reader needs no jq;
 # scalars are read via _devloop_getpath. amend copies each carried report to the new head's name; reports are pruned only once their stamp is gone
 # (stamps after 7 days). bash 3.2 safe.
@@ -524,7 +524,7 @@ _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <am
 }
 
 cmd="${1:-}"
-[ -n "$cmd" ] || die "usage: review-stamp.sh {write|amend|check|show|rounds} ..."
+[ -n "$cmd" ] || die "usage: review-stamp.sh {write|amend|check|show|heading|rounds} ..."
 shift
 
 # rounds <card>: the card's panels (an amend is not a panel) written after the card's last commit on the default branch's first-parent
@@ -937,6 +937,29 @@ amend)
     _rs_progress "${card:-$(_devloop_getpath "$oj" card)}" "$head"
     ;;
 
+# heading --head <sha> --pass <pass>:<id>: prints "<blockers|important|older|notes><TAB><card>": the heading under which the saved report of that
+# pass holds the item, whatever its letter, and the card on the report's first line (a model's text). rc 1 + ONE reason line when the head has no
+# stamp, the report is not the stamped one, or it holds no such item.
+heading)
+    IFS= read -r want < "$tmpd/pass_args" || true
+    name="${want%%:*}"; id="${want#*:}"
+    _rs_valid_pass "$name" && [[ "$id" =~ ^[A-Z][0-9]+$ ]] || die "heading: --pass <correctness|security|spec>:<id> is required"
+    sp=$(_rs_stamp_path "$head")
+    [ -f "$sp" ] || { echo "no review stamp for $head7"; exit 1; }
+    pl=$(_rs_pass_lines "$sp" | grep "^    {\"name\":\"$name\",")
+    [ -n "$pl" ] || { echo "the stamp for $head7 has no $name pass"; exit 1; }
+    rp="$main_root/$(_rs_pfield "$pl" report)"; sum=$(_rs_pfield "$pl" sha256)
+    [ "$(_rs_sha "$rp")" = "${sum:-none}" ] || { echo "the saved $name report for $head7 is missing or does not match its hash"; exit 1; }
+    for h in blockers important "older fault" notes; do
+        # grep reads to the end: an early exit would break the pipe and lose the answer
+        _rs_items "$rp" "$h" "${id%%[0-9]*}" | cut -f1 | grep -xF -- "$id" >/dev/null || continue
+        first=$(grep -m1 -v '^[[:space:]]*$' "$rp"); first="${first#"## review-$name -- "}"
+        printf '%s\t%s\n' "${h%% *}" "${first% @ *}"
+        exit 0
+    done
+    echo "the $name report for $head7 has no item $id"; exit 1
+    ;;
+
 show)
     sp=$(_rs_stamp_path "$head")
     [ -f "$sp" ] || exit 1
@@ -1097,5 +1120,5 @@ RSE2
     echo "review-clean: head $head7 tier $tier passes $stamped$base_note"
     ;;
 
-*) die "unknown subcommand '$cmd' (want write|amend|check|show)" ;;
+*) die "unknown subcommand '$cmd' (want write|amend|check|show|heading|rounds)" ;;
 esac

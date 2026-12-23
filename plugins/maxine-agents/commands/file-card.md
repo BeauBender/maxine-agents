@@ -1,6 +1,6 @@
 ---
 description: File a single ad-hoc backlog card end-to-end. Takes a short spec (id-prefix, title, epic, requires, model, one-paragraph body), authors the card to a scratch path outside the repo, then calls scripts/file-card.sh to mint an ID, claim it, stage it via kanban.sh, and release the claim.
-argument-hint: '--prefix <PREFIX> --title "..." --epic <slug> [--requires "..."] [--model haiku|sonnet|opus] [--body "..."]'
+argument-hint: '--prefix <PREFIX> --origin <slug> --title "..." --epic <slug> [--requires "..."] [--model haiku|sonnet|opus] [--body "..."]'
 ---
 
 **Precondition:** if the repo has no `.claude/maxine-agents.json`, stop and tell the user to run `/maxine-agents:init`; do not write anything.
@@ -26,6 +26,9 @@ genuinely ambiguous):
 | Requires | `--requires "label1 label2"` (space-separated labels) | `[]` |
 | Model | `--model <haiku\|sonnet\|opus>` | `sonnet` |
 | Kind | `--kind <feature\|fix\|harness\|docs\|chore\|decision>` | Required (`file-card.sh` refuses a card with none) |
+| Origin | `--origin <slug>`: `owner` (a person asked for it), `work` (found while working on a card) or one that `file-card.sh` lists | Required |
+| Finding | `--finding <pass>:<id>@<commit>` with the origin `review` or `pre-pr-review` (which get a card: the review contract) | none |
+| Found in | `--found-in <ID>`: the card the fault was found in | none |
 | Gate | `--gate "manual:<owner>"` or `not-before:<ISO>` | `""` (open) |
 | Depends on | `--depends-on "ID1 ID2"` (space-separated ids) | `[]` |
 | Body | everything else / `--body "..."` | Required |
@@ -55,12 +58,7 @@ Empty = anyone can pull.
   `--source=files` mode, which commits).
 - **Claim before filing; release after.** `file-card.sh` handles both
   automatically.
-- **No automatic dedup.** `file-card.sh` does not scan for near-duplicate
-  cards before minting (the FIX181 slug/title similarity advisory and its
-  `--strict-dedup` abort flag are repo-specific hardening this plugin does not
-  ship — a follow-up card can add a generic version if a consuming
-  repo hits the same failure mode). Before minting a batch, eyeball the board
-  (`/maxine-agents:kanban-board` or `kanban.sh list`) for an existing card.
+- **No automatic dedup.** Look at the board (`kanban.sh list`) for an existing card first.
 
 ## Steps
 
@@ -120,14 +118,13 @@ to touch`, `## Acceptance test to write FIRST`, etc.).
 ```bash
 cd <repo-root>   # must be inside the repo so git rev-parse works
 "${CLAUDE_PLUGIN_ROOT}/scripts/file-card.sh" \
-    --prefix FIX \       # OR: --id CHORE-foo-bar
+    --prefix FIX --origin <slug> \   # OR: --id CHORE-foo-bar
     --file "$SCRATCH" \
     [--kebab short-slug] # optional; derived from card title if omitted
 ```
 
 `file-card.sh` will:
-1. Validate the card's front-matter (rejects if any required field is
-   missing).
+1. Validate the card's front-matter and origin, and judge a review finding.
 2. Mint the next free `<PREFIX><N>` id (scanning all kanban states +
    `origin/main` + live Issues' `id:` labels), claiming it race-safely via
    `claim-card.sh`. On a collision it renumbers up to 10 times. A
@@ -152,7 +149,8 @@ filed FIX137 → kanban/backlog/FIX137-short-slug.md   # --source=files
 ```
 
 If `file-card.sh` fails, surface the error verbatim. Common causes:
-- Missing required front-matter field → fix the card and re-run.
+- Missing required front-matter field or origin → add it and re-run.
+- `refused:` a finding that gets no card → do what the message says.
 - Claim collision exhausted retries → a burst of simultaneous filing; just
   re-run.
 - Issues unreachable during a `--prefix` mint → fix network/`gh` auth, or

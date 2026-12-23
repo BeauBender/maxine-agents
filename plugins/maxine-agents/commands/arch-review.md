@@ -76,7 +76,7 @@ template, commit it path-scoped.
 
 ## 4. Findings become work (never theater)
 
-- Every `Blocker`/`Major` → a card via `/maxine-agents:file-card` citing the
+- Every `Blocker`/`Major` → a card via `/maxine-agents:file-card --origin arch-review` citing the
   `AR-##` id, or an explicit owner `decision` ask in the artifact.
 - Prevention section: for each finding CLASS, propose the deterministic
   guard (a selftest, a hook, a lint rule) and card it — retiring classes

@@ -1,7 +1,7 @@
 #!/bin/bash
 # scripts/file-card.sh -- file a single ad-hoc backlog card end-to-end.
-# Usage: file-card.sh [--prefix PREFIX] --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
-#        file-card.sh --id FULL-ID       --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
+# Usage: file-card.sh [--prefix PREFIX | --id FULL-ID] --origin SLUG --file /path/to/card.md [options, see usage below]
+# A card from a review names its finding; docs/review-contract.md says which findings get a card (review.findingDoor).
 # PREFIX mode mints the next free <PREFIX><N> id (scanning kanban/ on the working tree and origin/main, plus
 # the Issues plane's id:<prefix>N labels in issues mode) and claims it through claim-card.sh; a lost race
 # retries the next number. FULL-ID mode claims the given id directly. The card file must live OUTSIDE the repo.
@@ -21,8 +21,8 @@ info() { printf 'file-card: %s\n' "$*"; }
 usage() {
     cat >&2 <<'USAGE'
 Usage:
-  file-card.sh [--prefix PREFIX] --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
-  file-card.sh --id FULL-ID       --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
+  file-card.sh [--prefix PREFIX] --origin SLUG --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
+  file-card.sh --id FULL-ID       --origin SLUG --file /path/to/card.md [--kebab short-slug] [--source files|issues|refs]
 
 Options:
   --prefix PREFIX   numeric-suffix prefix (e.g. FIX). Default: the first
@@ -34,9 +34,14 @@ Options:
                     card (default: KANBAN_SOURCE env, or devloop_config
                     kanban.source, or issues -- see kanban-lib.sh's
                     _kanban_effective_source)
-  --origin SLUG     which flow filed this card (e.g. pre-pr-review,
-                    arch-review) -- an origin:SLUG label in issues mode
-                    (best-effort) + a card_filed telemetry event (AI-team T3)
+  --origin SLUG     required: which flow filed this card -- an origin:SLUG label
+                    in issues mode (best-effort) + a card_filed telemetry event
+  --finding PASS:ID@COMMIT
+                    with --origin review or pre-pr-review: the finding, as the
+                    saved report of that commit names it (security:O1@1a2b3c4)
+  --override TEXT   file a finding that gets no card all the same, for this reason
+  --found-in ID     the card the fault was found in, a found-in:ID label; for a
+                    finding it comes from the saved report
 
 The card file must have YAML front-matter with: epic, depends_on, gate,
 requires, model, kind (feature | fix | harness | docs | chore | decision). The id: field is injected by this script (do not set it).
@@ -53,6 +58,15 @@ card_file=""
 kebab=""
 source_arg=""
 origin_slug=""
+finding=""
+override=""
+found_in=""
+
+# _is_card_id <text> -- the characters of a card id, and so of a label; a report's or a caller's text is nothing else
+_is_card_id() {
+    local LC_ALL=C
+    case "$1" in (''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -65,6 +79,12 @@ while [ $# -gt 0 ]; do
         --origin) [ -n "${2:-}" ] || die "--origin needs a slug"
                   case "$2" in *[!A-Za-z0-9._-]*) die "--origin slug must be [A-Za-z0-9._-]" ;; esac
                   origin_slug="$2"; shift 2 ;;
+        --finding) [[ "${2:-}" =~ ^(correctness|security|spec):[A-Z][0-9]+@[0-9a-f]{7,64}$ ]] || die "--finding must be <pass>:<id>@<commit>, e.g. security:O1@1a2b3c4"
+                  finding="$2"; shift 2 ;;
+        --override) [ -n "${2:-}" ] || die "--override needs a reason"
+                  override=$(printf '%s' "$2" | LC_ALL=C tr '[:cntrl:]' ' '); shift 2 ;;
+        --found-in) _is_card_id "${2:-}" || die "--found-in must be a card id ([A-Za-z0-9._-])"
+                  found_in="$2"; shift 2 ;;
         -h|--help) usage ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -203,6 +223,81 @@ if [ -n "$_fc_min_specs" ]; then
 $_fc_min_specs
 FCMINEOF
 fi
+
+# ── The origin, and the door for review findings (before an id is taken) ─────
+# loop-telemetry.sh is best effort: a missing or failing emit never changes an answer
+# shellcheck source=/dev/null
+. "$script_dir/loop-telemetry.sh" 2>/dev/null || true
+_telemetry() { ! command -v emit >/dev/null 2>&1 || emit "$@" >/dev/null 2>&1 || true; }
+
+door_mode=""; door_mark=""; door_note=""   # door_mark: the door:<mark> label; door_note: the card's line that explains it
+_door_row() { _telemetry card_door "answer=$1" "reason=$2" "mode=$door_mode" "origin=$origin_slug" "finding=$finding"; }
+_refuse()   { _door_row refused "$1"; die "refused: $1"; }
+
+# _card_known <id> -- rc 0 iff the tracker was read and holds a card with exactly this id
+_card_known() {
+    local labels
+    case "$effective_source" in
+        issues) labels=$(_issues_rest_list "$(_kanban_issues_repo)" all "id:$1" 1 '.labels[].name' 2>/dev/null) || return 1
+                printf '%s\n' "$labels" | grep -xF -- "id:$1" >/dev/null ;;
+        refs)   refs_card_exists "$1" ;;
+        *)      card_file "$1" >/dev/null ;;
+    esac
+}
+
+# _door_decide -- prints "<filed|refused|overridden|unresolved> <reason>". The heading that holds the finding decides
+# ($found_under; empty: not found, for the reason $lookup_why), and for a Blocker or an Important whether a review round is left.
+_door_decide() {
+    local why
+    if [ -z "$finding" ]; then
+        why="a card from a review names its finding: --finding <pass>:<id>@<commit>"
+    else
+        case "$found_under" in
+            '')    echo "unresolved $lookup_why"; return ;;
+            older) echo "filed an older fault"; return ;;
+            notes) why="a Note gets no card, the pull request holds its text" ;;
+            *)     if ! "$script_dir/review-stamp.sh" rounds "$report_card" >/dev/null 2>&1; then echo "filed no review round is left"; return; fi
+                   why="fix it in this change, a review round is left" ;;
+        esac
+    fi
+    if [ -n "$override" ]; then echo "overridden $override"; else echo "refused $why"; fi
+}
+
+# _door -- acts on the answer: one telemetry row, then file, file with a mark, or refuse
+_door() {
+    local decision answer why
+    door_mode=$(devloop_config review.findingDoor report)
+    case "$door_mode" in
+        report|block) ;;
+        off) return 0 ;;
+        *) echo "file-card: review.findingDoor is '$door_mode', not report, block or off -- read as report" >&2; door_mode=report ;;
+    esac
+    decision=$(_door_decide); answer="${decision%% *}"; why="${decision#* }"
+    case "$answer" in
+        refused)
+            [ "$door_mode" = report ] || _refuse "$why (--override \"<reason>\" files it all the same)"
+            echo "file-card: this card would be refused with review.findingDoor \"block\": $why" >&2 ;;
+        overridden) door_mark=override ;;
+        unresolved) door_mark=unresolved ;;
+    esac
+    [ -z "$door_mark" ] || door_note="**door:$door_mark** $why"
+    _door_row "$answer" "$why"
+}
+
+[ -n "$origin_slug" ] || _refuse "a card says where it came from: --origin <slug>, usually one of review, pre-pr-review, arch-review, harvest, reflect, friction, inform, promotion, adopt-scan, doc-regen, review-sample, work (found while working on a card, with --found-in) or owner (a person asked for it)"
+[ -z "$found_in" ] || _card_known "$found_in" || _refuse "--found-in $found_in: the tracker holds no such card, or could not be read"
+case "$origin_slug" in review|pre-pr-review)
+    found_under=""; report_card=""; lookup_why=""
+    if [ -n "$finding" ]; then
+        if heading=$("$script_dir/review-stamp.sh" heading --head "${finding#*@}" --pass "${finding%@*}" 2>/dev/null); then
+            found_under="${heading%%$'\t'*}"; report_card="${heading#*$'\t'}"
+            if _is_card_id "$report_card" && _card_known "$report_card"; then found_in="$report_card"; fi
+        else
+            lookup_why="${heading:-the saved report could not be read}"
+        fi
+    fi
+    _door ;;
+esac
 
 # ── Derive kebab from card title if not supplied ──────────────────────────────
 # Ahead of ID minting so dest_filename is ready once an id is claimed.
@@ -361,6 +456,8 @@ _write_tmp_card() {
             fi
             printf '%s\n' "$line"
         done < "$card_file"
+        [ -z "$finding" ] || printf '\n**Finding:** %s\n' "$finding"
+        [ -z "$door_note" ] || printf '\n%s\n' "$door_note"
     } > "$tmp_card"
 }
 _write_tmp_card
@@ -480,36 +577,21 @@ if [ "$effective_source" = "issues" ] && [ "$release_claim" -eq 1 ] && [ -n "$pr
     done
 fi
 
-# ── AI-team T3: origin attribution ───────────────────────────────────────────
-# Which FLOW filed this card (pre-pr-review, review, arch-review,
-# doc-staleness, ...) — the measure of "is triage actually filing".
-# Issues mode: an origin:<slug> label, best-effort (mirrors
-# file-friction.sh's candidate:plugin posture — the card is already
-# filed; a label hiccup warns, never fails). Both modes: a card_filed
-# loop-telemetry event (origin field only when given), so
-# vsm-report.sh's cards-filed-by-origin counts have a producer.
-if [ -n "$origin_slug" ] && [ "$effective_source" = "issues" ] && command -v gh >/dev/null 2>&1; then
-    _fc_origin_repo=$(_kanban_issues_repo 2>/dev/null) || _fc_origin_repo=""
-    if [ -n "$_fc_origin_repo" ]; then
-        gh label create "origin:${origin_slug}" -R "$_fc_origin_repo" --color ededed >/dev/null 2>&1 || true
-        _fc_origin_num=$(_issues_number_for_id "$card_id" 2>/dev/null) || _fc_origin_num=""
-        if [ -n "$_fc_origin_num" ]; then
-            gh issue edit "$_fc_origin_num" -R "$_fc_origin_repo" --add-label "origin:${origin_slug}" >/dev/null 2>&1 \
-                || echo "file-card: warning -- origin label add failed for ${card_id} (non-fatal)" >&2
-        fi
+# ── Labels for the origin, the card it was found in, and the door ────────────
+# Issues mode, best effort and one by one: the card is already filed, so a label that fails warns and loses no other label.
+# In every mode the card_filed telemetry row carries the origin (vsm-report.sh counts cards by it).
+if [ "$effective_source" = "issues" ] && command -v gh >/dev/null 2>&1; then
+    _fc_repo=$(_kanban_issues_repo 2>/dev/null) || _fc_repo=""
+    _fc_num=$(_issues_number_for_id "$card_id" 2>/dev/null) || _fc_num=""
+    if [ -n "$_fc_repo" ] && [ -n "$_fc_num" ]; then
+        for _fc_label in "origin:$origin_slug" ${found_in:+"found-in:$found_in"} ${door_mark:+"door:$door_mark"}; do
+            _issues_ensure_labels "$_fc_label"
+            gh issue edit "$_fc_num" -R "$_fc_repo" --add-label "$_fc_label" >/dev/null 2>&1 \
+                || echo "file-card: warning -- could not add the label $_fc_label to ${card_id} (non-fatal)" >&2
+        done
     fi
 fi
-if [ -f "$script_dir/loop-telemetry.sh" ]; then
-    # shellcheck source=/dev/null
-    . "$script_dir/loop-telemetry.sh" 2>/dev/null || true
-    if command -v emit >/dev/null 2>&1; then
-        if [ -n "$origin_slug" ]; then
-            emit card_filed "card=$card_id" "origin=$origin_slug" 2>/dev/null || true
-        else
-            emit card_filed "card=$card_id" 2>/dev/null || true
-        fi
-    fi
-fi
+_telemetry card_filed "card=$card_id" "origin=$origin_slug"
 
 # ── Release the claim (card is filed; not being worked) ───────────────────────
 trap - EXIT

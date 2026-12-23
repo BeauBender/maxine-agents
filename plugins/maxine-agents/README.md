@@ -82,7 +82,7 @@ memory bridge) and changes nothing.
 ### File and pull one card
 
 ```
-/maxine-agents:file-card --prefix FIX --title "Fix the flaky test" --epic tests
+/maxine-agents:file-card --prefix FIX --origin owner --title "Fix the flaky test" --epic tests
 /maxine-agents:orchestrate
 ```
 
