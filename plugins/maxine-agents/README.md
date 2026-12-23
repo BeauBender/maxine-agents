@@ -196,7 +196,7 @@ stderr. Every opted-in hook except `ensure-branch-push.sh`, `untracked-baseline.
 | `guard-push-protected.sh` | PreToolUse | yes: a force-push, deletion or mirror of a protected branch | no | nothing | `guards.protectedBranches` set to `[]` |
 | `deny-reviewer-mutation.sh` | PreToolUse | yes: inside any agent named `review-correctness`, `review-security`, `review-spec` or `plan-critic`, bare or with any plugin prefix (the payload's `agent_type`; this plugin's own four, and any other agent that uses one of those names), a Bash command that commits, pushes, merges, approves, edits in place, moves cards, or writes outside scratch (`$TMPDIR`, `/tmp`), in their common spellings (a deny list over command text, not a sandbox: `git --no-pager push`, an absolute path to git or a subshell gets past it). Bash calls from an agent with any other name, and from the main session, pass untouched | no | nothing (a heartbeat line only in an opted-in repo) | cannot be turned off on its own; it never acts outside those four agents |
 | `guard-pull-mode-state.sh` | PreToolUse | yes: a shell or edit-tool write to or deletion of `.claude/.pull-mode` or `.git/maxine-agents/pull-mode-armed` (`scripts/pull-mode.sh` is the way to change the mode) | no | nothing | `"enabled": false` |
-| `guard-redact.sh` | PreToolUse | yes: a command that would put text about a private repository into a public one | yes: reads repository visibility through `gh` | cache files under `~/.claude/maxine-agents/redact/` | `redact.enabled` false (the default) |
+| `guard-redact.sh` | PreToolUse | yes: a command that would put text about a private repository into a public one | yes: reads repository visibility through `gh` | cache files under `~/.claude/maxine-agents/redact/`, which the receipt uses too (see Network) | `redact.enabled` false (the default) |
 | `emit-loop-telemetry.sh` | PreToolUse | no | no | `.claude/.loop-telemetry.jsonl` | `"enabled": false` |
 | `check-doc-hygiene.sh` | PostToolUse | no, it advises | no | nothing | `docs.lint` set to `off` |
 | `stamp-tests-green.sh` | PostToolUse | no | no | `.claude/.pr-checks/` | `"enabled": false` |
@@ -216,9 +216,12 @@ The plugin talks to GitHub through `gh` and `git` only, and only to the repo's o
 hosts named by `kanban.repo`, `tracker.remote` and the promotion target in `.claude/maxine-agents.json`.
 It has no telemetry endpoint: the loop's telemetry is written to local files. It leaves the machine in
 two ways: every accepted card's pull request gets a receipt comment (session identity, test-run counts,
-review-catch summary, and a cost row of tokens, tool uses, milliseconds and escalations), even with
-`vsm.durable` off; and with `vsm.durable` on, the Stop hook pushes the metrics refs by itself. It is off
-by default, and `/maxine-agents:adopt` turns it on at the advisory and gate levels. Hooks that reach the network are marked
+review-catch summary, a cost row of tokens, tool uses, milliseconds and escalations, and the reviewers'
+older faults and Notes, with credential shapes replaced; unless the repository is known to be private,
+private names are replaced too and the security review's items are only counted, and the text is left out
+when these checks cannot be made; to tell, the receipt reads repository visibility and your list of private
+repositories through `gh`, also with `redact.enabled` false), even with `vsm.durable` off; and with `vsm.durable` on, the Stop hook pushes
+the metrics refs by itself. It is off by default, and `/maxine-agents:adopt` turns it on at the advisory and gate levels. Hooks that reach the network are marked
 in the table above; the commands that do (`/maxine-agents:orchestrate`, `/maxine-agents:promote` and the
 kanban scripts) read and write issues, pull requests, labels and refs on those remotes.
 

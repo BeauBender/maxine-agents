@@ -93,6 +93,10 @@ if [ "${1:-}" = api ]; then
         echo null; exit 0
     done
 fi
+if [ "${1:-}" = pr ] && [ "${2:-}" = comment ]; then
+    prev=""
+    for a in "$@"; do [ "$prev" != --body-file ] || cp "$a" "$st/comment-body"; prev="$a"; done
+fi
 "$inner" "$@"; rc=$?
 if [ "${1:-}" = pr ] && [ "${2:-}" = merge ] && [ "$(cat "$st/pr-state" 2>/dev/null)" = MERGED ]; then
     h=""; prev=""
@@ -1165,6 +1169,30 @@ grep -q '^pr merge' "$gh_state/calls.log" 2>/dev/null && report "LOOP136 (b): gh
 lane_line=$(cd "$work" && "$lane" get FIXL136B)
 check_contains "LOOP136 (b): lane -> rework with the reason" '"state":"rework"' "$lane_line"
 check_contains "LOOP136 (b): lane progress carries the reason" "merge refused" "$lane_line"
+grep -q '^No review stamp for this head, so no older faults or Notes are shown\.$' "$gh_state/comment-body"
+report "LOOP692: the receipt posted for a head without a review stamp says so" $?
+# (b2) LOOP692: a lane reviewed at its own tip is rebuilt by the queue: the stamp is on the new head before the receipt is built,
+# so the posted comment holds the older fault, and the review leg passes on the carried stamp
+_ci_reset
+rm -f "$gh_state/comment-body"
+_ci_lane FIXL692A lane-l692 with-card
+l692_tip=$(git -C "$work" rev-parse lane-l692)
+for p in correctness spec; do
+    printf '## review-%s -- FIXL692A @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Older faults\n- O1 an old fault, says %s -- a.c:1 -- Proof: ran it -- Fix: y\n' \
+        "$p" "$(printf '%s' "$l692_tip" | cut -c1-7)" "$p" > "$tmp/l692-$p.md"
+done
+(cd "$work" && "$plugin_root/scripts/review-stamp.sh" write --head "$l692_tip" --base "$(git rev-parse origin/main)" --card FIXL692A \
+    --pass correctness="$tmp/l692-correctness.md" --pass spec="$tmp/l692-spec.md") >/dev/null 2>&1
+report "LOOP692: (fixture) the lane's own tip has a clean review stamp" $?
+: > "$gh_state/calls.log"
+out=$(cd "$work" && FAKE_GH_STATE_DIR="$gh_state" PATH="$gh_bin:$PATH" KANBAN_SOURCE=files \
+    MAXINE_AGENTS_GATE_TEST=true MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green","review-clean"]' "$mq" process-one 2>&1); rc=$?
+check_rc "LOOP692: the rebuilt lane merges on its carried stamp" 0 "$rc"
+grep -q '^pr merge' "$gh_state/calls.log" && ! grep -q "match-head-commit $l692_tip" "$gh_state/calls.log"
+report "LOOP692: (fixture) the merged head is not the reviewed tip" $?
+grep -q '^    - O1 an old fault, says correctness -- ' "$gh_state/comment-body" && grep -q '^    - O1 an old fault, says spec -- ' "$gh_state/comment-body"
+report "LOOP692: the posted receipt of a rebuilt head holds the older faults of each pass" $?
+rm -rf "${work:?}/.claude/.pr-checks/review-"*.json "${work:?}/.claude/.pr-checks/reviews"
 _ci_reset
 _ci_lane FIXL136C lane-x with-card
 : > "$gh_state/calls.log"

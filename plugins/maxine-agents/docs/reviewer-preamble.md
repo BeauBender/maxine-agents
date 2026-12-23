@@ -23,9 +23,9 @@ wins for how you work.
   defect the loop already caught once is looked for again.
 - Follow the review contract (`${CLAUDE_PLUGIN_ROOT}/docs/review-contract.md`): the fixed severity vocabulary (Blocker,
   Important, Note), and every finding carries a proof: a command you ran and its output, a failing test,
-  or the exact lines that contradict the spec. A claim without a proof is at most a Note; unproven observations are counted and dropped.
-- Review the diff for the stated base and head only (`git diff <base>...<head>`). Pre-existing problems
-  outside the diff are Notes at most.
+  or the exact lines that contradict the spec. A claim about the change without a proof is at most a Note; unproven observations are counted and dropped.
+- Review the diff for the stated base and head only (`git diff <base>...<head>`).
+- An **older fault** (`O1`, `O2`, under `### Older faults`) is one the change neither made nor made worse: give it a proof like any finding. It is never a Note and leaves the verdict as it is; without a proof, drop it and count it as unproven.
 - Do not stop to ask a question or wait for approval. If the artifact is ambiguous, state the reading you
   used and review against it.
 
@@ -48,8 +48,8 @@ wins for how you work.
 
 Report in the contract's shape. The first line is `## review-<pass> -- <card> @ <head7>` (the stamp
 refuses a report not bound to the head). The line right after it is `Verdict:` (BLOCK,
-ACCEPT-WITH-FINDINGS or CLEAN), as in `docs/review-contract.md`. Then Blockers, Importants and Notes with
-their proofs, and the closing lines: `Counted:` (notes total, unproven observations dropped),
+ACCEPT-WITH-FINDINGS or CLEAN), as in `docs/review-contract.md`. Then Blockers, Importants, older faults
+and Notes with their proofs, and the closing lines: `Counted:` (notes total, unproven observations dropped),
 `Retrieval:` (what you consulted from past incidents, with hits or "no prior incident on these paths") and
 `Coverage:` (what you read and ran, and what you could not run and why).
 

@@ -1088,6 +1088,340 @@ report "LOOP670: a head main moved past (not contained) is still classified from
     "$(grep -qx 'hooks/x670.sh' "$RT670_LOG" && echo 0 || echo 1)"
 unset RT670_LOG
 
+# --- older faults: a section of its own, counted, proven, never open ------------------------------------------
+# Each row is a function of the script under test, so the same row runs on the shipped script (expects 0) and on a
+# mutated copy (expects red).
+wo="$tmp/older-work"; make_fixture_repo "$wo" '{"enabled": true}'; cd "$wo" || exit 1
+commit_file src/o.c "int o;" "code o"
+HO=$(git rev-parse HEAD); SO=$(printf '%s' "$HO" | cut -c1-7); BO=$(git rev-parse HEAD~1)
+commit_file src/o2.c "int o2;" "rework"
+HO2=$(git rev-parse HEAD)
+ostamp="$wo/.claude/.pr-checks/review-$HO.json"
+po="$tmp/older-plugin"; cp -R "$repo_root/plugins/maxine-agents" "$po"
+# older_mutant <row> <sed program>: the row goes red on a copy of the script changed by the program
+older_mutant() {
+    sed "$2" "$rs" > "$po/scripts/review-stamp.sh"
+    if cmp -s "$rs" "$po/scripts/review-stamp.sh"; then report "older: mutant of $1 changes the script" 1; return; fi
+    if "$1" "$po/scripts/review-stamp.sh"; then report "older: $1 goes red on its mutant" 1; else report "older: $1 goes red on its mutant" 0; fi
+}
+older_row() { if "$1" "$rs"; then report "older: $2" 0; else report "older: $2 ($1: $(head -c 300 "$tmp/o.out" | tr '\n' ' '))" 1; fi; }
+# older_report <pass> <text of the section and what follows it>
+older_report() {
+    printf '## review-%s -- LOOP1 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n' "$1" "$SO" > "$R/o-$1.md"
+    printf '%s\n' "$2" >> "$R/o-$1.md"
+}
+older_write() { rm -f "$ostamp"; "$1" write --head "$HO" --base "$BO" --card LOOP1 --pass correctness="$R/o-correctness.md" > "$tmp/o.out" 2>&1; }
+
+row_older_counted() {
+    older_report correctness "### Older faults
+- O1 the settings file is written over -- a.c:9 -- Proof: ran it, the file was gone -- Fix: write beside it
+- **O2 a second one** -- b.c:1
+  - **Proof (run):**
+    \`\`\`sh
+# a comment, not a heading
+    \`\`\`
+  - O3 is the same call seen from O2
+3. O4 numbered -- Proof: a:1 -> b:2
+### Notes (max 5)
+- N1 nit
+Counted: 1 notes total, 0 unproven observations dropped"
+    older_report security "### Notes (max 5)"
+    older_report spec "### Notes (max 5)"
+    rm -f "$ostamp"
+    "$1" write --head "$HO" --base "$BO" --card LOOP1 --pass correctness="$R/o-correctness.md" --pass security="$R/o-security.md" \
+        --pass spec="$R/o-spec.md" > "$tmp/o.out" 2>&1 || return 1
+    grep -q '"name":"correctness".*"notes":1,"older":3,' "$ostamp" && grep -q '"name":"security".*"notes":0,"older":0,' "$ostamp"
+}
+older_row row_older_counted "each pass's older faults are counted in the stamp (O1, O2, O4; a bullet inside O2 is O2's text)"
+older_mutant row_older_counted 's/"older":%s/"older":0%.0s/'
+
+# reads the stamp the row above left
+row_older_not_open() {
+    row_older_counted "$1" || return 1
+    "$1" check --head "$HO" --tier H > "$tmp/o.out" 2>&1 || return 1
+    "$1" rounds LOOP1 > "$tmp/o.out" 2>&1; grep -q '^round 0 of [0-9]*, uncounted 1 of' "$tmp/o.out" && grep -q '"important_open": 0' "$ostamp"
+}
+older_row row_older_not_open "a change with older faults only checks clean at tier H and is no panel with findings"
+older_mutant row_older_not_open 's/^        no=.*/&; ni_ids="$ni_ids O1"; ni=$((ni + no))/'
+
+row_older_amended() {
+    row_older_counted "$1" || return 1
+    rm -f "$wo/.claude/.pr-checks/review-$HO2.json"
+    sed 's/"important":0,\(.*\)"important_ids":\[\]/"important":1,\1"important_ids":["I1"]/; s/"important_open": 0/"important_open": 1/' "$ostamp" > "$tmp/o.json" && cp "$tmp/o.json" "$ostamp"
+    "$1" amend --head "$HO2" --from "$HO" --accepted "correctness:I1: fixed" > "$tmp/o.out" 2>&1 || return 1
+    "$1" show --head "$HO2" > "$tmp/o.out"; grep -q '"name":"correctness".*"notes":1,"older":3,' "$tmp/o.out" || return 1
+    "$1" show --head "$HO2" --findings | grep -q "^correctness${TAB}O1${TAB}- O1 the settings file"
+}
+older_row row_older_amended "an amended stamp keeps the count, and the text is read at the new head"
+older_mutant row_older_amended 's/^        nrp=/        pl=$(printf "%s" "$pl" | sed "s@\\"older\\":[0-9]*@\\"older\\":0@"); nrp=/'
+
+# a refused report leaves no stamp, and the message names the fault without a proof, not its proven neighbours
+row_older_proof() {
+    local bad
+    for bad in "- O2 no proof at all -- b.c:1 -- Fix: y" "- O2 an empty one -- b.c:1 -- Proof: -- Fix: y" \
+        "- O2 empty, then the fix
+  - **Proof:**
+  - **Fix:** y" "- O2 only says Proof that it breaks: see b.c"; do
+        older_report correctness "### Older faults
+- O1 proven -- a.c:1 -- Proof: x -- Fix: y
+$bad
+- O3 proven too
+  **Proof.** I ran it
+### Notes (max 5)"
+        older_write "$1"; [ $? -eq 2 ] && [ ! -f "$ostamp" ] || return 1
+        grep -q "pass 'correctness'.*without a proof: O2 " "$tmp/o.out" || return 1
+    done
+}
+older_row row_older_proof "an older fault without a proof line is not stamped, and the message names O2 only"
+older_mutant row_older_proof 's/^        \[ -z "$unproven" \]/        true/'
+row_older_empty_proof() {
+    local bad
+    for bad in "none -- Fix: y" "None." "$(printf '\342\200\224') Fix: y" "$(printf '\342\200\224')" "$(printf '\342\200\223 -- Fix: y')" "--" "
+  none"; do
+        older_report correctness "### Older faults
+- O1 no caller does it -- a.c:1 -- Proof: none of the 3 callers checks it, see a.c:9 -- Fix: y
+- O2 flag -- a.c:1 -- Proof:
+  --flag gives rc 1
+- O3 not proven -- b.c:1 -- Proof: $bad"
+        older_write "$1"; [ $? -eq 2 ] && grep -q "without a proof: O3 (" "$tmp/o.out" || return 1
+    done
+}
+older_row row_older_empty_proof "'Proof: none' or a dash with nothing behind it is no proof, and a proof that starts with the word none is one"
+older_mutant row_older_empty_proof 's/ \&\& !hollow(t)//'
+row_older_fixture_proof() {
+    older_report correctness "### Older faults
+- O1 proven on the next line -- a.c:1 -- Proof:
+  Fixture f.json makes it exit 0 -- Fix: y
+- O2 only the fix there -- b.c:1 -- Proof:
+  **Fix** the reader"
+    older_write "$1"; [ $? -eq 2 ] && grep -q "without a proof: O2 (" "$tmp/o.out"
+}
+older_row row_older_fixture_proof "a proof on the next line may start with a word like Fixture, and the fix there is no proof"
+older_mutant row_older_fixture_proof 's/Fix(\[^A-Za-z\]|\$)/Fix/'
+row_older_fix_no_proof() {
+    local bad
+    for bad in "Proof: Fix: y" "**Proof:** **Fix:** y"; do
+        older_report correctness "### Older faults
+- O1 the script does it itself -- a.c:1 -- Proof: Fix mode writes the file, see a.c:9 -- Fix: y
+- O2 not proven -- b.c:1 -- $bad"
+        older_write "$1"; [ $? -eq 2 ] && grep -q "without a proof: O2 (" "$tmp/o.out" || return 1
+    done
+}
+older_row row_older_fix_no_proof "a proof line that goes straight on to the fix is no proof, and a proof that starts with the word fix is one"
+older_mutant row_older_fix_no_proof 's/ || s ~ [^|]*fix[^|]*$//'
+
+# text of the section that no counted item holds would be lost: refused, with its line
+older_refused() { # <script> <the line named>
+    older_write "$1"; [ $? -eq 2 ] && [ ! -f "$ostamp" ] && grep -qF "pass 'correctness'" "$tmp/o.out" && grep -qF -- "$2" "$tmp/o.out" && grep -qF -- "'- O1 <title>" "$tmp/o.out"
+}
+row_older_uncounted() {
+    older_report correctness "### Older faults
+- The settings file is written over -- a.c:9 -- Proof: ran it, the file was gone -- Fix: y
+### Notes (max 5)
+- N1 nit"
+    older_refused "$1" "line 6: - The settings file" || return 1
+    older_report correctness "### Older faults
+#### O1 The settings file is written over
+Proof: ran it"
+    older_refused "$1" "line 6: #### O1 The settings file" || return 1
+    older_report correctness "### Older faults
+- O1 proven -- a.c:1 -- Proof: x -- Fix: y
+
+- a second one without an id -- a.c:1 -- Proof: x"
+    older_refused "$1" "line 8: - a second one" || return 1
+    older_report correctness "### Older faults
+none
+O1 as a paragraph -- Proof: x"
+    older_refused "$1" "line 7: O1 as a paragraph" || return 1
+    older_report correctness "### Older faults
+- O1 proven -- a.c:1 -- Proof: x -- Fix: y
+#### O2 as a heading"
+    older_refused "$1" "line 7: #### O2 as a heading"
+}
+older_row row_older_uncounted "text in the section that is no counted item is refused, and the message names the pass, the line and the shape"
+older_mutant row_older_uncounted 's/^        \[ -z "$uncounted" \]/        true/'
+row_older_after_end() {
+    local end
+    for end in "# a pasted shell comment" "Counted: 0 notes total" "**Coverage:** a.c" "Retrieval: none"; do
+        older_report correctness "### Older faults
+- O1 proven -- a.c:1 -- Proof: x -- Fix: y
+$end
+- O2 behind the end -- a.c:1 -- Proof: x -- Fix: y"
+        older_refused "$1" "line 8: - O2 behind the end" || return 1
+        older_report correctness "### Older faults
+- O1 proven -- a.c:1 -- Proof: x -- Fix: y
+$end
+- read a.c
+### Notes (max 5)
+- N1 nit
+- O1 a bullet under Notes"
+        older_write "$1" || return 1
+    done
+}
+older_row row_older_after_end "an older fault behind a line that ends the section is refused, and one listed under a later heading is not"
+older_mutant row_older_after_end 's/if (un \&\& lost /if (0 /'
+older_mutant row_older_after_end 's/lost = (n == 1 \&\& (insec || lost))/lost = (insec || lost)/'
+row_older_open_fence() {
+    older_report correctness "\`\`\`sh
+cmd
+### Older faults
+- O1 real fault, no proof
+### Notes (max 5)
+- N1 nit"
+    older_refused "$1" "line 5: \`\`\`sh" || return 1
+    older_report correctness "### Older faults
+- O1 real -- Proof: x
+  ~~~
+  output
+### Notes (max 5)
+- N1 nit"
+    older_refused "$1" "line 7:   ~~~"
+}
+older_row row_older_open_fence "a code block left open before or in the section is refused, and the message names the line that opens it"
+older_mutant row_older_open_fence 's/if (un \&\& fence != ""/if (0/'
+# the stamp counts Notes behind an open block, so the text says why they are missing; those quoted in an item are its text
+row_notes_open_fence() {
+    older_report correctness "\`\`\`sh
+cmd
+### Notes (max 5)
+- N1 first
+- N2 second"
+    older_write "$1" && grep -q '"notes":2,"older":0,' "$ostamp" || return 1
+    "$1" show --head "$HO" --findings > "$tmp/o.out"
+    [ "$(cat "$tmp/o.out")" = "correctness${TAB}${TAB}the code block opened at line 5 is never closed, so the items behind it are not shown" ] || return 1
+    older_report correctness "### Notes (max 5)
+- N1 quotes a report
+  \`\`\`
+### Notes
+- N2 second"
+    older_write "$1" || return 1
+    "$1" show --head "$HO" --findings > "$tmp/o.out"
+    grep -q "^correctness${TAB}N1${TAB}- N1 quotes" "$tmp/o.out" && grep -q "^correctness${TAB}${TAB}- N2 second\$" "$tmp/o.out" && ! grep -q 'never closed' "$tmp/o.out"
+}
+older_row row_notes_open_fence "Notes behind a code block that is never closed are counted, and the text says that they are not shown"
+older_mutant row_notes_open_fence 's/if (!un \&\& fence != ""/if (0/'
+row_older_accepted() {
+    local ok
+    for ok in none None. NONE "- none" "- None." "(none)" "" "
+none
+" "- O1 proven -- a.c:1 -- Proof: x
+that goes on in the next line
+  - and in a bullet of its own
+  \`\`\`
+- O2 quoted output
+  \`\`\`
+
+  a paragraph
+#### Detail
+more of it
+- O2 the next one -- Proof: y"; do
+        older_report correctness "### Older faults
+$ok
+### Notes (max 5)
+- N1 nit"
+        older_write "$1" || return 1
+    done
+    older_report correctness "### Notes (max 5)
+- N1 nit
+\`\`\`
+an open block in a report without the section, and the words older faults
+\`\`\`md
+### Older faults
+\`\`\`
+\`\`\`"
+    older_write "$1"
+}
+older_row row_older_accepted "'none' in every spelling, an empty section, the text under a counted item and an open block without the section are not refused"
+older_mutant row_older_accepted 's/ \&\& t != "none"//'
+older_mutant row_older_accepted 's/ind < first + 2 \&\& \$0/$0/'
+row_older_none_reason() {
+    local ok
+    for ok in "None. O1 of the last panel is fixed." "none, both are fixed" "**None**: a.c is new" "- None; see b.c" "None -- I looked at a.c" "None $(printf '\342\200\224') a.c is new"; do
+        older_report correctness "### Older faults
+$ok"
+        older_write "$1" && grep -q '"older":0,' "$ostamp" || return 1
+        older_report correctness "### Older faults
+$ok
+- O2 but this one -- a.c:1 -- Proof: x"
+        older_write "$1" && grep -q '"older":1,' "$ostamp" || return 1
+    done
+    older_report correctness "### Older faults
+None of the callers checks the file"
+    older_refused "$1" "line 6: None of the callers" || return 1
+    older_report correctness "### Older faults
+None. I looked at a.c.
+The settings file is written over"
+    older_refused "$1" "line 7: The settings file"
+}
+older_row row_older_none_reason "'None.' with a reason behind it is accepted as the first line, an item after it counts, and other text is refused"
+older_mutant row_older_none_reason 's/ \&\& !why / /'
+
+row_older_mentions() {
+    older_report correctness "### Notes (max 5)
+- N1 O1 is an older fault, says the last report; the older faults are gone
+- O1 a bullet under Notes
+- N2 quotes a report:
+  \`\`\`markdown
+### Older faults
+- O1 quoted, no proof
+  \`\`\`
+> ### Older faults
+> - O2 quoted, no proof
+~~~
+## Older faults
+- O3 quoted, no proof
+\`\`\`
+~~~
+Counted: 2 notes total, 0 unproven observations dropped
+Coverage: read O1
+- O4 the older faults of the last panel"
+    older_write "$1" || return 1
+    grep -q '"notes":2,"older":0,' "$ostamp"
+}
+older_row row_older_mentions "O1 or the words in prose, a quotation or a code block are no finding"
+older_mutant row_older_mentions 's/else if (n >= 3 /else if (0 /'
+
+# without the section: the pass line of today with one new count, and nothing else moved
+row_older_absent() {
+    older_report correctness "### Notes (max 5)
+- N1 nit"
+    older_write "$1" || return 1
+    printf '    {"name":"correctness","verdict":"CLEAN","blockers":0,"important":0,"notes":1,"important_ids":[],"report":".claude/.pr-checks/reviews/%s-correctness.md","sha256":"%s"}\n' \
+        "$HO" "$(shasum -a 256 "$R/o-correctness.md" | awk '{print $1}')" > "$tmp/o.want"
+    grep '^    {"name":' "$ostamp" | sed 's/"older":0,//' | cmp -s - "$tmp/o.want" && [ "$(grep -c '"older":0,' "$ostamp")" -eq 1 ] \
+        && [ "$(grep -v '^    ' "$ostamp" | sed 's/": .*//' | tr -d ' "\n')" = '{headbasecardtierforkdforkdtiptsplugin_versionpasses],accepted],blockers_openimportant_open}' ]
+}
+older_row row_older_absent "a report without the section is stamped as before, apart from \"older\":0"
+older_mutant row_older_absent 's/"older":%s,/&"olds":0,/'
+
+# the reader the receipt uses: every line names its pass, an item's first line its id
+row_older_text() {
+    row_older_counted "$1" || return 1
+    "$1" show --head "$HO" --findings > "$tmp/o.out"
+    [ "$(cut -f1,2 "$tmp/o.out" | tr '\t\n' ': ')" = "correctness:O1 correctness:O2 correctness: correctness: correctness: correctness: correctness: correctness:O4 correctness:N1 " ] || return 1
+    grep -q "^correctness${TAB}N1${TAB}- N1 nit\$" "$tmp/o.out" || return 1
+    echo tampered >> "$wo/.claude/.pr-checks/reviews/$HO-correctness.md"
+    "$1" show --head "$HO" --findings > "$tmp/o.out"
+    [ "$(wc -l < "$tmp/o.out" | tr -d ' ')" = 1 ] && grep -q "^correctness${TAB}${TAB}.*missing or does not match its hash" "$tmp/o.out"
+}
+older_row row_older_text "show --findings prints the text of every older fault and Note, and says when a saved report is not the stamped one"
+older_mutant row_older_text 's/^        if \[ "$(_rs_sha "$main_root\/$rp")" != "${sum:-none}" \]/        if false/'
+
+# the contract, the preamble and the three reviewers say it in the same words, once each
+same=$(grep -h '^[^|]*older fault\*\* .`O1`' "$repo_root/plugins/maxine-agents/docs/review-contract.md" "$repo_root/plugins/maxine-agents/docs/reviewer-preamble.md" \
+    "$repo_root"/plugins/maxine-agents/agents/review-*.md | sed 's/^[- ]*//' | sort | uniq -c | sed 's/^ *//')
+case "$same" in
+    *"
+"*|'') report "older: five files carry one sentence (got: $same)" 1 ;;
+    "5 "*"neither made nor made worse"*"proof"*"never a Note"*) report "older: five files carry one sentence" 0 ;;
+    *) report "older: five files carry one sentence (got: $same)" 1 ;;
+esac
+grep -A1 '^### Older faults$' "$repo_root/plugins/maxine-agents/docs/review-contract.md" | grep -q '^- O1 .*-- Proof: '
+report "older: the contract's report shape holds the section" $?
+grep -nE 'Pre-existing problems|no proof needed' "$repo_root/plugins/maxine-agents/docs/review-contract.md" "$repo_root/plugins/maxine-agents/docs/reviewer-preamble.md" \
+    "$repo_root"/plugins/maxine-agents/agents/review-*.md >/dev/null
+report "older: no file still calls such a fault a Note or lets it go unproven" "$([ $? -eq 1 ] && echo 0 || echo 1)"
+
 cd "$tmp" || exit 1
 
 echo

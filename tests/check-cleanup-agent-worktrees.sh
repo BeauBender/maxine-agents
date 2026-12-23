@@ -476,11 +476,12 @@ mutant m16r "$no_unread"
 (PATH="$tmp/bin-stat-r:$PATH"; stop_with "$tmp/m16r" "$work16")
 report "(mutant) without the check on the listed paths the directory is deleted" \
     "$([ ! -e "$work16/.claude/worktrees/agent-o16" ] && echo 0 || echo 1)"
-add_orphan "$work16" o16
+# a name of its own, which bin-stat-o matches too: the first move's name in the trash may be from this second
+add_orphan "$work16" o16b
 mutant m16o "$stat_fails_open"
 (PATH="$tmp/bin-stat-o:$PATH"; stop_with "$tmp/m16o" "$work16")
 report "(mutant) with a failed stat read as unregistered the directory is deleted" \
-    "$([ ! -e "$work16/.claude/worktrees/agent-o16" ] && echo 0 || echo 1)"
+    "$([ ! -e "$work16/.claude/worktrees/agent-o16b" ] && echo 0 || echo 1)"
 
 # ===========================================================================
 # 14. The session's cwd typed in another letter case than the directory's real name, on a volume that ignores case. The
@@ -849,6 +850,18 @@ else
     report "(mutant) with rm -rf as the way out, the orphan is gone" "$([ ! -e "$work28/.claude/worktrees/agent-o28" ] && echo 0 || echo 1)"
 fi
 chmod 755 "$work28/.claude/worktrees/.trash"
+
+# the name in the trash is taken: `date +%s`, which makes that name, always prints the second the entry there has
+work34="$tmp/work34"
+make_fixture_repo "$work34" '{"enabled": true}'
+add_orphan "$work34" o34; trash_entry "$work34/.claude/worktrees/.trash" "agent-o34.$now"
+mkdir "$tmp/bin-date"
+printf '#!/bin/sh\ncase "$*" in (+%%s) echo %s ;; (*) exec "%s" "$@" ;; esac\n' "$now" "$(command -v date)" > "$tmp/bin-date/date"
+chmod +x "$tmp/bin-date/date"
+(PATH="$tmp/bin-date:$PATH"; stop_with "$hook" "$work34")
+report "the name in the trash is taken: the orphan stays where it is with its file, and the log says so" \
+    "$(has "$work34" o34 f.txt && log_has "$work34" "kept: $work34/.claude/worktrees/agent-o34 — it could not be renamed into" \
+        && echo 0 || echo 1)"
 
 if [ "$fail" -eq 0 ]; then
     echo "check-cleanup-agent-worktrees: ok"

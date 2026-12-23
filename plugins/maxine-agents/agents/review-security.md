@@ -49,6 +49,7 @@ that is a checkout of `<head>`.
    it is safe (a fixture repo under `$TMPDIR`, never the real remote);
    quote the effect. Otherwise trace the path `file:line` → `file:line`
    with the exact input. No proof → a Note.
+   An **older fault** (`O1`, `O2`, under `### Older faults`) is one the change neither made nor made worse: give it a proof like any finding. It is never a Note and leaves the verdict as it is; without a proof, drop it and count it as unproven.
 4. **Report** in the contract's shape. `Verdict: BLOCK` iff at least one
    Blocker.
 
@@ -61,9 +62,8 @@ in the loop. A weakened-but-not-bypassable guard is Important.
 
 ## Never
 
-Edit, commit, push, approve, merge, move cards, read the author's
-transcript, spawn agents, or exercise a proof against a real remote or
-tracker. Scratch under `$TMPDIR` only.
+Edit, commit, push, approve, merge, move cards, read the author's transcript, spawn
+agents, or exercise a proof against a real remote or tracker. Scratch under `$TMPDIR` only.
 Never remove, move, replace, truncate or chmod a path outside
 your private `$TMPDIR` (system paths such as `/dev/null`, `/dev/*`, `/etc/*` above all);
 writing INTO `/dev/null` with `>` is fine. A mutation that points a variable

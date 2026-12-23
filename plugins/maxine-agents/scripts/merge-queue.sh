@@ -254,6 +254,14 @@ _mq_qunlock() {
 # Remove the integration worktree if this run made one ($wt is empty on the
 # ci-wait fast path, which never creates it). Always rc 0.
 _mq_rm_wt() { [ -n "${wt:-}" ] && git -C "$root" worktree remove --force "$wt" >/dev/null 2>&1; return 0; }
+# _mq_carry_stamp -- give the rebuilt head the review stamp of the branch tip it was built from, when it has none of its own.
+# Best effort: the merge checks judge what is there.
+_mq_carry_stamp() {
+    if [ "$mq_head" != "$branch_sha" ] && ! "$_mq_dir/review-stamp.sh" show --head "$mq_head" >/dev/null 2>&1 \
+        && "$_mq_dir/review-stamp.sh" show --head "$branch_sha" >/dev/null 2>&1; then
+        (cd "$gh_cwd" && "$_mq_dir/review-stamp.sh" amend --rebased --from "$branch_sha" --head "$mq_head" --base "$base") >/dev/null 2>&1 || true
+    fi
+}
 # _mq_gated_on -- rc 0 when merge.gatedRef reads true in the committed config and the card id can name a ref. Called
 # only after _mq_probe_committed, and never past a committed config git could not read.
 _mq_gated_on() {
@@ -850,9 +858,11 @@ process-one)
         # The evidence receipt: built on the exact head the
         # gate proved green and posted to the PR BEFORE the merge decision,
         # so a held PR carries it for the human and a merged one carries it
-        # as the audit record. Best-effort: never gates the merge.
+        # as the audit record. Best-effort: never gates the merge. It quotes the head's review stamp, so that is carried first; a head
+        # built on another lane cannot have one yet, so the reviewed tip is named too.
+        _mq_carry_stamp
         if [ -x "$_mq_dir/receipt.sh" ]; then
-            (cd "$wt" && "$_mq_dir/receipt.sh" build "$card" --pr "${pr:-0}" --branch "$branch" --base "$base" --head "$mq_head" --check "gate=pass" --check "via=merge-queue") >/dev/null 2>&1 || true
+            (cd "$wt" && "$_mq_dir/receipt.sh" build "$card" --pr "${pr:-0}" --branch "$branch" --base "$base" --head "$mq_head" --reviewed-head "$branch_sha" --check "gate=pass" --check "via=merge-queue") >/dev/null 2>&1 || true
             (cd "$wt" && "$_mq_dir/receipt.sh" attach "$card" "${pr:-0}") >/dev/null 2>&1 || true
         fi
         if [ "$risk_merge" = "human" ]; then
@@ -981,10 +991,8 @@ process-one)
         # names mq_head itself (a sha resolves as the head). CI is this
         # script's own step above, so the hook's CI leg is off. A refusal is a
         # lane state with its reason (rework, exit 19), never a silent skip.
-        if [ "$mq_head" != "$branch_sha" ] && ! "$_mq_dir/review-stamp.sh" show --head "$mq_head" >/dev/null 2>&1 \
-            && "$_mq_dir/review-stamp.sh" show --head "$branch_sha" >/dev/null 2>&1; then
-            (cd "$gh_cwd" && "$_mq_dir/review-stamp.sh" amend --rebased --from "$branch_sha" --head "$mq_head" --base "$base") >/dev/null 2>&1 || true
-        fi
+        # The stamp is carried here for a lane back from ci-wait, which gets no new receipt.
+        _mq_carry_stamp
         mq_cmd="gh pr merge $mq_head --squash --match-head-commit $mq_head"
         legs_rc=0; legs_out=""
         case "$gh_cwd" in

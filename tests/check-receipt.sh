@@ -166,6 +166,419 @@ check_contains "review stamp: Checks row quotes the stamp" "review stamp: correc
 check_contains "review stamp: --check still accepted alongside" "review=free-text" "$out"
 rm -f "$work/.claude/.pr-checks/review-$l_sha.json"
 
+# 2c. The words of every older fault and Note stand below the table, as text GitHub renders nothing in. Each row takes the
+# receipt script under test, so the same row runs on the shipped one (expects 0) and on a mutated copy (expects red).
+rp="$tmp/rcpt-plugin"; cp -R "$plugin_root" "$rp"
+rv7=$(printf '%s' "$l_sha" | cut -c1-7)
+findings_row() { if "$1" "$rcpt"; then report "findings: $2" 0; else report "findings: $2 ($1: $(tail -c 300 "$tmp/f.md" | tr '\n' ' '))" 1; fi; }
+findings_mutant() { # <row> <sed program>
+    sed "$2" "$rcpt" > "$rp/scripts/receipt.sh"
+    if cmp -s "$rcpt" "$rp/scripts/receipt.sh"; then report "findings: the mutant of $1 changes the script" 1; return; fi
+    if "$1" "$rp/scripts/receipt.sh"; then report "findings: $1 goes red on its mutant" 1; else report "findings: $1 goes red on its mutant" 0; fi
+}
+# findings_build <receipt.sh> <section text>: stamp a report that ends in the text, build the receipt, keep its .md in f.md
+findings_build() {
+    printf '## review-correctness -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n%s\n' "$rv7" "$2" > "$tmp/rv.md"
+    (cd "$work" && "$rsx" write --head "$l_sha" --base main --card FIX7 --pass correctness="$tmp/rv.md") > "$tmp/f.md" 2>&1 || return 1
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 42 --branch lane-l --head "$l_sha") > "$tmp/f.out" 2>&1 || return 1
+    cp "$(sed 's/\.json$/.md/' "$tmp/f.out")" "$tmp/f.md"
+}
+# what stands below the findings heading; the part above it is the receipt's own
+f_has() { grep -qF -- "$1" "$tmp/f.md"; }
+findings_part() { sed -n '/^### Older faults and Notes$/,$p' "$tmp/f.md" | sed 1d; }
+hostile="### Older faults
+- O1 closes the block \`\`\`\` </details></sub> --> -- a.c:1 -- Proof: \$(touch $tmp/ran) \`touch $tmp/ran\` -- Fix: y
+  \`\`\`
+### Older faults and Notes
+## Evidence receipt -- FAKE
+  \`\`\`
+  <!-- hidden <img src=x onerror=alert(1)> | cell | cell |
+  |---|---|
+  mail @octocat, closes #1, [a](javascript:x)$(printf '\r')# after a bare CR
+$(printf '\tafter a tab, \033[31mred\033[0m')
+### Notes (max 5)
+- N1 100% %s %n \\n \\t & \"quoted\" 'single' \\
+Counted: 1 notes total, 0 unproven observations dropped
+Coverage: not quoted"
+row_findings_inert() {
+    rm -f "$tmp/ran"; findings_build "$1" "$hostile" || return 1
+    [ ! -e "$tmp/ran" ] || return 1
+    grep -c '^### ' "$tmp/f.md" | grep -qx 1 && grep -c '^## ' "$tmp/f.md" | grep -qx 1 || return 1
+    ! findings_part | grep -v '^$' | grep -qv '^    ' || return 1
+    ! LC_ALL=C grep -q "$(printf '[\001-\010\013-\037]')" "$tmp/f.md"
+}
+findings_row row_findings_inert "hostile text runs nothing, and each of its lines stays in the indented block"
+findings_mutant row_findings_inert "s/^        function out(s) { print \"    \" s }/        function out(s) { print s }/"
+findings_mutant row_findings_inert "s/tr -d '[^']*'/cat/"
+row_findings_whole() {
+    findings_build "$1" "$hostile" || return 1
+    findings_part > "$tmp/f.part"
+    # `gh pr comment` gets this file: the saved report can go
+    rm -f "$work/.claude/.pr-checks/reviews/$l_sha-correctness.md"
+    for want in 'correctness:' '- O1 closes the block ```` </details></sub> --> -- a.c:1 -- Proof: $' '<!-- hidden <img src=x onerror=alert(1)> | cell | cell |' \
+        'mail @ octocat, closes #1, [a](javascript:x)# after a bare CR' '## Evidence receipt -- FAKE' "- N1 100% %s %n \\n \\t & \"quoted\" 'single' \\"; do
+        grep -qF -- "$want" "$tmp/f.part" || return 1
+    done
+    ! grep -q 'not quoted' "$tmp/f.part"
+}
+findings_row row_findings_whole "the receipt file holds the text of the older fault and the Note, word for word"
+findings_mutant row_findings_whole 's/ --findings / /'
+
+row_findings_wrapped() {
+    findings_build "$1" "### Notes (max 5)
+- N1 $(awk 'BEGIN { for (i = 0; i < 400; i++) printf "word%d ", i; for (i = 0; i < 300; i++) printf "\303\251"; print " end" }')" || return 1
+    findings_part > "$tmp/f.part"
+    [ "$(awk 'length($0) > 130' "$tmp/f.part" | wc -l | tr -d ' ')" -eq 1 ] || return 1
+    grep -q "^    $(awk 'BEGIN { for (i = 0; i < 300; i++) printf "\303\251" }')\$" "$tmp/f.part" \
+        && [ "$(grep -o 'word[0-9]*' "$tmp/f.part" | wc -l | tr -d ' ')" = 400 ]
+}
+findings_row row_findings_wrapped "a long line is broken at spaces only, and no word is lost"
+findings_mutant row_findings_wrapped 's/^            while (length(s) > 116)/            while (0)/'
+
+# GitHub refuses a comment over 65536 characters
+row_findings_cut() {
+    findings_build "$1" "### Notes (max 5)
+$(awk 'BEGIN { for (i = 1; i <= 3000; i++) print "- N" i " a note of an ordinary length, long enough that three thousand of them cannot fit" }')" || return 1
+    [ "$(wc -c < "$tmp/f.md" | tr -d ' ')" -le 65536 ] || return 1
+    tail -1 "$tmp/f.md" | grep -q '^Cut here: .*limit' && [ "$(grep -c '^Cut here' "$tmp/f.md")" = 1 ] && grep -q '^| Cost |' "$tmp/f.md" && grep -q '^<sub>Generated by' "$tmp/f.md"
+}
+findings_row row_findings_cut "a receipt past GitHub's limit is cut, says so, and keeps its table"
+findings_mutant row_findings_cut 's/ > 65000/ > 999999999/'
+
+row_findings_none() {
+    findings_build "$1" "### Notes (max 5)
+none" || return 1
+    ! grep -q 'Older faults' "$tmp/f.md" && [ "$(tail -1 "$tmp/f.md" | cut -c1-18)" = '<sub>Generated by ' ]
+}
+findings_row row_findings_none "a report with neither adds no section"
+findings_mutant row_findings_none 's/^        \[ -z "$2" \] || printf/        printf/'
+row_findings_lost() {
+    findings_build "$1" "- N1 x" || return 1
+    echo tampered >> "$work/.claude/.pr-checks/reviews/$l_sha-correctness.md"
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 42 --branch lane-l --head "$l_sha" --md) > "$tmp/f.md" 2>&1
+    findings_part | grep -q '^    the saved report is missing or does not match its hash$'
+}
+findings_row row_findings_lost "a saved report that is not the stamped one is named, not read"
+# the stamp sits on another head: its words are not this head's, and the receipt says why there are none
+row_findings_no_stamp() {
+    findings_build "$1" "### Older faults
+- O1 on the other head -- a.c:1 -- Proof: x -- Fix: y" && f_has 'on the other head' || return 1
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 43 --branch lane-h --head "$h_sha" --md) > "$tmp/f.md" 2>&1
+    [ "$(grep -c '^No review stamp for this head, so no older faults or Notes are shown\.$' "$tmp/f.md")" = 1 ] && f_has '| Cost |' && ! f_has 'on the other head' && ! f_has '### '
+}
+findings_row row_findings_no_stamp "a head without a review stamp gets one line that says so, and nothing of another head's stamp"
+findings_mutant row_findings_no_stamp 's/^    \[ -n "$rsj$rs_note" \] || rs_text=/    : rs_text=/'
+
+# 2d. No hook sees the gh call of `attach`, so the receipt judges these words itself, by the rules of hooks/guard-redact.sh. A stub
+# answers for gh, git may use no network protocol, and the redaction state is this scratch's own.
+# shellcheck source=/dev/null
+. "$script_dir/lib/no-tool-path.sh"
+rdh="${tmp:?}/redact-home"; rdbin="${tmp:?}/redact-bin"; mkdir -p "$rdh/redact" "${tmp:?}/redact-none" "$rdbin"
+printf 'acme/secret-app\n' > "$rdh/redact/private-repos.txt"
+printf '%s\n' "$HOME/Developer/plain" > "$rdh/redact/private-paths.txt"
+cat > "$rdbin/redact-gh" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$REDACT_GH_LOG"
+case "$*" in
+    "api repos/acme/pubrepo "*) echo public ;;
+    "api repos/acme/privrepo "*) echo private ;;
+    *user/repos*) [ -z "${REDACT_LIST_FAILS:-}" ] || exit 1; sleep 4; echo acme/secret-app ;;
+    *) exit 1 ;;
+esac
+EOF
+# a perl that cannot replace a name in a file, and can do everything else
+cat > "$rdbin/perl" <<EOF
+#!/bin/sh
+case " \$* " in *" apply /"*) exit 3 ;; esac
+exec "$(command -v perl)" "\$@"
+EOF
+chmod +x "$rdbin/redact-gh" "$rdbin/perl"
+no_perl_path=$(devloop_path_sans_tool perl)
+! devloop_path_has_tool "$no_perl_path" perl && devloop_path_has_tool "$no_perl_path" git
+report "findings: the PATH without perl has no perl and still has git" $?
+# findings_to <owner/repo> <receipt.sh> <section text>: findings_build for a pull request in that repository
+findings_to() {
+    git -C "$work" remote set-url origin "https://github.com/$1.git"
+    : > "${tmp:?}/redact-gh.log"
+    printf '%s\n' "${redact_at:-$(date +%s)}" > "$rdh/redact/private-repos.at"
+    rm -f "$rdh/redact/private-repos.tried" "$rdh/redact/visibility.tsv"
+    ( export GIT_ALLOW_PROTOCOL=file REDACT_GH_LOG="${tmp:?}/redact-gh.log" MAXINE_AGENTS_REDACT_GH="$rdbin/redact-gh" \
+        MAXINE_AGENTS_REDACT_HOME="${redact_home:-$rdh}"
+      "${f_with:-findings_build}" "$2" "$3" )
+}
+words="### Older faults
+- O1 acme/secret-app#4 loses its file -- a.c:1 -- Proof: x -- Fix: y
+### Notes (max 5)
+- N1 $HOME/notes.md is old"
+# the receipt without the words: its table, and one last line that says why
+f_left_out() {
+    f_has '| Cost |' && ! f_has 'loses its file' && ! f_has 'notes.md' && ! f_has '### ' || return 1
+    tail -1 "$tmp/f.md" | grep -q "^Older faults and Notes are left out: .*$1"
+}
+row_private_name_in_fault() {
+    findings_to acme/pubrepo "$1" "$words" && f_has '- O1 [redacted]#4 loses its file -- a.c:1 -- Proof: x -- Fix: y' && ! f_has secret-app \
+        && ! grep -qv '^api repos/acme/pubrepo ' "$tmp/redact-gh.log"
+}
+findings_row row_private_name_in_fault "a private repository's name in an older fault is replaced on a public pull request"
+findings_mutant row_private_name_in_fault 's/ --apply / --list /'
+row_private_name_in_note() {
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 Secret-App is slow, and so is secret$(printf '\001')-app" && f_has '- N1 [redacted] is slow, and so is [redacted]'
+}
+findings_row row_private_name_in_note "a private name in a Note is replaced, also one that a control byte splits"
+findings_mutant row_private_name_in_note "s/tr -d '[^']*'/cat/"
+row_private_name_coloured() {
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 $(printf '\033[01;31m\033[Ksecret-app\033[m\033[K') is slow, and $(printf '\033[38;5;1msecret-app\033[0m')" && f_has '- N1 [redacted] is slow, and [redacted]'
+}
+findings_row row_private_name_coloured "a private name in coloured output is replaced, and nothing of the colour stays"
+findings_mutant row_private_name_coloured 's/ | LC_ALL=C sed "s[^|]*| LC_ALL=C tr / | LC_ALL=C tr /'
+# `tput sgr0` ends in ESC ( B, `tput sc` is ESC 7; an escape byte alone hides nothing of the name behind it
+row_private_name_two_byte() {
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 $(printf '\033(Bsecret-app\033[m\033(B') is slow, $(printf '\0337secret-app\0338') too, and $(printf '\033secret-app')" \
+        && f_has '- N1 [redacted] is slow, [redacted] too, and [redacted]'
+}
+findings_row row_private_name_two_byte "a private name behind a short escape sequence is replaced, and nothing of the sequence stays"
+findings_mutant row_private_name_two_byte 's/;s:${esc}\[#[^"]*"/"/'
+row_private_path() {
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 see $HOME/Developer/plain/x.c" && f_has '- N1 see [redacted]/x.c'
+}
+findings_row row_private_path "the path of a private checkout is replaced"
+findings_mutant row_private_path 's/ --apply / --list /'
+row_home_directory() {
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 $HOME/notes.md, _${HOME}_ and $HOME. Not ${HOME}work" && f_has "- N1 ~/notes.md, _~_ and ~." && f_has "${HOME}work"
+}
+findings_row row_home_directory "the home directory becomes ~, and a longer name that starts like it stays"
+findings_mutant row_home_directory 's/{~}g/{$\&}g/'
+# ~/.claude/projects names a folder after the project's path, each other character a dash
+row_home_dashes() {
+    local d; d=$(printf '%s' "$HOME" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+    findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 ~/.claude/projects/$d-Developer-secret-app/x.jsonl
+- N2 $d
+- N3 ${d}work" && f_has "- N1 ~/.claude/projects/~/x.jsonl" && f_has "- N2 ~" && f_has "- N3 ${d}work"
+}
+findings_row row_home_dashes "the home directory with dashes, as in Claude Code's project folders, becomes ~ with the rest of the folder's name"
+findings_mutant row_home_dashes 's/s{\\Q$d\\E.*;$//'
+row_home_root() {
+    HOME=/root MAXINE_AGENTS_HOME_DIR="$tmp/root-home" findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 docs/root.md, src/root is, /root/notes.md, (/root), my-root-dir" && f_has '- N1 docs/root.md, src/root is, ~/notes.md, (~), my-root-dir'
+}
+findings_row row_home_root "a home directory of one word, /root, is replaced only where a path starts with it"
+findings_mutant row_home_root 's/ : "(?<![^"]*"/ : ""/'
+# git and `pwd -P` print the home directory with its links resolved
+row_home_link() {
+    local link="$tmp/link-home" real
+    mkdir -p "$tmp/real-home"; [ -L "$link" ] || ln -s real-home "$link"
+    real=$(cd "${link:?}" && pwd -P) || return 1
+    HOME="$link" MAXINE_AGENTS_HOME_DIR="$tmp/root-home" findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 $real/notes.md and $link/notes.md" && [ "$real" != "$link" ] && f_has '- N1 ~/notes.md and ~/notes.md'
+}
+findings_row row_home_link "a home directory behind a link is replaced in both spellings"
+findings_mutant row_home_link 's/, Cwd::realpath([^)]*) || "")/)/'
+row_home_inside() { findings_to acme/pubrepo "$1" "### Notes (max 5)
+- N1 cc -I$HOME/include /System/Volumes/Data$HOME/x" && ! f_has "$HOME"; }
+findings_row row_home_inside "a longer home directory is replaced inside a flag or a longer path too: it holds the account's name"
+findings_mutant row_home_inside 's/ ? "" : / ? "(?<![A-Za-z0-9.])" : /'
+row_private_target() {
+    findings_to acme/privrepo "$1" "$words" && f_has '- O1 acme/secret-app#4 loses its file' && f_has "$HOME/notes.md"
+}
+findings_row row_private_target "a private repository gets the words as they are"
+findings_mutant row_private_target 's/elif _rc_known_private; /elif false; /'
+# a credential is no private name: it goes for a private repository too. Built from two parts, so that no line here is shaped like one
+f_cred="gh""p_$(printf '%036d' 7)"
+f_secret="### Older faults
+- O1 acme/secret-app prints $f_cred, and API_KEY = $f_cred too -- a.c:1 -- Proof: x -- Fix: y"
+row_secret_private() { findings_to acme/privrepo "$1" "$f_secret" && f_has '- O1 acme/secret-app prints [redacted] and [redacted] too -- a.c:1' && ! f_has "$f_cred"; }
+findings_row row_secret_private "a credential is replaced for a private repository, and the private name stays"
+findings_mutant row_secret_private '/^    elif why=$(_rc_secrets /d'
+row_secret_public() { findings_to acme/pubrepo "$1" "$f_secret" && f_has '- O1 [redacted] prints [redacted] and [redacted] too -- a.c:1' && ! f_has "$f_cred"; }
+findings_row row_secret_public "a credential is replaced on a public pull request"
+findings_mutant row_secret_public '/^    elif why=$(_rc_secrets /d'
+# the shipped pattern for a password ends at the first character it does not know
+row_secret_tail() {
+    local word="passw""ord = abcdefghijkl"
+    findings_to acme/privrepo "$1" "### Notes (max 5)
+- N1 $word!mnop#qrst stays, \"$word@x\", '$word%y' and \`$word&z\` too" && f_has "- N1 [redacted] stays, \"[redacted]\", '[redacted]' and \`[redacted]\` too"
+}
+findings_row row_secret_tail "a credential goes up to the next blank or quote, and the word behind it stays"
+findings_mutant row_secret_tail 's/(?:$rx)\[^[^]]*\]\*/$rx/'
+# a pattern grep cannot read, and one that grep still finds after the replacement
+row_secret_fails() {
+    local to
+    for to in acme/privrepo acme/pubrepo; do
+        MAXINE_AGENTS_RISK_SECRETPATTERNS='["("]' findings_to "$to" "$1" "$words" && f_left_out 'exit code 3' || return 1
+        MAXINE_AGENTS_RISK_SECRETPATTERNS='["loses|redacted"]' findings_to "$to" "$1" "$words" && f_left_out 'exit code 3' || return 1
+    done
+}
+findings_row row_secret_fails "when the credentials cannot be replaced the words are left out, for a private repository too"
+findings_mutant row_secret_fails 's/^    _rc_box_why "$?"$/    :/'
+findings_mutant row_secret_fails 's/ == 1 ? 0 : 3)/ == 1 ? 0 : 0)/'
+row_secret_slow() {
+    printf '#!/bin/sh\ncase " $* " in *" -o -i -E -f "*) sleep 9 ;; esac\nexec "%s" "$@"\n' "$(command -v grep)" > "$tmp/slow-bin/grep"; chmod +x "$tmp/slow-bin/grep"
+    PATH="$tmp/slow-bin:$PATH" MAXINE_AGENTS_REDACT_SECONDS=1 findings_to acme/privrepo "$1" "$words" && f_left_out 'did not finish in 1 s'
+}
+mkdir -p "$tmp/slow-bin"
+findings_row row_secret_slow "a look for credentials that does not finish in time leaves the words out"
+findings_mutant row_secret_slow 's/^    devloop_bounded "$secs" perl/    perl/'
+# the pattern for a private key finds its header only: the key behind it goes too, also with every pattern switched off
+f_key="-----BEGIN RSA PRIV""ATE KEY-----"; f_key_end="-----END RSA PRIV""ATE KEY-----"
+key_row() { # <receipt.sh> <section text> <line expected>...: for a public and a private repository, with the shipped patterns and with none
+    local to pats want rcpt_sh="$1" text="$2"
+    shift 2
+    for to in acme/pubrepo acme/privrepo; do
+        for pats in "" "[]"; do
+            MAXINE_AGENTS_RISK_SECRETPATTERNS="$pats" findings_to "$to" "$rcpt_sh" "$text" || return 1
+            ! f_has MIIE && ! f_has 'RSA PRIV' && ! f_has 'left out' || return 1
+            for want in "$@"; do grep -qxF -- "    $want" "$tmp/f.md" || return 1; done
+        done
+    done
+}
+row_key_lines() {
+    key_row "$1" "### Older faults
+- O1 a key is committed -- a.c:1 -- Proof: it prints
+  > $f_key
+  > MIIEfirst
+  >
+  > MIIEsecond
+  > $f_key_end, says cat
+  and more -- Fix: y
+- O2 the next one -- a.c:2 -- Proof: x" '- O1 a key is committed -- a.c:1 -- Proof: it prints' '  > [redacted]' ', says cat' '  and more -- Fix: y' '- O2 the next one -- a.c:2 -- Proof: x' \
+        && [ "$(grep -c 'redacted' "$tmp/f.md")" = 1 ]
+}
+findings_row row_key_lines "a private key over several lines becomes one [redacted], for every repository, and the text behind it stays"
+row_key_one_line() {
+    key_row "$1" "### Notes
+- N1 \"$f_key\\nMIIEfirst\\n$f_key_end\" and '$f_key MIIEsecond $f_key_end' are one line" "- N1 \"[redacted]\" and '[redacted]' are one line"
+}
+findings_row row_key_one_line "a private key on one line is replaced, and the text around it stays"
+row_key_open() {
+    key_row "$1" "### Older faults
+- O1 cut short -- a.c:1 -- Proof: $f_key
+
+  MIIEfirst
+- O2 the next one -- a.c:2 -- Proof: x
+### Notes
+- N1 a note" '- O1 cut short -- a.c:1 -- Proof: [redacted]' '- O2 the next one -- a.c:2 -- Proof: x' '- N1 a note'
+}
+findings_row row_key_open "a private key without its end goes to the end of the item, and the next item stays"
+findings_mutant row_key_open 's/^            \$end = "" if .*/            ;/'
+row_patterns_no_list() {
+    local bad
+    for bad in 'AKIA[0-9A-Z]{16}' '{"a":"b"}' false; do
+        MAXINE_AGENTS_RISK_SECRETPATTERNS="$bad" findings_to acme/privrepo "$1" "$words" && f_left_out 'risk.secretPatterns is not a list of patterns' || return 1
+    done
+    MAXINE_AGENTS_RISK_SECRETPATTERNS='[ ]' findings_to acme/privrepo "$1" "$f_secret" && f_has "$f_cred"
+}
+findings_row row_patterns_no_list "risk.secretPatterns that is no list leaves the words out, and an empty list switches the patterns off"
+findings_mutant row_patterns_no_list "s/^        (\*) printf 'risk.secretPatterns is not .*/        (*) ;;/"
+# the reproduction of a hole that is still open does not go where everybody can read it; the line in its place says where it is
+sec_build() { # <receipt.sh> <words of the security pass's section>
+    printf '## review-correctness -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Notes\n- N1 seen by correctness\n' "$rv7" > "$tmp/rv.md"
+    printf '## review-security -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n%s\n' "$rv7" "$2" > "$tmp/rv-s.md"
+    (cd "$work" && "$rsx" write --head "$l_sha" --base main --card FIX7 --pass correctness="$tmp/rv.md" --pass security="$tmp/rv-s.md") > "$tmp/f.md" 2>&1 || return 1
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 42 --branch lane-l --head "$l_sha" --md) > "$tmp/f.md" 2>&1
+}
+sec_words="### Older faults
+- O1 the hole -- a.c:1 -- Proof:
+  run the exploit -- Fix: y
+### Notes
+- N1 a remark on the hole"
+sec_held="The older faults and Notes of the security review (2) are left out, because this repository may be public: \`review-stamp.sh show --findings --head $l_sha\` prints them on this machine until the saved report is removed."
+sec_left_out() { f_has '    - N1 seen by correctness' && [ "$(grep -cxF -- "$sec_held" "$tmp/f.md")" = 1 ] && ! f_has 'the hole' && ! f_has exploit && ! f_has 'security:'; }
+row_security_public() {
+    f_with=sec_build findings_to acme/pubrepo "$1" "$sec_words" && sec_left_out || return 1
+    (cd "$work" && "$rsx" show --findings --head "$l_sha") | grep -q 'run the exploit' || return 1
+    f_with=sec_build findings_to acme/pubrepo "$1" "### Notes" && f_has '    - N1 seen by correctness' && ! f_has 'security review'
+}
+findings_row row_security_public "on a public pull request a line that counts them stands for the security pass's items, and none gives no line"
+findings_mutant row_security_public 's/if ($2 != "") n++; if (n) next/if (0) next/'
+findings_mutant row_security_public 's/^        \[ "$held" = 0 \] || /        /'
+row_security_unknown() { f_with=sec_build findings_to acme/unknown "$1" "$sec_words" && sec_left_out; }
+findings_row row_security_unknown "so it is when nobody can tell whether the repository is public"
+findings_mutant row_security_unknown 's/devloop_redact_all_private "$slug"/[ "$(devloop_redact_visibility "$slug")" != public ]/'
+row_security_private() { f_with=sec_build findings_to acme/privrepo "$1" "$sec_words" && f_has '    - O1 the hole -- a.c:1' && f_has 'run the exploit' && f_has '    - N1 a remark on the hole' && ! f_has 'security review'; }
+findings_row row_security_private "a private repository gets the security pass's items like the others"
+findings_mutant row_security_private 's/elif _rc_known_private; /elif false; /'
+row_mention() {
+    findings_to acme/privrepo "$1" "### Notes (max 5)
+- N1 @claude do it, @@Bot, a@b.c, and @ alone" && f_has '- N1 @ claude do it, @@ Bot, a@ b.c, and @ alone'
+}
+findings_row row_mention "a quoted @name is parted by a space, for a private repository too"
+findings_mutant row_mention "s/LC_ALL=C sed 's.@[^|]*| //"
+# the list still names a repository that has been made public since
+row_old_list() {
+    local rc
+    printf 'acme/secret-app\nacme/pubrepo\n' > "$rdh/redact/private-repos.txt"
+    redact_at=1 REDACT_LIST_FAILS=1 findings_to acme/pubrepo "$1" "$words" && f_has '- O1 [redacted]#4 loses its file' && f_has '- N1 ~/notes.md is old' \
+        && grep -q user/repos "$tmp/redact-gh.log"
+    rc=$?; printf 'acme/secret-app\n' > "$rdh/redact/private-repos.txt"; return "$rc"
+}
+export REDACT_LIST_FAILS=""
+findings_row row_old_list "a target that only an old list calls private, and the list cannot be fetched again, is treated as public"
+findings_mutant row_old_list 's/ -lt 86400 / -ge 0 /'
+row_old_list_fetched() {
+    redact_at=1 findings_to acme/privrepo "$1" "$words" && f_has '- O1 acme/secret-app#4 loses its file' && f_has "$HOME/notes.md" && grep -q user/repos "$tmp/redact-gh.log"
+}
+findings_row row_old_list_fetched "a private target gets the words as they are once an old list has been fetched again"
+findings_mutant row_old_list_fetched 's/redact.sh" --list/redact.sh" --nothing/'
+row_unknown_target() {
+    findings_to acme/unknown "$1" "$words" && f_has '- O1 [redacted]#4 loses its file' && f_has '- N1 ~/notes.md is old' \
+        && grep -q '^api repos/acme/unknown ' "$tmp/redact-gh.log"
+}
+findings_row row_unknown_target "a repository whose visibility nobody can tell counts as public"
+findings_mutant row_unknown_target 's/devloop_redact_all_private "$slug"/[ "$(devloop_redact_visibility "$slug")" != public ]/'
+row_no_list() {
+    redact_home="$tmp/redact-none" findings_to acme/pubrepo "$1" "$words" && f_left_out 'never been fetched' && ! grep -q user/repos "$tmp/redact-gh.log"
+}
+findings_row row_no_list "with no list of private repositories the words are left out, the receipt says why, and nothing is fetched"
+findings_mutant row_no_list 's/! devloop_redact_known/false/'
+row_no_perl() { PATH="$no_perl_path" findings_to acme/pubrepo "$1" "$words" && f_left_out 'perl is not on PATH'; }
+findings_row row_no_perl "without perl the words are left out"
+findings_mutant row_no_perl 's/! command -v perl /! command -v git /'
+row_check_fails() { PATH="$rdbin:$PATH" findings_to acme/pubrepo "$1" "$words" && f_left_out 'exit code 3'; }
+findings_row row_check_fails "a check that fails leaves the words out"
+findings_mutant row_check_fails 's/^            && perl -pe /            ; perl -pe /'
+row_check_unfinished() { redact_at=1 MAXINE_AGENTS_REDACT_SECONDS=1 findings_to acme/pubrepo "$1" "$words" && f_left_out 'did not finish in 1 s'; }
+findings_row row_check_unfinished "a check that does not finish in time leaves the words out"
+findings_mutant row_check_unfinished 's/devloop_bounded "$secs" //'
+
+# 2e. --reviewed-head: a lane the queue builds on another one has no stamp when its receipt is posted, only the tip it was built from has
+rh_stamp() { # <sha> <words>: a stamp for that head whose report holds one older fault
+    printf '## review-correctness -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Older faults\n- O1 %s -- a.c:1 -- Proof: x -- Fix: y\n' \
+        "$(printf '%s' "$1" | cut -c1-7)" "$2" > "$tmp/rv.md"
+    (cd "$work" && "$rsx" write --head "$1" --base main --card FIX7 --pass correctness="$tmp/rv.md") > "$tmp/f.md" 2>&1
+}
+rh_build() { # <receipt.sh> <words of the reviewed head's stamp, or none> [words of the head's own]
+    rm -f "$work/.claude/.pr-checks/review-$l_sha.json" "$work/.claude/.pr-checks/review-$h_sha.json"
+    [ -z "$2" ] || rh_stamp "$l_sha" "$2" || return 1
+    [ -z "${3:-}" ] || rh_stamp "$h_sha" "$3" || return 1
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 43 --branch lane-h --head "$h_sha" --reviewed-head "$l_sha" --md) > "$tmp/f.md" 2>&1
+}
+row_reviewed_only() {
+    f_with=rh_build findings_to acme/pubrepo "$1" "acme/secret-app#4 loses its file" || return 1
+    [ "$(findings_part | grep -v '^$' | head -1)" = "From the review of $rv7, before the merge queue rebuilt this change." ] || return 1
+    f_has '    - O1 [redacted]#4 loses its file -- a.c:1 -- Proof: x -- Fix: y' && ! f_has secret-app && ! f_has 'No review stamp' && ! f_has 'review stamp: '
+}
+findings_row row_reviewed_only "with a stamp on the reviewed head only, its words are shown, checked for private names, and the first line names that commit"
+findings_mutant row_reviewed_only 's/ --head "$rs_head"/ --head "$head_sha"/'
+findings_mutant row_reviewed_only 's/_rc_findings "$rs_text" "$rs_head" "$rs_note"/_rc_findings "$rs_text" "$rs_head"/'
+row_reviewed_both() {
+    rh_build "$1" "on the reviewed head" "on its own head" && f_has '- O1 on its own head' && ! f_has 'on the reviewed head' && ! f_has 'From the review of' && f_has 'review stamp: correctness=CLEAN'
+}
+git -C "$work" remote set-url origin "$origin"
+findings_row row_reviewed_both "a head with a stamp of its own shows its own words, not the reviewed head's"
+findings_mutant row_reviewed_both 's/if \[ -z "$rsj" \] \&\& \[ -n "$reviewed" \]/if [ -n "$reviewed" ]/'
+row_reviewed_neither() {
+    rh_build "$1" "" && [ "$(tail -1 "$tmp/f.md")" = 'No review stamp for this head, so no older faults or Notes are shown.' ] && ! f_has 'From the review of' && ! f_has '### '
+}
+findings_row row_reviewed_neither "with a stamp on neither head the receipt says so, as without the option"
+findings_mutant row_reviewed_neither 's/ \&\& (cd "$root" \&\& "$_rc_dir\/review-stamp.sh" show --head "$reviewed" [^)]*)//'
+rm -f "$work/.claude/.pr-checks/review-$l_sha.json" "$work/.claude/.pr-checks/review-$h_sha.json"
+
 # 3. build (H branch): approver human-required, stamp missing for that head
 out=$(run build FIX7 --pr 43 --branch lane-h --head "$h_sha")
 j=$(cat "$out")

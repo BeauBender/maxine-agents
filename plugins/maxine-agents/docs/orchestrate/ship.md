@@ -52,12 +52,13 @@ gh pr merge "$pr_number" -R <origin-slug> --squash --match-head-commit <sha>   #
 
 The PR body also carries the card's progress (stage waterfall, review and rework rounds, tokens) as a collapsible section between two marker comments; `merge-queue.sh`, `review-stamp.sh` and `ship-finish.sh` keep it current through `pr-progress.sh`, so no step here writes it.
 
-`receipt.sh build` assembles the evidence receipt (tier verdict, tests-green stamp vs head, test runs,
-review-catch findings, cost, approver, rollback) from what is already logged and `attach` posts it as the
-PR comment — before the merge decision, so a held PR carries it for the owner and a merged one carries it
-as the record. `sample` is the platform-side human-review sample (`risk.sampleRate.<T>`): a hit files
-`SAMPLE-<ID>`, owner-gated, so a person reviews a risk-weighted slice of the loop's own approvals,
-forever. None of these gate the merge; all are best-effort.
+`receipt.sh build` assembles the evidence receipt (tier verdict, tests-green stamp vs head, test runs, review-catch
+findings, cost, approver, rollback, and the reviewers' older faults and Notes, with credential shapes replaced;
+unless the repository is known to be private, private names are replaced too and the security pass's items are only
+counted) from what is already logged and `attach` posts it as the PR comment — before the merge
+decision, so a held PR carries it for the owner and a merged one carries it as the record. `sample` is the
+platform-side human-review sample (`risk.sampleRate.<T>`): a hit files `SAMPLE-<ID>`, owner-gated, so a person reviews
+a risk-weighted slice of the loop's own approvals, forever. None of these gate the merge; all are best-effort.
 
 ## The tier decides who merges
 

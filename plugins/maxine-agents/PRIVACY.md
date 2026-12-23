@@ -14,10 +14,16 @@ This note covers the `maxine-agents` plugin (the `plugins/maxine-agents/` direct
 - **Telemetry.** It is written to local files under `.claude/`, the git directory and
   `~/.claude/maxine-agents/`. It leaves the machine in two ways. Every accepted card's pull request gets a
   receipt comment on GitHub (`receipt.sh`), even with `vsm.durable` off: the session identity, the
-  test-run pass and fail counts, the review-catch summary, and a cost row of tokens, tool uses,
-  milliseconds and escalations. And with `vsm.durable` on, the Stop hook pushes the metrics refs to the
-  tracker remote by itself. `vsm.durable` is off by default, and `/maxine-agents:adopt` turns it on at
-  the advisory and gate levels.
+  test-run pass and fail counts, the review-catch summary, a cost row of tokens, tool uses, milliseconds
+  and escalations, and the text of the reviewers' older faults and Notes. In that text, a private
+  key and whatever matches `risk.secretPatterns` (credential shapes) become `[redacted]` for every repository. Unless the repository is
+  known to be private, the text is checked further, also with `redact.enabled` off: what the rules in
+  [docs/redaction.md](docs/redaction.md) match (names and checkout paths of your private repositories, and
+  the terms and card prefixes you list) becomes `[redacted]`, your home directory becomes `~`, and of the
+  security review's items only the number is posted. If the checks cannot be made, the text is left out and
+  the receipt says so. And with `vsm.durable` on, the Stop
+  hook pushes the metrics refs to the tracker remote by itself. `vsm.durable` is off by default, and
+  `/maxine-agents:adopt` turns it on at the advisory and gate levels.
 - **Retention and removal.** `.claude/.loop-telemetry.jsonl` keeps 14 days
   (`LOOP_TELEMETRY_RETAIN_DAYS`). The merge and review stamps under `.claude/.pr-checks/`, and the review
   reports saved with them, are deleted after 7 days, as are finished agent-ledger records. Everything else

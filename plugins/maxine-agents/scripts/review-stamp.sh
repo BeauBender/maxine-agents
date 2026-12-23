@@ -7,7 +7,7 @@
 #   write --head <sha> --base <sha> [--card <id>] --pass <name>=<report-file> ... [--accepted "<pass>:<Ix>: <reason>" ...]
 #   amend --head <new> --from <old> --accepted "<pass>:<Ix>: fixed in <sha7> | <reason>" ...
 #   amend --rebased --from <old> --head <new> [--base <ref>]   |   amend --rebased --old-base <sha> --from <old> --head <new> [--base <ref>]
-#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha>   (print the stamp JSON, rc 1 if none)   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
+#   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha> [--findings]   (print the stamp JSON, or the text of its older faults and Notes; rc 1 if none)   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
 # Each subcommand's contract is documented above its arm below. Each passes[] entry is one JSON line (with important_ids), so the reader needs no jq;
 # scalars are read via _devloop_getpath. amend copies each carried report to the new head's name; reports are pruned only once their stamp is gone
 # (stamps after 7 days). bash 3.2 safe.
@@ -119,6 +119,74 @@ _rs_ids() {
             sub(/^[ \t]*([-*+]|[0-9]+\.)[ \t]+\**/, "", t)
             print t
         }' "$1"
+}
+
+# _rs_items <report> <heading, lower case> <letter> -- the items under a heading with their text, one line per report line:
+# "<id><TAB><line>" opens an item, "<TAB><line>" continues it. Unlike _rs_ids it reads code blocks: a heading or a bullet
+# quoted in one is text, and so is a bullet nested in an item. The report's closing lines end the last item. A block that is never
+# closed hides a heading behind it: a last "<TAB>" line says so.
+# With a 4th argument it prints "line <n>: <line>" for what no item holds instead: text before the first item other than "none" (also
+# with a reason: "None. I looked at X."), a bullet or an id beside the items, a bullet with an id behind a `# ` or closing line that ended the section, and a code block never closed when
+# the section stands before or in it.
+_rs_items() {
+    LC_ALL=C awk -v h="$2" -v L="$3" -v un="${4:+1}" '
+        function put(id) { if (un) return; for (; gap > 0; gap--) print "\t"; print id "\t" $0 }
+        function name(s) { if (!named++) print s }
+        {
+            sub(/\r$/, ""); t = $0; sub(/^[ \t]+/, "", t); ind = length($0) - length(t)
+            code = (fence != "")
+            if (!code) sub(/^([-*+]|[0-9]+\.)[ \t]+/, "", t)
+            c = substr(t, 1, 1); n = 0
+            if (c == "`" || c == "~") while (substr(t, n + 1, 1) == c) n++
+            t = substr(t, n + 1)
+            if (code) { if (c == fence && n >= flen && t ~ /^[ \t]*$/) fence = "" }
+            else if (n >= 3 && (c == "~" || index(t, "`") == 0)) { fence = c; flen = n; code = 1; hid = 0; opened = "line " NR ": " $0 }
+        }
+        /^(##|#[ \t])/ {
+            n = 0; t = $0
+            while (substr(t, 1, 1) == "#") { n++; t = substr(t, 2) }
+            sub(/^[ \t*]+/, "", t); ours = (n >= 2 && n <= 4 && index(tolower(t), h) == 1)
+            if (code) hid += ours
+            else if (!insec || n <= secn) { lost = (n == 1 && (insec || lost)); insec = ours; seen += ours; secn = n; item = gap = 0; next }
+        }
+        !code && /^\**(Counted|Retrieval|Coverage):/ { if (insec) lost = 1; insec = 0 }
+        !insec { if (un && lost && !code && $0 ~ ("^[ \t]*([-*+]|[0-9]+\\.)[ \t]+\\**" L "[0-9]")) name("line " NR ": " $0); next }
+        !code && (!item || ind < first + 2) && match($0, "^[ \t]*([-*+]|[0-9]+\\.)[ \t]+\\**" L "[0-9]+") {
+            t = substr($0, RSTART, RLENGTH)
+            sub(/^[ \t]*([-*+]|[0-9]+\.)[ \t]+\**/, "", t)
+            item = 1; first = ind; gap = 0; put(t)
+            next
+        }
+        un {
+            t = tolower($0); gsub(/[^a-z0-9\200-\377]/, "", t)
+            why = (!item && !code && tolower($0) ~ /^[ \t*(]*([-+][ \t]+)?[ \t*(]*none[ \t*]*([.,:;-]|\342\200[\223\224])/)
+            if (t != "" && t != "none" && !why && (!item || !code && ind < first + 2 && $0 ~ ("^([ \t]*([-*+]|[0-9]+\\.)[ \t]|[^A-Za-z0-9]*" L "[0-9])"))) name("line " NR ": " $0)
+        }
+        item { if ($0 ~ /^[ \t]*$/) gap++; else put("") }
+        END {
+            if (un && fence != "" && (seen || hid)) name(opened)
+            if (!un && fence != "" && hid && !(insec && item))
+                print "\tthe code block opened at " substr(opened, 1, index(opened, ":") - 1) " is never closed, so the items behind it are not shown"
+        }' "$1"
+}
+# _rs_unproven -- of the items on stdin (_rs_items), the ids without a proof line: `Proof:`, `Proof.` or `Proof (run):` with
+# text behind it, or on the next line when that is not the fix; "none", a dash with nothing behind it and the fix are no text
+_rs_unproven() {
+    LC_ALL=C awk '
+        function hollow(s) {
+            s = tolower(s); gsub(/\342\200[\223\224]/, "-", s)
+            return s ~ /^[ \t*]*([-+][ \t]+)?(none|-+)([ \t*.,;]*$|[ \t*.,;]+(-+([ \t]|$)|fix[^a-z]))/ || s ~ /^[ \t*]*fix\**:/
+        }
+        function judge() { if (id != "" && !ok) printf "%s ", id }
+        { t = $0; sub(/^[^\t]*\t/, "", t) }
+        !/^\t/ { judge(); id = substr($0, 1, index($0, "\t") - 1); ok = want = 0 }
+        t ~ /^[ \t]*$/ { next }
+        want { want = 0; if (t !~ /^[ \t]*([-*+][ \t]+)?\**Fix([^A-Za-z]|$)/ && !hollow(t)) ok = 1 }
+        match(t, /(^|[^A-Za-z])Proofs?\**([:.,]| \()/) {
+            t = substr(t, RSTART + RLENGTH - 1); sub(/^(\([^)]*\))?[ \t*:.,]*/, "", t)
+            if (t == "") want = 1; else if (t !~ /^-- / && !hollow(t)) ok = 1
+        }
+        END { judge() }'
 }
 
 _rs_acc_id() { # <accepted string> -> "<pass>:<Ix>" prefix
@@ -507,7 +575,7 @@ if [ "$cmd" = "rounds" ]; then
     exit 0
 fi
 
-head=""; base=""; card=""; from=""; tier=""; STAMP_TIER=""; STAMP_FORK=""; STAMP_DFORK=""; STAMP_DTIP=""; rebased=0; old_base=""; union_relaxed=0; version_paths=""
+head=""; base=""; card=""; from=""; tier=""; STAMP_TIER=""; STAMP_FORK=""; STAMP_DFORK=""; STAMP_DTIP=""; rebased=0; findings=0; old_base=""; union_relaxed=0; version_paths=""
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/review-stamp-XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmpd"' EXIT
 : > "$tmpd/pass_args"; : > "$tmpd/accepted"
@@ -523,6 +591,7 @@ while [ $# -gt 0 ]; do
         --from) from="${2:-}"; shift 2 ;;
         --tier) tier="${2:-}"; shift 2 ;;
         --rebased) rebased=1; shift ;;
+        --findings) findings=1; shift ;;
         --old-base) old_base="${2:-}"; [ -n "$old_base" ] || die "--old-base needs a commit"; shift 2 ;;
         --pass) printf '%s\n' "${2:-}" >> "$tmpd/pass_args"; shift 2 ;;
         --accepted) printf '%s\n' "${2:-}" >> "$tmpd/accepted"; shift 2 ;;
@@ -553,8 +622,8 @@ head7=$(printf '%s' "$head" | cut -c1-7)
 
 case "$cmd" in
 # write: validate each report (the first non-empty line must be `## review-<name> -- <anything> @ <head7>`, plus a `Verdict:` line), count
-# Blocker/Important/Note bullets, save the report verbatim to <main>/.claude/.pr-checks/reviews/<head>-<name>.md with its sha256, and write
-# <main>/.claude/.pr-checks/review-<head>.json. rc 2 on a bad report.
+# Blocker/Important/Note bullets and older faults (each needs an id and a proof line; none is an open finding), save the report verbatim to
+# <main>/.claude/.pr-checks/reviews/<head>-<name>.md with its sha256, and write <main>/.claude/.pr-checks/review-<head>.json. rc 2 on a bad report.
 write)
     [ -n "$base" ] || die "write: --base is required"
     base=$(_rs_resolve "$base")
@@ -589,6 +658,7 @@ write)
         ni_ids=$(_rs_ids "$rf" Important I | tr '\n' ' ')
         ni=$(_rs_ids "$rf" Important I | grep -c .)
         nn=$(_rs_ids "$rf" Notes N | grep -c .)
+        no=$(_rs_items "$rf" "older fault" O | grep -c '^O')
         # an inconsistent report is the orchestrator's to fix, never stamped
         if [ "$verdict" = "BLOCK" ] && [ "$nb" -eq 0 ]; then
             die "report for pass '$name' says Verdict: BLOCK but no Blocker bullets were counted (use '### Blockers' with '- B1 ...' bullets)"
@@ -599,13 +669,19 @@ write)
         if [ "$verdict" != "BLOCK" ] && [ "$nb" -gt 0 ]; then
             die "report for pass '$name' says Verdict: $verdict but $nb Blocker bullet(s) were counted (first: '$(_rs_ids "$rf" Blockers B | head -1)')"
         fi
+        uncounted=$(_rs_items "$rf" "older fault" O uncounted | LC_ALL=C cut -c1-160)
+        [ -z "$uncounted" ] \
+            || die "report for pass '$name' has text under its older faults that is no counted item ($uncounted): write each one as '- O1 <title> -- <file:line> -- Proof: <proof> -- Fix: <fix>', or only 'none', and close every code block"
+        unproven=$(_rs_items "$rf" "older fault" O | _rs_unproven)
+        [ -z "$unproven" ] \
+            || die "report for pass '$name' has an older fault without a proof: $unproven(give each a 'Proof: ...' line, or drop it and count it as unproven)"
         idjson=""
         for i in $ni_ids; do idjson="${idjson:+$idjson,}\"$i\""; done
         dest="$reviews_dir/$head-$name.md"
         cp "$rf" "$dest" || die "cannot save report to $dest"
         sum=$(_rs_sha "$dest")
-        printf '    {"name":"%s","verdict":"%s","blockers":%s,"important":%s,"notes":%s,"important_ids":[%s],"report":".claude/.pr-checks/reviews/%s-%s.md","sha256":"%s"}\n' \
-            "$name" "$verdict" "$nb" "$ni" "$nn" "$idjson" "$head" "$name" "$sum" >> "$tmpd/passes"
+        printf '    {"name":"%s","verdict":"%s","blockers":%s,"important":%s,"notes":%s,"older":%s,"important_ids":[%s],"report":".claude/.pr-checks/reviews/%s-%s.md","sha256":"%s"}\n' \
+            "$name" "$verdict" "$nb" "$ni" "$nn" "$no" "$idjson" "$head" "$name" "$sum" >> "$tmpd/passes"
         names="${names:-}${names:+,}$name"
     done < "$tmpd/pass_args"
     # the stamp reader needs the passes file shaped like a stamp, so
@@ -864,7 +940,16 @@ amend)
 show)
     sp=$(_rs_stamp_path "$head")
     [ -f "$sp" ] || exit 1
-    cat "$sp"
+    [ "$findings" -eq 1 ] || { cat "$sp"; exit; }
+    # each line of _rs_items behind "<pass><TAB>", older faults before Notes
+    _rs_pass_lines "$sp" | while IFS= read -r pl; do
+        name=$(_rs_pfield "$pl" name); rp=$(_rs_pfield "$pl" report); sum=$(_rs_pfield "$pl" sha256)
+        _rs_valid_pass "$name" || continue
+        if [ "$(_rs_sha "$main_root/$rp")" != "${sum:-none}" ]; then
+            printf '%s\t\tthe saved report is missing or does not match its hash\n' "$name"; continue
+        fi
+        { _rs_items "$main_root/$rp" "older fault" O; _rs_items "$main_root/$rp" notes N; } | sed "s/^/$name$_rs_tab/"
+    done
     ;;
 
 # check --head <sha>: rc 0 + `review-clean: ...` iff a stamp for exactly the head (or a doc-only ancestor's, same grace as tests-green) is intact,

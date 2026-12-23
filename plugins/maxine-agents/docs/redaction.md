@@ -2,7 +2,8 @@
 
 LOOP148. The existence of a private repository stays secret, so any text about one is kept out
 of every public repository by a deterministic check, not by an agent remembering to. The check
-blocks and names what it found. It never rewrites text silently.
+blocks and names what it found. It never rewrites text silently, with one exception: the receipt on
+a pull request replaces what it finds instead of blocking.
 
 ## The pieces
 
@@ -13,6 +14,7 @@ blocks and names what it found. It never rewrites text silently.
 | `hooks/guard-redact.sh` | PreToolUse on Bash. It checks gh writes, `git commit` and `git push`. |
 | `hooks/sync-shared-memory.sh` | It scans the memory notes before committing into a repository whose origin is not private. |
 | `scripts/redact.sh` | `--check [--target <slug>]`, `--apply`, `--list`, `--refresh`, for cleaning existing text. |
+| `scripts/receipt.sh` | It replaces what the check finds in the reviewers' older faults and Notes before it posts them on a pull request, also with `redact.enabled` false. |
 | `scripts/devloop-doctor.sh` | Its `-- redaction --` section WARNs when the list was never fetched, or when no card-id prefix is denied. |
 | `scripts/release.sh` (repo-level) | Every gh write it makes (Origin comments, Release notes, the release PR) goes through `redact.sh --check --target <this repo>` first. |
 
@@ -209,6 +211,14 @@ When the target is not private it also fails closed on text it cannot read:
   to shas before `git log` sees them, so text can never become one of its options. A deletion
   sends nothing.
 - **Memory sync**: see the decision below.
+- **The receipt**: no hook sees the `gh pr comment` that `receipt.sh` runs, so it checks the reviewers'
+  older faults and Notes itself, also with the guard off. It replaces instead of blocking: every hit
+  becomes `[redacted]` and the home directory `~`. When it cannot check (no perl, a list never
+  fetched, a failure, the time limit) it leaves the text out and says so. A private repository gets
+  the private names as they are, but only while the private list is under a day old. An older list is
+  fetched again first; when that fails, the text is checked as for a public repository. Unless the
+  repository is known to be private, the items of the security pass are only counted. For every
+  repository, a private key and whatever matches `risk.secretPatterns` become `[redacted]` too.
 - **Plugin pin** (LOOP151): a pin in `.claude/settings.json` names its marketplace, and
   `extraKnownMarketplaces` its repository. `devloop_redact_pin_verdict` allows one only when the
   marketplace is public or every remote of the repository is private; unknown counts as public for
@@ -282,5 +292,7 @@ the operator's cache or reaches the real API.
 A command over 1 KB must be judged within 20 seconds (`MAXINE_AGENTS_REDACT_SECONDS`, 1 to 19, shortens that and
 never lengthens it) and is refused when it is not. Then put the long text in a file (`gh api -F body=@<file>`,
 `--body-file <file>`, `git commit -F <file>`) or split a command that makes many gh writes, and run it again.
+The receipt has the same limit and the same variable, once each for the credentials in its text, for fetching an old
+private list again and for the private names; a check that takes longer leaves the text out.
 `MAXINE_AGENTS_REDACT_INNER` is internal: the guard sets it for its own second run, and set from outside it removes the
 time limit.

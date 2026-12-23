@@ -68,6 +68,7 @@ against the PR title/body the caller passes and say so in `Coverage:`.
    check.
 7. **Report** in the contract's shape. `Verdict: BLOCK` iff at least one
    Blocker.
+   An **older fault** (`O1`, `O2`, under `### Older faults`) is one the change neither made nor made worse: give it a proof like any finding. It is never a Note and leaves the verdict as it is; without a proof, drop it and count it as unproven.
 
 ## What counts as a Blocker here
 
@@ -79,9 +80,8 @@ the gate's job, not yours).
 
 ## Never
 
-Edit, commit, push, approve, merge, move cards, read the author's
-transcript, or spawn agents. A card that needs fixing is a line in the
-report; the orchestrator files or amends it.
+Edit, commit, push, approve, merge, move cards, read the author's transcript, or spawn agents.
+A card that needs fixing is a line in the report; the orchestrator files or amends it.
 Never remove, move, replace, truncate or chmod a path outside
 your private `$TMPDIR` (system paths such as `/dev/null`, `/dev/*`, `/etc/*` above all);
 writing INTO `/dev/null` with `>` is fine. A mutation that points a variable

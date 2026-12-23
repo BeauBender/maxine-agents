@@ -89,6 +89,10 @@ if [ "${1:-}" = api ]; then
         echo null; exit 0
     done
 fi
+if [ "${1:-}" = pr ] && [ "${2:-}" = comment ]; then   # LOOP692: the text of the last comment posted
+    prev=""
+    for a in "$@"; do [ "$prev" != --body-file ] || cp "$a" "$st/comment-body"; prev="$a"; done
+fi
 "$inner" "$@"; rc=$?
 if [ "${1:-}" = pr ] && [ "${2:-}" = merge ] && [ "$(cat "$st/pr-state" 2>/dev/null)" = MERGED ]; then
     h=""; prev=""
@@ -229,8 +233,16 @@ _l675_squash() { # _l675_squash <head> <path>: GitHub's squash of a merged lane 
     printf 'OPEN' > "$gh_state/pr-state"
 }
 l675_rev=$(git -C "$work" rev-parse --absolute-git-dir)/maxine-agents/swarm
-_l675_report() { # _l675_report <file> <pass> <head7>: a clean review report
-    printf '## review-%s -- LOOP675 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Notes (max 5)\nCounted: 0 notes total, 0 unproven observations dropped\n' "$2" "$3" > "$1"
+_l675_report() { # _l675_report <file> <pass> <head7>: a clean review report with one older fault
+    printf '## review-%s -- LOOP675 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n### Older faults\n- O1 an old fault, says %s of %s -- a.c:1 -- Proof: ran it -- Fix: y\n### Notes (max 5)\nCounted: 0 notes total, 0 unproven observations dropped\n' \
+        "$2" "$3" "$2" "$3" > "$1"
+}
+_l692_posted() { # _l692_posted <reviewed tip>: the last comment posted names that commit and holds its older faults; the security pass's are counted
+    local h7 p f="$gh_state/comment-body"
+    h7=$(printf '%s' "$1" | cut -c1-7)
+    grep -q "^From the review of $h7, before the merge queue rebuilt this change\.\$" "$f" 2>/dev/null || return 1
+    for p in correctness spec; do grep -q "^    - O1 an old fault, says $p of $h7 -- " "$f" || return 1; done
+    grep -q "^The older faults and Notes of the security review (1) are left out, .* --head $1\`" "$f"
 }
 _l675_stamp() { # _l675_stamp <card> <head>: a clean three-pass review stamp for <head> against main
     local h7 r="$tmp/l675-reports"
@@ -253,9 +265,11 @@ printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
 _l675_run FIXSA lane-sa MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
 check_rc "LOOP675 (a): k parks in ci-wait (exit 17)" 17 "$rc"
 sa_head=$(_l675_remote lane-sa)
+rm -f "$gh_state/comment-body"
 _l675_run FIXSB lane-sb MAXINE_AGENTS_GATE_PRREQUIRES="$l675_review"
 check_rc "LOOP675 (a): k+1 built on k parks in ci-wait (exit 17)" 17 "$rc"
 check_contains "LOOP675 (a): ...the message names the lane under it" "is built on FIXSA, not merged yet" "$out"
+_l692_posted "$sb_tip"; report "LOOP692: (a) k+1's posted receipt holds the older faults of the review of its own tip, and names that commit" $?
 sb_head=$(_l675_remote lane-sb)
 _l675_has "$sa_head" "$sb_head"; report "LOOP675 (a): k+1's pushed head is built on k's pushed head" $?
 [ "$(git -C "$work" rev-parse "$sb_head^")" = "$sa_head" ]; report "LOOP675 (a): ...its own commit right on top of it" $?
@@ -282,6 +296,25 @@ grep -q "^pr merge lane-sb .*--match-head-commit $sb_head" "$gh_state/calls.log"
 (cd "$work" && "$plugin_root/scripts/review-stamp.sh" show --head "$sb_head") >/dev/null 2>&1; report "LOOP675 (a): k+1's review stamp was carried to the speculative head" $?
 [ -f "$work/kanban/done/FIXSB-x.md" ]; report "LOOP675 (a): ship-finish moved FIXSB to done/" $?
 [ ! -e "$l675_rev/spec-FIXSB" ]; report "LOOP675 (a): the record is gone once merged" $?
+
+# mutant: the queue does not name the reviewed tip, so the receipt of a lane built on another one holds no older fault
+l692_mut="$tmp/l692-mut"
+rm -rf "${l692_mut:?}"
+cp -R "$_mq_pp_copy" "$l692_mut"
+sed 's/ --reviewed-head "\$branch_sha"//' "$_mq_pp_copy/scripts/merge-queue.sh" > "$l692_mut/scripts/merge-queue.sh"
+chmod +x "$l692_mut/scripts/merge-queue.sh"
+! cmp -s "$_mq_pp_copy/scripts/merge-queue.sh" "$l692_mut/scripts/merge-queue.sh"; report "LOOP692 mutant: the sed drops the reviewed head from the receipt call" $?
+_l675_start FIXOA FIXOB
+_l675_branch lane-oa src/lane-oa.txt
+_l675_branch lane-ob src/lane-ob.txt
+ob_tip=$(git -C "$work" rev-parse lane-ob)
+_l675_stamp FIXOB "$ob_tip"
+printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
+_l675_run FIXOA lane-oa
+rm -f "$gh_state/comment-body"
+( mq="$l692_mut/scripts/merge-queue.sh"; _l675_run FIXOB lane-ob; [ "$rc" = 17 ] )
+report "LOOP692 mutant: (fixture) k+1 parks on k" $?
+[ -s "$gh_state/comment-body" ] && ! _l692_posted "$ob_tip"; report "LOOP692 mutant: without the reviewed head, the row on the posted receipt goes red" $?
 
 # (b) k is sent to rework (its CI goes red): k+1's re-add rebuilds it from its own tip on main and merges that, never the
 # head carrying k's commits

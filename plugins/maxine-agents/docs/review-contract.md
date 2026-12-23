@@ -68,9 +68,8 @@ A finding counts only with a proof attached, one of:
 - **a traced path** — `file:line` → `file:line` through the code, naming
   the exact input that reaches the bad state.
 
-An observation without one of these is a **Note**, never a Blocker or an
-Important, however confident the reviewer feels. Unproven observations
-are counted in the report and dropped.
+An observation on the change without one of these is a **Note**, never a
+Blocker or an Important; unproven observations are counted and dropped.
 
 ## Severity vocabulary (fixed, small)
 
@@ -80,9 +79,10 @@ are counted in the report and dropped.
 | **Important** | A proven defect that will bite but is not a break today: a wrong error path, a missing test for new logic, a contract drift (doc says X, code does Y). | Rework, or an explicit accept with the reason written into the receipt (`--check review=accepted-important:<n>`). |
 | **Note** | Everything else worth a line: style with a reason, a smell, a suggestion. **At most five reported**; the rest are counted, not listed. | Carry into the next push that already touches those files. Never a reason to hold a merge. |
 
-Generated files and anything a deterministic gate already enforces (lint,
-formatting, shellcheck, the tests-green stamp) are out of scope for a
-reviewer — do not spend a finding on what a machine already proves.
+An **older fault** (`O1`, `O2`, under `### Older faults`) is one the change neither made nor made worse: give it a proof like any finding. It is never a Note and leaves the verdict as it is; without a proof, drop it and count it as unproven.
+
+Generated files and anything a deterministic gate already proves (lint,
+formatting, shellcheck, the tests-green stamp) are out of scope.
 
 ## What a reviewer never does
 
@@ -135,6 +135,8 @@ Verdict: BLOCK | ACCEPT-WITH-FINDINGS | CLEAN
 - B1 <title> -- <file:line> -- Proof: <test | command + output | trace> -- Fix: <one line>
 ### Important
 - I1 ...
+### Older faults
+- O1 <title> -- <file:line> -- Proof: <as above> -- Fix: <one line>
 ### Notes (max 5)
 - N1 ...
 Counted: <n> notes total, <m> unproven observations dropped
@@ -156,6 +158,8 @@ Coverage: <what was read and run; what could not be run and why>
    `receipt.sh build <id> ... --check "review=blockers:<b>,important:<i>,notes:<n>,passes:<k>"`.
 5. Findings broader than the card become cards (`file-card.sh --origin
    review`), never a widened diff.
+6. Name each older fault of an earlier panel that is still open (its report is in `.claude/.pr-checks/reviews/`)
+   in the next panel's brief, and that panel repeats it: only the reports of the stamped head reach the receipt.
 
 ## Output: the review stamp
 
@@ -166,8 +170,8 @@ The panel's durable output is a **review stamp**, written by
 verbatim at `.claude/.pr-checks/reviews/<head-sha>-<pass>.md` (both gitignored).
 
 Fields: `head`, `base`, `card`, `ts`, `plugin_version`, `passes[]` (per
-pass: `name`, `verdict`, `blockers`, `important`, `notes`, `report`,
-`sha256` of the saved report), `tier`, `fork` (see the amend rule), `dfork`
+pass: `name`, `verdict`, `blockers`, `important`, `notes`, `older` (older
+faults, never an open finding), `report`, `sha256` of the saved report), `tier`, `fork` (see the amend rule), `dfork`
 (the head's fork from the default branch, LOOP204), `dtip` (LOOP156: the
 default branch's tip at write, plus each earlier recorded tip an amend found
 it no longer contains, space-separated; a stamp without it still checks),
@@ -176,7 +180,9 @@ it no longer contains, space-separated; a stamp without it still checks),
 (Importants minus accepted ones; an accepted id that matches no Important
 in that pass's report is rejected). A report is bound to its head: its
 first line must end `@ <head7>`, so a report from another head cannot be
-stamped.
+stamped. Under `### Older faults` stands `none`, or `- O<n>` items with a proof
+each; text there that belongs to no item is refused, and its line named. So is an `O<n>` item behind a `# ` or closing
+line (`Counted:`, `Retrieval:`, `Coverage:`) that ended the section.
 
 Readers: `hooks/check-pre-pr.sh` (`gh pr create`) and
 `hooks/guard-risk-tier.sh` (`gh pr merge`, in every `risk.gate` mode but
@@ -185,7 +191,11 @@ Readers: `hooks/check-pre-pr.sh` (`gh pr create`) and
 doc-only ancestor, the tests-green grace) whose recorded reports still
 hash-match, that covers the passes the tier requires (L: correctness, plus
 spec with a card; M/H: all three), with no open Blocker and no unaccepted
-Important, and whose recorded `fork` has not moved (see the fork point below). `receipt.sh` quotes the stamp in the Checks row.
+Important, and whose recorded `fork` has not moved (see the fork point below). `receipt.sh` quotes the stamp in the
+Checks row and prints every older fault and Note below the table (`review-stamp.sh show --head <sha> --findings`),
+or one line that says the head has no stamp. Unless the repository is known to be private, the receipt only counts the
+security pass's items and names the command that prints them. For a head the queue built on another lane waiting for
+CI, which has none yet, it prints those of the reviewed commit and names it (`receipt.sh build --reviewed-head <sha>`).
 
 The tier is the HIGHER of the tier recorded in the stamp at `write` time
 (`tier` field) and a fresh classification at check time, so repointing
