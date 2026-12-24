@@ -72,7 +72,10 @@ Deduplicate across auditors. For every `Blocker`/`Major`, attempt the
 verification yourself (run the command, trace the path) — promote to
 `LIVE`/`READ` or demote to `NEEDS-VERIFY` with the exact experiment
 stated. Then write `docs/reviews/<YYYY-MM-DD>-<slug>.md` per the
-template, commit it path-scoped.
+template, commit it path-scoped. A line that sets something aside names,
+in the document's watch line, the file its reason rests on. When the
+staleness check names the document, read those lines again; do not have
+it rewritten.
 
 ## 4. Findings become work (never theater)
 

@@ -33,6 +33,11 @@ wins for facts about this card and this text wins for how you work.
 
 ## How you work the card
 
+- A card of `kind: fix`: before the first test, search for the same fault elsewhere (`git grep -nE`). After the fix, run
+  `review-stamp.sh places <card id> --search '<expression>' -- <paths>` (it stands beside `swarm-lane.sh`) and answer
+  every row of the list it writes.
+- If the change reads a setting, a device feature or a file, list what it must work with (each look, a device
+  without the feature, an empty file, every other copy of the rule), and let one test walk the list.
 - Write the failing acceptance test first and confirm it fails for the right reason. Then apply the fix
   and run the gate command from the tail until it is green.
 - Mark your phase in the lane journal as you cross it, with the `swarm-lane.sh` path the tail gives:

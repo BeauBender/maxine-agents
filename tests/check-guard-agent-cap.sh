@@ -8,6 +8,8 @@
 #   - a missing, malformed or unreadable ledger allows the spawn (fail open).
 #   - a temporary override below the config cap is enforced; one past --until is not.
 #   - another tool at the cap, and a repo without .claude/maxine-agents.json, pass silently.
+#   - with worktree.required on, a prompt that starts with the implementer's standing text is refused without
+#     isolation, unless its type is read-only, it is resumed, says not to commit or names a linked worktree.
 #   - hooks.json registers the guard on PreToolUse for the Agent tool.
 #
 # bash-3.2-safe; deliberately no `set -e`.
@@ -157,6 +159,46 @@ printf '{"agent":"d1","state":"running","spawn_ts":%s}\n' "$now" > "$bare/.git/m
 run_hook "$bare" Agent
 [ "$HOOK_RC" -eq 0 ] && [ -z "$HOOK_ERR$HOOK_OUT" ] && report "a repo without maxine-agents.json passes silently" 0 \
     || report "unadopted repo: rc $HOOK_RC out [$HOOK_OUT] err [$HOOK_ERR]" 1
+
+# worktree.required on: the implementer's standing text at the head of the prompt needs a worktree of its own.
+# iso_row <want rc> <label> <prompt file> [more tool_input members] -- one Agent call in $iso, an empty ledger
+iso="$tmp/iso"
+git init -q "${iso:?}"
+git -C "$iso" commit -q --allow-empty -m first
+git -C "$iso" worktree add -q --detach "$tmp/iso-lane" >/dev/null 2>&1
+lane=$(git -C "$tmp/iso-lane" rev-parse --show-toplevel)
+mkdir -p "$iso/.claude"
+printf '{"enabled":true,"worktree":{"required":true}}\n' > "$iso/.claude/maxine-agents.json"
+brief() { # brief <file> <tail text> -- the real standing text, then the tail
+    printf '%s\n' "$2" | "$plugin_root/scripts/spawn-brief.sh" implementer --tail-file - > "$tmp/$1"
+}
+iso_row() {
+    jq -Rs --arg cwd "$iso" --argjson more "{${4:-}}" \
+        '{tool_name: "Agent", tool_input: ({description: "x", prompt: .} + $more), cwd: $cwd}' < "$tmp/$3" > "$tmp/payload"
+    HOOK_ERR=$(cd "$iso" && unset _MAXINE_AGENTS_ROOT_CACHE && "$hook" < "$tmp/payload" 2>&1); HOOK_RC=$?
+    [ "$HOOK_RC" -eq "$1" ] && report "$2: rc $1" 0 || report "$2: expected rc $1, got $HOOK_RC [$HOOK_ERR]" 1
+}
+brief card "Your card: X1. Write the code and commit it."
+iso_row 2 "an implementer brief without isolation" card
+check_contains "the refusal names the missing parameter" 'isolation: "worktree"' "$HOOK_ERR"
+iso_row 2 "the same brief for the general-purpose type" card '"subagent_type":"general-purpose"'
+iso_row 0 "the same brief with isolation: worktree" card '"isolation":"worktree"'
+iso_row 0 "a read-only type" card '"subagent_type":"Explore"'
+iso_row 0 "a read-only reviewer type" card '"subagent_type":"maxine-agents:review-spec"'
+iso_row 0 "a resumed agent" card '"resume":"a1b2c3"'
+brief nocommit "Your card: X1. Look only. Do not commit."
+iso_row 0 "a brief that says do not commit" nocommit
+brief lane "Your card: X1. Work in the existing worktree $lane and commit there."
+iso_row 0 "a brief that names an existing linked worktree" lane
+brief gone "Your card: X1. Work in $tmp/no-such-worktree and commit there."
+iso_row 2 "a brief that names a worktree that does not exist" gone
+printf 'Review the brief below.\n\n' | cat - "$tmp/card" > "$tmp/quoted"
+iso_row 0 "a prompt that only quotes the standing text" quoted
+printf 'Fix the typo and commit it.\n' > "$tmp/free"
+iso_row 0 "a prompt without the standing text" free
+printf '{"enabled":true}\n' > "$iso/.claude/maxine-agents.json"
+iso_row 0 "worktree.required off: the implementer brief without isolation" card
+[ -z "$HOOK_ERR" ] && report "worktree.required off: no output" 0 || report "worktree.required off: printed [$HOOK_ERR]" 1
 
 wired=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Agent") | .hooks[].command' "$plugin_root/hooks/hooks.json" 2>/dev/null)
 check_contains "hooks.json registers the guard on PreToolUse for Agent" "hooks/guard-agent-cap.sh" "$wired"

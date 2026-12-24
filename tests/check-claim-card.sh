@@ -1617,6 +1617,310 @@ rc_out=$(export _KANBAN_REF_TABLE_SET=1 _KANBAN_REF_TABLE=; rc_cc ready --source
 check_rc "inherited table: an empty inherited table is dropped (RC-CLAIMED still left out)" 0 $?
 
 # =============================================================================
+# G. guard: whose card is it, and whose commit is on its branch (LOOP704). 0 = go on, 19 = another
+# session's, 14 = cannot tell. Two holders are two identities given by the environment: a machine token
+# under MAXINE_AGENTS_HOME_DIR and a session id.
+# =============================================================================
+gd_origin="$tmp/gd-origin.git"; gd_a="$tmp/gd-a"; gd_b="$tmp/gd-b"
+git init -q --bare "$gd_origin"
+git init -q "$gd_a"
+mkdir -p "$gd_a/.claude" "$gd_a/kanban/backlog" "$tmp/gd-home-a" "$tmp/gd-home-b"
+printf '{"enabled":true,"kanban":{"source":"files"},"cardPrefixes":["GD"]}' > "$gd_a/.claude/maxine-agents.json"
+mkcard "$gd_a" backlog "GD1-x.md" GD1 "" ""
+mkcard "$gd_a" backlog "GD2-x.md" GD2 "" ""
+mkcard "$gd_a" backlog "GD12-x.md" GD12 "" ""
+git -C "$gd_a" add -A; git -C "$gd_a" commit -q -m init
+git -C "$gd_a" remote add origin "$gd_origin"
+git -C "$gd_a" push -q origin HEAD:main; git -C "$gd_a" fetch -q origin
+git clone -q "$gd_origin" "$gd_b"
+gd_as() { # gd_as <clone: a|b> <home: a|b> <session id or -> <script> <args...> -- run as that holder
+    local c="$1" h="$2" s="$3" sc="$4"
+    shift 4
+    [ "$s" != - ] || s=""
+    (cd "${tmp:?}/gd-$c" && MAXINE_AGENTS_HOME_DIR="${tmp:?}/gd-home-$h" MAXINE_AGENTS_SESSION_ID="$s" CLAUDE_CODE_SESSION_ID="" CLAUDE_SESSION_ID="" \
+        _MAXINE_AGENTS_SESSION_NONCE_CACHE="" "$plugin_root/scripts/$sc.sh" "$@" 2>&1)
+}
+gd_holder() { git -C "$gd_origin" log -1 --format=%s "refs/maxine-agents/claim/$1" 2>/dev/null | sed -n 's/^claim [^ ]* by \([^ ]*\) at.*/\1/p'; }
+gd_plant() { # gd_plant <id> <message> -- a claim made elsewhere: its commit is on origin only
+    local c
+    c=$(git -C "$gd_origin" commit-tree "$(git -C "$gd_origin" hash-object -w -t tree /dev/null)" -m "$2")
+    git -C "$gd_origin" update-ref "refs/maxine-agents/claim/$1" "$c"
+}
+gd_ask() { # gd_ask <label> <expected rc> <clone> <home> <sid> <guard args...> -- sets gd_out
+    local l="$1" want="$2" c="$3" h="$4" s="$5" rc
+    shift 5
+    gd_out=$(gd_as "$c" "$h" "$s" claim-card guard "$@"); rc=$?
+    check_rc "guard: $l" "$want" "$rc"
+}
+gd_silent() { [ -z "$gd_out" ]; check_rc "guard: ...with no output ($gd_out)" 0 $?; }
+gd_now=$(date -u +%FT%TZ)
+
+# --- the claim: what goes on ---
+gd_ask "a card with no claim goes on" 0 a a s1 GD1; gd_silent
+gd_as a a s1 claim-card claim GD1 >/dev/null
+gd_ask "this session's own live claim goes on" 0 a a s1 GD1; gd_silent
+gd_me=$(gd_holder GD1)
+gd_plant GD1 "claim GD1 by $gd_me at 2020-01-01T00:00:00Z (lease 6h)"
+gd_ask "this session's own expired claim goes on" 0 a a s1 GD1; gd_silent
+gd_as a a - claim-card claim GD2 >/dev/null
+gd_ask "a claim of an earlier session of this clone with no harness id goes on (the clone's nonce)" 0 a a s2 GD2; gd_silent
+gd_plant GD3 "claim GD3 by feedfacefeedface/agent/sx at 2020-01-01T00:00:00Z (lease 6h)"
+gd_ask "another session's EXPIRED claim goes on [mutant: no-lease-check]" 0 a a s1 GD3; gd_silent
+gd_plant GD3 "released GD3 by feedfacefeedface/agent/sx at $gd_now"
+gd_ask "a released claim (tombstone) goes on [mutant: tombstone-held]" 0 a a s1 GD3; gd_silent
+git -C "$gd_a" push -q origin "HEAD:refs/heads/z/refs/maxine-agents/claim/GD4"
+gd_ask "a branch whose name ends in the claim ref is not a claim" 0 a a s1 GD4; gd_silent
+git -C "$gd_a" push -q origin ":refs/heads/z/refs/maxine-agents/claim/GD4"
+git -C "$gd_a" remote rename origin gone 2>/dev/null
+gd_ask "a repository without the remote claims live on goes on" 0 a a s1 GD1; gd_silent
+git -C "$gd_a" remote rename gone origin 2>/dev/null
+
+# --- the claim: what stops ---
+gd_as b b s9 claim-card claim GD5 >/dev/null
+gd_far=$(gd_holder GD5)
+gd_ask "a live claim of another machine's session stops with 19 [mutant: foreign-goes-on]" 19 a a s1 GD5
+check_contains "guard: ...naming the holder as the claim records it" "GD5 is held by another session: $gd_far" "$gd_out"
+gd_as a a s1 claim-card claim GD6 >/dev/null
+gd_ask "another session of this machine (two terminals, or after /clear) is another holder" 19 a a s2 GD6
+check_contains "guard: ...and the message says how to take a gone session's card over" "claim-card.sh adopt GD6" "$gd_out"
+check_contains "guard: ...naming the session that holds it, which may be live elsewhere [mutant: token-is-this-machine]" "session s1 carries this machine's token but may be live in another clone or on another machine" "$gd_out"
+gd_ask "a clone on another machine that carries the same machine token is another holder [mutant: token-is-enough]" 19 b a - GD6
+gd_ask "a person with no session id, while a session holds the card, stops as release does" 19 a a - GD6
+gd_plant GD7 "claim GD7 by some-host.local/some-user/sid at $gd_now (lease 6h)"
+gd_ask "a claim in the old host/user form stops" 19 a a s1 GD7
+check_not_contains "guard: ...and never prints the host [mutant: raw-holder]" "some-host" "$gd_out"
+check_not_contains "guard: ...or the account" "some-user" "$gd_out"
+gd_plant GD7 "claim GD7 by ${gd_me%/*}/x/some-host.local at $gd_now (lease 6h)"
+gd_ask "a claim in no form this plugin writes, behind this machine's token, stops" 19 a a s1 GD7
+check_not_contains "guard: ...and nothing of it is printed [mutant: raw-session]" "some-host" "$gd_out"
+
+# --- a machine without a readable token: an expired claim is free whoever held it, a live one cannot be told ---
+mkdir -p "$tmp/gd-home-c"; : > "$tmp/gd-home-c/machine-token"
+gd_plant GD3 "claim GD3 by feedfacefeedface/agent/sx at 2020-01-01T00:00:00Z (lease 6h)"
+gd_ask "an expired claim goes on without a machine token [mutant: token-before-lease]" 0 a c s1 GD3; gd_silent
+gd_ask "a live claim without a machine token stops with 14" 14 a c s1 GD5
+check_contains "guard: ...naming the file to repair [mutant: token-path-dropped]" "$tmp/gd-home-c/machine-token" "$gd_out"
+
+# --- the claim: what cannot be told ---
+gd_bad() { # gd_bad <label> <rc of the last gd_ask> -- never called held
+    check_contains "guard: ...$1 says it cannot tell" "cannot tell whose card" "$gd_out"
+    check_not_contains "guard: ...and not that another session holds it" "held by another" "$gd_out"
+}
+gd_plant GD8 "a commit with no claim in it"
+gd_ask "a claim whose message cannot be read as one stops with 14 [mutant: unclear-is-foreign]" 14 a a s1 GD8; gd_bad "a strange message"
+gd_plant GD8 "claim GD8 by feedfacefeedface/agent/sx at yesterday (lease 6h)"
+gd_ask "a claim whose time cannot be read stops with 14" 14 a a s1 GD8; gd_bad "an unreadable time"
+mv "$gd_origin" "$gd_origin.away"
+gd_ask "a remote that does not answer stops with 14 [mutant: failed-read-is-free]" 14 a a s1 GD5; gd_bad "a dead remote"
+mv "$gd_origin.away" "$gd_origin"
+gd_plant GD9 "claim GD9 by feedfacefeedface/agent/sx at $gd_now (lease 6h)"
+gd_shim="$tmp/gd-shim"; mkdir -p "$gd_shim"
+printf '%s\n' '#!/bin/bash' 'case " $* " in *" $GD_VERB "*) echo "$*" >> "$GD_LOG"; [ -z "${GD_DO:-}" ] || eval "$GD_DO" ;; esac' "exec \"$tb_real_git\" \"\$@\"" > "$gd_shim/git"
+chmod +x "$gd_shim/git"
+gd_out=$(PATH="$gd_shim:$PATH" GD_VERB=fetch GD_LOG="$tmp/gd-log" GD_DO='exit 1' gd_as a a s1 claim-card guard GD9); gd_rc=$?
+check_rc "guard: a claim whose commit cannot be fetched stops with 14" 14 "$gd_rc"; gd_bad "an unread commit"
+gd_t0=$SECONDS
+gd_out=$(PATH="$gd_shim:$PATH" CLAIM_READ_TIMEOUT=1 GD_VERB=ls-remote GD_LOG="$tmp/gd-log" GD_DO='exec sleep 60' gd_as a a s1 claim-card guard GD9); gd_rc=$?
+check_rc "guard: a remote that never answers stops with 14 [mutant: unbounded-read]" 14 "$gd_rc"
+check_contains "guard: ...and the message names the limit that can be raised [mutant: limit-unnamed]" "CLAIM_READ_TIMEOUT, now 1 s" "$gd_out"
+[ $((SECONDS - gd_t0)) -lt 40 ]; check_rc "guard: ...within its time limit" 0 $?
+
+# --- one read of the remote for the claim and the branch together, in a repository with one session ---
+gd_as a a s1 claim-card claim GD10 >/dev/null
+git -C "$gd_a" checkout -q -b gd-one; git -C "$gd_a" commit -q --allow-empty -m one; git -C "$gd_a" push -q origin gd-one
+: > "$tmp/gd-log"
+for gd_v in ls-remote fetch; do
+    PATH="$gd_shim:$PATH" GD_VERB="$gd_v" GD_LOG="$tmp/gd-log" gd_as a a s1 claim-card guard GD10 gd-one >/dev/null
+done
+gd_n=$(grep -c . "$tmp/gd-log")
+check_rc "guard: an own claim and an own branch cost one read of the remote [mutant: two-reads]" 1 "$gd_n"
+
+# --- the head of the lane branch on the remote ---
+gd_head() { git -C "$gd_origin" rev-parse "refs/heads/$1"; }
+gd_ask "a branch the remote does not have goes on" 0 a a s1 GD10 gd-none; gd_silent
+gd_ask "the local tip goes on" 0 a a s1 GD10 gd-one; gd_silent
+git -C "$gd_a" commit -q --allow-empty -m two
+gd_ask "an ancestor of the local tip goes on" 0 a a s1 GD10 gd-one; gd_silent
+git -C "$gd_a" push -q origin gd-one
+git -C "$gd_a" reset -q --soft HEAD~2; git -C "$gd_a" commit -q --allow-empty -m squashed
+gd_ask "an earlier tip of the branch goes on after a squash that is not pushed yet" 0 a a s1 GD10 gd-one; gd_silent
+git -C "$gd_a" push -q --force-with-lease origin gd-one
+gd_ask "a squash pushed with a lease goes on" 0 a a s1 GD10 gd-one; gd_silent
+# the queue's push: a detached head no branch of this clone ever pointed at
+gd_c=$(git -C "$gd_a" commit-tree "HEAD^{tree}" -p "$(git -C "$gd_a" rev-parse origin/main)" -m "rebased by the queue")
+git -C "$gd_a" push -q --force origin "$gd_c:refs/heads/gd-one"
+gd_ask "a detached head this clone pushed goes on [mutant: no-push-record]" 0 a a s1 GD10 gd-one; gd_silent
+# a single-branch clone keeps no remote-tracking ref for the lane: the records of the timer and of the queue answer
+gd_swarm="$(git -C "$gd_a" rev-parse --absolute-git-dir)/maxine-agents"
+mkdir -p "$gd_swarm/branch-push" "$gd_swarm/swarm/lanes"
+gd_rec() { # gd_rec <label> <file> <content with @ for the sha>
+    git -C "$gd_a" update-ref -d refs/remotes/origin/gd-one
+    gd_ask "(fixture) with no record of the push the head is unknown" 19 a a s1 GD10 gd-one
+    printf '%s\n' "$3" | sed "s/@/$gd_c/" > "$2"
+    gd_ask "$1" 0 a a s1 GD10 gd-one; gd_silent
+    rm -f "$2"
+}
+gd_rec "a head branch-push.sh recorded as pushed goes on" "$gd_swarm/branch-push/b.gd-one.1" "sha=@"
+gd_rec "a head the lane journal records as pushed by the queue goes on" "$gd_swarm/swarm/lanes/GD10.json" '{"card":"GD10","head":"@"}'
+gd_rec "a head a speculation record names goes on" "$gd_swarm/swarm/spec-GD10" "GD10	@"
+gd_rec "a head the queue recorded before a push whose answer it never got goes on" "$gd_swarm/swarm/pushing-GD10" "@"
+printf 'sha=\ndiv_sha=%s\n' "$gd_c" > "$gd_swarm/branch-push/b.gd-one.1"
+gd_ask "a head branch-push.sh recorded as somebody else's stops" 19 a a s1 GD10 gd-one
+rm -f "$gd_swarm/branch-push/b.gd-one.1"
+
+# another clone moves the branch
+git -C "$gd_b" fetch -q origin; git -C "$gd_b" checkout -q -b gd-one origin/gd-one
+git -C "$gd_b" commit -q --allow-empty -m theirs; git -C "$gd_b" push -q origin gd-one
+gd_f=$(gd_head gd-one)
+gd_ask "a head another clone pushed stops with 19 [mutant: no-head-check]" 19 a a s1 GD10 gd-one
+check_contains "guard: ...naming the commit" "$gd_f" "$gd_out"
+case "$gd_out" in *"to keep it, fetch it"*"bring it into the local gd-one (fast-forward or rebase)"*"--adopt goes on WITHOUT it"*) true ;; *) false ;; esac
+check_rc "guard: ...and first the way that keeps it, then what --adopt does to it [mutant: adopt-named-first]" 0 $?
+git -C "$gd_a" fetch -q origin
+gd_ask "a head known here only through a fetch stops [mutant: fetched-is-ours]" 19 a a s1 GD10 gd-one
+gd_as a a s1 swarm-lane set GD10 branch=gd-one >/dev/null
+gd_ask "with no branch named, the lane journal's branch is asked about" 19 a a s1 GD10
+gd_ask "- asks about the claim alone" 0 a a s1 GD10 -; gd_silent
+gd_ask "--adopt lets it through [mutant: adopt-ignored]" 0 a a s1 GD10 gd-one --adopt
+gd_prog=$(gd_as a a s1 swarm-lane get GD10 progress)
+check_contains "guard: ...and the lane's journal records who adopted which commit [mutant: adopt-unrecorded]" "set aside the remote head $gd_f of gd-one by $(gd_holder GD10) at " "$gd_prog"
+gd_ask "an adopted head goes on afterwards" 0 a a s1 GD10 gd-one; gd_silent
+gd_as a a s1 swarm-lane set GD10 "progress=other text" >/dev/null
+gd_ask "...also once the journal's one field says something else [mutant: adoption-in-one-field]" 0 a a s1 GD10 gd-one; gd_silent
+gd_log="$gd_a/.claude/.claim-reap.log"
+check_contains "guard: ...because the claims' log keeps the record [mutant: adoption-in-one-field]" "	adopted	GD10	set aside the remote head $gd_f of gd-one	$(gd_holder GD10)" "$(cat "$gd_log" 2>/dev/null)"
+git -C "$gd_a" reset -q --hard origin/gd-one
+gd_ask "a head this clone builds on goes on" 0 a a s1 GD10 gd-one; gd_silent
+
+# a clone made with -o upstream: claims live on origin alone, but the lane's branch is asked about where the lane is pushed
+gd_c="$tmp/gd-c"; git clone -q -o upstream "$gd_origin" "$gd_c"
+git -C "$gd_c" checkout -q -b gd-up; git -C "$gd_c" commit -q --allow-empty -m up; git -C "$gd_c" push -q upstream gd-up
+gd_ask "with no remote named origin a card with no branch goes on" 0 c a s1 GD20; gd_silent
+gd_ask "...and so does the own branch on the remote that takes its place [mutant: origin-only]" 0 c a s1 GD20 gd-up; gd_silent
+gd_new=$(git -C "$gd_c" commit-tree "HEAD^{tree}" -p "HEAD^" -m "rebased by the queue" </dev/null)
+git -C "$gd_c" push -q --force upstream "$gd_new:refs/heads/gd-up"
+gd_ask "...and a detached head this clone pushed there [mutant: origin-tracking]" 0 c a s1 GD20 gd-up; gd_silent
+git -C "$gd_b" fetch -q origin; git -C "$gd_b" checkout -q -b gd-up origin/gd-up
+git -C "$gd_b" commit -q --allow-empty -m "theirs, on gd-up"; git -C "$gd_b" push -q origin gd-up
+git -C "$gd_c" fetch -q upstream
+gd_ask "a head another clone pushed there stops with 19 [mutant: origin-only]" 19 c a s1 GD20 gd-up
+check_contains "guard: ...naming the commit" "the head of gd-up on the remote is $(gd_head gd-up)" "$gd_out"
+check_contains "guard: ...and the remote to fetch it from" "git fetch upstream gd-up" "$gd_out"
+git -C "$gd_c" remote add fork "$gd_origin"; git -C "$gd_c" config --unset branch.main.remote
+gd_ask "with several remotes, none of them origin and none chosen, a branch cannot be told: 14 [mutant: no-remote-is-free]" 14 c a s1 GD20 gd-up; gd_bad "no chosen remote"
+check_contains "guard: ...naming the way to choose one" "git config checkout.defaultRemote" "$gd_out"
+gd_ask "...while a card with no branch still goes on" 0 c a s1 GD20; gd_silent
+gd_ask "...and --remote, the queue's own choice, tells: 19" 19 c a s1 GD20 gd-up --remote=fork
+git -C "$gd_c" config checkout.defaultRemote upstream
+gd_ask "...as does one chosen in the config: 19" 19 c a s1 GD20 gd-up
+git -C "$gd_c" remote remove fork; git -C "$gd_c" remote remove upstream
+gd_ask "a clone without any remote goes on, with a branch too [mutant: none-is-unreadable]" 0 c a s1 GD20 gd-up; gd_silent
+
+# --- --adopt on a claim ---
+gd_t0=$SECONDS
+gd_out=$(PATH="$gd_shim:$PATH" CLAIM_READ_TIMEOUT=3 GD_VERB=push GD_LOG="$tmp/gd-log" GD_DO='exec sleep 150' gd_as a a s2 claim-card guard GD6 --adopt); gd_rc=$?
+check_rc "guard: an adopt whose push never ends stops with 14 [mutant: unbounded-adopt]" 14 "$gd_rc"
+[ $((SECONDS - gd_t0)) -lt 120 ]; check_rc "guard: ...within its time limit [mutant: unbounded-adopt]" 0 $?
+check_contains "guard: ...which the message names, with what raises it" "did not end within 36 s, 12 times CLAIM_READ_TIMEOUT (now 3 s)" "$gd_out"
+[ "$(gd_holder GD6)" = "$gd_me" ]; check_rc "guard: ...and the claim is still its holder's" 0 $?
+gd_ask "--adopt takes the claim of another session of this machine over" 0 a a s2 GD6 --adopt
+[ "$(gd_holder GD6)" = "${gd_me%/*}/s2" ]; check_rc "guard: ...by claim-card.sh adopt's rule: the claim names this session now" 0 $?
+check_contains "guard: ...recorded in the lane's journal" "adopted the claim of $gd_me by ${gd_me%/*}/s2 at " "$(gd_as a a s2 swarm-lane get GD6 progress)"
+gd_before=$(git -C "$gd_origin" rev-parse refs/maxine-agents/claim/GD5)
+gd_ask "--adopt lets the claim of another machine through" 0 a a s1 GD5 --adopt
+[ "$(git -C "$gd_origin" rev-parse refs/maxine-agents/claim/GD5)" = "$gd_before" ]; check_rc "guard: ...and never rewrites that claim [mutant: adopt-rewrites]" 0 $?
+check_contains "guard: ...recorded in the lane's journal" "adopted the claim of $gd_far by $gd_me at " "$(gd_as a a s1 swarm-lane get GD5 progress)"
+gd_ask "...for that one step only: the next one stops again" 19 a a s1 GD5
+gd_plant GD8 "a commit with no claim in it"
+gd_ask "--adopt cannot let through what cannot be read" 14 a a s1 GD8 --adopt
+
+check_contains "guard: ...and the earlier adoption is still in the claims' log [mutant: adoption-in-one-field]" "set aside the remote head $gd_f of gd-one" "$(cat "$gd_log")"
+
+# --- the queue's options: --facts prints a key for the live claim's holder and the branch's head, --held-by=<key> takes a
+# claim of that holder for this session's own ---
+gd_ask "--facts on an own claim" 0 a a s2 GD6 gd-one --facts
+[ "${gd_out#*$'\n'}" = "head=$(gd_head gd-one)" ] && printf '%s\n' "${gd_out%%$'\n'*}" | grep -Eq '^holder=[0-9]+$'
+check_rc "guard: ...prints a key for the holder and the head alone ($gd_out)" 0 $?
+gd_key="${gd_out%%$'\n'*}"; gd_key="${gd_key#holder=}"
+gd_old=$(git -C "$gd_a" rev-parse gd-one)
+gd_new=$(git -C "$gd_a" commit-tree "$gd_old^{tree}" -p "$gd_old" -m "pushed from here" </dev/null)
+git -C "$gd_a" push -q origin "$gd_new:refs/heads/gd-lag"
+gd_ask "--facts on a head this clone pushed" 0 a a s2 GD6 gd-lag --facts
+check_contains "guard: ...names it" "head=$gd_new" "$gd_out"
+git -C "$gd_a" update-ref refs/remotes/origin/gd-lag "$gd_old"
+gd_ask "--facts with another head in the remote-tracking ref" 0 a a s2 GD6 gd-lag --facts
+check_contains "guard: ...names that one, so that the push is refused [mutant: tracking-ignored]" "head=$gd_old" "$gd_out"
+gd_out=$(cd "$gd_a" && MAXINE_AGENTS_HOME_DIR="$tmp/gd-home-a" MAXINE_AGENTS_SESSION_ID=s1 "$claim" guard GD5 - --facts 2>/dev/null); gd_rc=$?
+check_rc "guard: --facts on another session's claim still stops" 19 "$gd_rc"
+gd_farkey="${gd_out%%$'\n'*}"; gd_farkey="${gd_farkey#holder=}"
+[ -n "$gd_farkey" ] && [ "$gd_farkey" != "$gd_key" ] && [ "${gd_out#*$'\n'}" = "head=" ]; check_rc "guard: ...and prints that holder's key on stdout" 0 $?
+gd_ask "--held-by the holder's key goes on [mutant: held-by-ignored]" 0 a a s1 GD5 - "--held-by=$gd_farkey"; gd_silent
+gd_ask "--held-by another holder's key stops [mutant: held-by-anyone]" 19 a a s1 GD5 - "--held-by=$gd_key"
+gd_ask "--held-by nobody stops [mutant: held-by-anyone]" 19 a a s1 GD5 - --held-by=
+gd_ask "--held-by the name a refusal prints stops: the message hands over no way past it [mutant: held-by-name]" 19 a a s1 GD5 - "--held-by=$gd_far"
+check_not_contains "guard: ...nor does it print the key" "$gd_farkey" "$gd_out"
+
+# --- CLAIM_GH_REPO ---
+gd_gh() { (cd "$gd_a" && MAXINE_AGENTS_HOME_DIR="$tmp/gd-home-$1" MAXINE_AGENTS_SESSION_ID="$2" CLAIM_GH_REPO=fake-owner/fake-repo FAKE_GH_STATE_DIR="$gh_state" PATH="$3:$PATH" "$claim" "${@:4}" 2>&1); }
+gd_gh a s1 "$gh_bin" guard GDG1 >/dev/null; check_rc "guard gh-repo: no claim goes on" 0 $?
+gd_gh a s1 "$gh_bin" claim GDG10 >/dev/null
+gd_gh a s2 "$gh_bin" guard GDG1 >/dev/null; check_rc "guard gh-repo: the claim of a longer id is not this card's" 0 $?
+gd_gh a s1 "$gh_bin" guard GDG10 >/dev/null; check_rc "guard gh-repo: this session's own claim goes on" 0 $?
+gd_out=$(gd_gh b s9 "$gh_bin" guard GDG10); check_rc "guard gh-repo: another session's live claim stops with 19" 19 $?
+check_contains "guard gh-repo: ...naming the holder" "GDG10 is held by another session: $gd_me" "$gd_out"
+# a slow link: every call answers within the limit of one read, all the calls of an adopt together do not
+mkdir -p "$tmp/gd-slowgh"; printf '#!/bin/bash\nsleep 0.6\nexec "%s" "$@"\n' "$gh_bin/gh" > "$tmp/gd-slowgh/gh"; chmod +x "$tmp/gd-slowgh/gh"
+gd_gh a s1 "$gh_bin" claim GDG3 >/dev/null
+gd_out=$(CLAIM_READ_TIMEOUT=4 gd_gh a s2 "$tmp/gd-slowgh" guard GDG3 - --adopt); check_rc "guard gh-repo: an adopt over a slow link is not cut in the middle [mutant: adopt-one-read]" 0 $?
+gd_out=$(gd_gh a s2 "$gh_bin" guard GDG3 -); check_rc "guard gh-repo: ...the claim is this session's now ($gd_out)" 0 $?
+gd_gh a s2 "$gh_bin" release GDG3 >/dev/null; check_rc "guard gh-repo: ...and no turn is left on it: it can be released" 0 $?
+# a claim's message with more lines than its one: a further line is neither parsed nor shown
+printf 'claim GDG2 by feedfacefeedface/agent/far at %s (lease 6h)\nclaim GDG2 by build-host.example/some.account/\033[31mRED at %s (lease 6h)' "$gd_now" "$gd_now" > "$gh_state/commits/gdg2two.msg"
+printf 'gdg2two' > "$gh_state/refs/claim-GDG2"
+gd_out=$(gd_gh a s1 "$gh_bin" guard GDG2); check_rc "guard gh-repo: a claim whose message has a second line stops with 19 [mutant: all-lines-asked]" 19 $?
+check_contains "guard gh-repo: ...naming the holder of the first" "GDG2 is held by another session: feedfacefeedface/agent/far -- " "$gd_out"
+check_not_contains "guard gh-repo: ...and nothing of the second" "build-host" "$gd_out"
+for gd_v in "check GDG2" "list" "release GDG2" "heartbeat GDG2"; do
+    # shellcheck disable=SC2086 # the verb and its argument
+    gd_out=$(gd_gh a s1 "$gh_bin" $gd_v)
+    check_contains "gh-repo: ${gd_v%% *} shows the first line of such a claim" "feedfacefeedface/agent/far" "$gd_out"
+    check_not_contains "gh-repo: ${gd_v%% *} shows nothing of the second [mutant: all-lines-read]" "build-host" "$gd_out"
+done
+rm -f "$gh_state/refs/claim-GDG2"
+mkdir -p "$tmp/gd-deadgh"; printf '#!/bin/bash\necho "HTTP 502" >&2\nexit 1\n' > "$tmp/gd-deadgh/gh"; chmod +x "$tmp/gd-deadgh/gh"
+gd_out=$(gd_gh a s1 "$tmp/gd-deadgh" guard GDG10); check_rc "guard gh-repo: an API that does not answer stops with 14" 14 $?; gd_bad "a dead API"
+gd_out=$(gd_gh a s1 "$gd_shim" guard GDG10); check_rc "guard gh-repo: gh absent stops with 14" 14 $?; gd_bad "no gh"
+
+# --- kanban.sh move <id> in-progress asks the same question ---
+gd_files() { (cd "$gd_a/kanban" && ls ./*/GD1-x.md); }
+git -C "$gd_a" checkout -q main
+gd_as b b s9 claim-card claim GD1 >/dev/null   # refused: GD1 is claimed (expired) -- plant instead
+gd_plant GD1 "claim GD1 by $gd_far at $gd_now (lease 6h)"
+gd_out=$(gd_as a a s1 kanban move GD1 in-progress); check_rc "move: a card another session holds is refused with 19 [mutant: move-unasked]" 19 $?
+check_contains "move: ...naming the holder" "$gd_far" "$gd_out"
+[ "$(gd_files)" = ./backlog/GD1-x.md ]; check_rc "move: ...and is not moved" 0 $?
+gd_plant GD8 "a commit with no claim in it"
+gd_out=$(gd_as a a s1 kanban move GD8 in-progress); check_rc "move: an unreadable claim stops with 14 [mutant: move-19-only]" 14 $?
+gd_out=$(gd_as a a s1 kanban move GD1 review); check_rc "move: to any other state asks nothing" 0 $?
+gd_out=$(gd_as a a s1 kanban move GD1 in-progress --adopt); check_rc "move: --adopt lets it through [mutant: move-drops-adopt]" 0 $?
+[ "$(gd_files)" = ./in-progress/GD1-x.md ]; check_rc "move: ...and the card is in progress" 0 $?
+check_contains "move: ...recorded in the lane's journal" "adopted the claim of $gd_far by $gd_me at " "$(gd_as a a s1 swarm-lane get GD1 progress)"
+gd_out=$(gd_as a a s1 kanban move GD2 in-progress)
+[ "$gd_out" = "moved GD2 -> kanban/in-progress/" ]; check_rc "move: an own card prints what it printed before ($gd_out)" 0 $?
+# a card whose lane is in the journal: the head of its branch is asked about too
+git -C "$gd_a" push -q origin main main:refs/heads/gd-move; git -C "$gd_a" branch -q gd-move main
+gd_as a a s1 swarm-lane set GD12 branch=gd-move >/dev/null
+git -C "$gd_b" fetch -q origin; git -C "$gd_b" checkout -q -b gd-move origin/gd-move
+git -C "$gd_b" commit -q --allow-empty -m "theirs, on gd-move"; git -C "$gd_b" push -q origin gd-move
+gd_f=$(gd_head gd-move)
+gd_out=$(gd_as a a s1 kanban move GD12 in-progress); check_rc "move: a lane whose head another clone pushed is refused with 19 [mutant: move-claim-only]" 19 $?
+check_contains "move: ...naming the commit" "$gd_f" "$gd_out"
+[ -f "$gd_a/kanban/backlog/GD12-x.md" ]; check_rc "move: ...and the card is not moved" 0 $?
+gd_out=$(gd_as a a s1 kanban move GD12 in-progress --adopt); check_rc "move: --adopt lets that through too [mutant: move-drops-adopt]" 0 $?
+[ -f "$gd_a/kanban/in-progress/GD12-x.md" ]; check_rc "move: ...and the card is in progress" 0 $?
+[ "$(gd_head gd-move)" = "$gd_f" ]; check_rc "move: ...with the commit still on the remote" 0 $?
+
+# =============================================================================
 # No shipped file still names a lock branch, the old local caches or a short-name claim read.
 # =============================================================================
 old_names=$(grep -rnE 'heads/(claim|gate-clear|devloop)|refs/devloop|ls-remote --heads origin "(claim|gate-clear)|refs/remotes/origin/claim' "$repo_root/plugins")

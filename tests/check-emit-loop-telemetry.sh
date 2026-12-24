@@ -82,6 +82,34 @@ grep -q '"kind":"approval"' "$tlog" 2>/dev/null \
     && report "real helper: ExitPlanMode emits kind=approval" 0 \
     || report "real helper: expected a kind=approval record" 1
 
+# 5. The start of a wait carries the tool call's id, which its end row carries too; an id of another shape is left out.
+is() { [ "$2" = "$3" ]; report "$1 (want [$3], got [$2])" $?; }
+wlog="$tmp/wait.jsonl"
+printf '{"tool_name":"AskUserQuestion","tool_use_id":"toolu_01a","tool_input":{"questions":["planted-question"]}}' | (cd "$work4" && LOOP_TELEMETRY_LOG="$wlog" "$hook")
+is "wait: the start row" "$(sed 's/"ts":"[^"]*",//' "$wlog")" '{"event":"wait_on_user","kind":"question","reason":"","id":"toolu_01a"}'
+printf '{"tool_name":"ExitPlanMode","tool_use_id":"/planted/path"}' | (cd "$work4" && LOOP_TELEMETRY_LOG="$wlog" "$hook")
+printf '{"tool_name":"ExitPlanMode","tool_use_id":"planted-host"}' | (cd "$work4" && LOOP_TELEMETRY_LOG="$wlog" "$hook")
+is "wait: an id that is not one is not stored" "$(grep -c planted "$wlog")" 0
+
+# 6. The end of a subagent: the rows of its own transcript, through the reader that the Stop hook uses.
+alog="$tmp/agent.jsonl"; at="$tmp/agent-transcript.jsonl"
+now=$(date -u +%FT%TZ)
+printf '{"isSidechain":true,"type":"assistant","uuid":"0a1b2c3d-0000-4000-8000-000000000001","timestamp":"%s","isApiErrorMessage":true,"apiErrorStatus":429}\n' "$now" > "$at"
+stop() { printf '{"hook_event_name":"SubagentStop","agent_id":"a1","agent_transcript_path":"%s","last_assistant_message":"m"}' "$1" | (cd "$2" && LOOP_TELEMETRY_LOG="${3-$alog}" "$hook" 2>&1); }
+out=$(stop "$at" "$work4"); is "subagent: exit 0 and no output" "$?/$out" "0/"
+stop "$at" "$work4" >/dev/null
+is "subagent: a quota answer in its transcript is one row, once" "$(cat "$alog" 2>/dev/null)" "{\"ts\":\"$now\",\"event\":\"api_throttle\",\"id\":\"0a1b2c3d-0000-4000-8000-000000000001\"}"
+out=$(stop "$tmp/none.jsonl" "$work4"); is "subagent: no transcript, exit 0 and no output" "$?/$out" "0/"
+out=$(stop "$at" "$work4" "$at/x.jsonl"); is "subagent: a write that fails, exit 0 and no output" "$?/$out" "0/"
+work6="$tmp/work6"
+make_fixture_repo "$work6" '{"enabled": true, "probes": {"apiThrottle": false}}'
+stop "$at" "$work6" "$tmp/off.jsonl" >/dev/null
+is "subagent: probes.apiThrottle false reads no transcript" "$(cat "$tmp/off.jsonl" 2>/dev/null)" ""
+out=$(stop "$at" "$work" ""); is "subagent: a repository without the config, exit 0 and no output" "$?/$out" "0/"
+is "subagent: and no file" "$(ls -d "$work/.claude" 2>/dev/null)" ""
+awk '/^    "[A-Za-z]+": \[/ { ev = $1 } ev ~ /SubagentStop/ && /emit-loop-telemetry\.sh/ { f = 1 } END { exit !f }' "$plugin_root/hooks/hooks.json"
+report "subagent: the hook is registered for SubagentStop" $?
+
 if [ "$fail" -eq 0 ]; then
     echo "check-emit-loop-telemetry: ok"
     exit 0

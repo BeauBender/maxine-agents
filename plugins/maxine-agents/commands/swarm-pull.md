@@ -58,8 +58,8 @@ branch; `re-queue` → `merge-queue.sh add`; `finalize-or-clear` /
 A crashed predecessor's claims carry its session id, not yours (LOOP162; so
 do your own after a `/clear`, which starts a new conversation id):
 take a lane you continue over with `claim-card.sh adopt <id>` before you
-heartbeat it. `adopt` does not check that the holder is gone: never run it
-on a card another live session is working.
+heartbeat it, spawn on it (`claim-card.sh guard <id> <b>` must exit 0 first, as in orchestrate step 4) or `add` it.
+`adopt` does not check that the holder is gone: never run it on a card another live session is working.
 Then write the multi-line lane sentinel:
 
 ```bash
@@ -273,10 +273,10 @@ Loop until the queue is empty and no lanes are active. Each pass:
    the rework brief points the implementer at it);
    `14` (infra/config: unresolvable branch, worktree creation, no gate
    configured (`gate.merge` and `gate.test` both unset), merge-gate.sh could not run, a transient merge refusal
-   (main moved / fetch failed: lane `queued`), push/`gh pr merge`/ship-finish failure) → fix the
-   environment and re-`add`; never re-brief the implementer for it —
-   the integration worktree is created **detached** at the branch's tip,
-   so a lane's own worktree may still have the branch checked out
+   (main moved / fetch failed / the claim cannot be read: lane `queued`), the local branch moved while the gate ran
+   (nothing pushed, lane `queued`: just re-`add`), push/`gh pr merge`/ship-finish failure) → fix the environment and
+   re-`add`; never re-brief the implementer for it — the integration worktree is created **detached** at the branch's
+   tip, so a lane's own worktree may still have the branch checked out
    (FIX413) without tripping this exit; **check the lane state first**
    (FIX415) — a `gh pr merge` failure is REST-confirmed before this exit
    fires, so `queued` means confirmed-not-merged (safe: fix + re-`add` as
@@ -325,22 +325,22 @@ Loop until the queue is empty and no lanes are active. Each pass:
    `rework`) → when the named check covers the lane's change, back through
    rework as for `11`; when it cannot have (a stack-wide outage, an
    unrelated job), fix or re-run that check and re-`add`;
-   `19` (MERGE REFUSED — the guard-risk-tier legs refused the tested head:
-   review stamp, merge-gate stamp, head-pinned, one-merge-per-command or
-   tier cap; the reason is in the message and the lane's `progress`; lane
-   `rework`, nothing merged) → fix what it names (run `/maxine-agents:review`,
-   re-gate, ...) and re-`add`; a refusal for main moving or a failed fetch
-   comes back as `14` with the lane `queued` instead — just re-`add`;
-   `20` (MERGED TREE IS NOT THE TESTED TREE — the PR is merged, but the
-   squash commit differs from the tested head outside `merge.allowedDrift`,
-   or cannot be read;
-   lane `failed`, ship-finish did not run, one line in
+   `19` (MERGE REFUSED — the guard-risk-tier legs refused the tested head: review stamp, merge-gate stamp,
+   head-pinned, one-merge-per-command or tier cap; or the claim changed hands since the add; or the branch's head on the
+   remote is somebody else's commit, which stays there; the reason is in the message and the lane's `progress`; lane
+   `rework`, nothing merged) → fix what it names (run `/maxine-agents:review`, re-gate, ...) and re-`add`; after a claim
+   that changed hands the card is the other session's: leave it the PR and the branch, and `swarm-lane.sh clear <ID>`
+   (if the holder is you in a newer conversation, add the lane again); somebody else's commit: fetch it, bring it into
+   the local branch and re-`add`; a refusal for main moving or a failed fetch comes back as `14` with the lane `queued`
+   instead — just re-`add`;
+   `20` (MERGED TREE IS NOT THE TESTED TREE — the PR is merged, but the squash commit differs from the tested head
+   outside `merge.allowedDrift`, or cannot be read; lane `failed`, ship-finish did not run, one line in
    `.claude/.pr-checks/merge-guard.log`) → do NOT re-`add`; check the
    default branch's tree, run the gate on it, and finish the card by hand
    with `ship-finish.sh <pr> <ID>` only once it is green;
-   `12`/`13` (a single `process-one` only: the drain exits `0` on an empty
-   queue and waits out a held lock) → nothing to drain this pass. An `add`
-   that exits `13` (queue file locked for 10 s) changed nothing: run it again.
+   `12`/`13` (a single `process-one` only: the drain exits `0` on an empty queue and waits out a held lock) → nothing to
+   drain this pass. An `add` that exits `13` (queue file locked for 10 s) or `14` (whose card it is cannot be read) queued
+   nothing: run it again; nor did a `19` (another session's card or branch): leave it (`--adopt` only when that one is gone).
 3. **Probe every wait.** `agent-liveness.sh scan`; dispatch per line
    exactly as orchestrate's "Waiting on an implementer" section and
    `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/dead-wait.md` (quiet → one

@@ -25,7 +25,7 @@ devloop_path_has_tool "$nosc_path" shellcheck && bad "vacuity: shellcheck is sti
 
 # the scratch repository: the real check and the two libs it sources, over one tracked script
 r="$T/r"; cache="$r/.git/maxine-agents/shellcheck"; script="$r/tests/check-shellcheck.sh"
-mkdir -p "${r:?}/tests/lib" "${r:?}/plugins/maxine-agents/lib" "${T:?}/bin" "${T:?}/onpath" "${T:?}/oldpath"
+mkdir -p "${r:?}/tests/lib" "${r:?}/plugins/maxine-agents/lib" "${T:?}/bin" "${T:?}/onpath" "${T:?}/oldpath" "${T:?}/slowrm"
 cp "$script_dir/check-shellcheck.sh" "${script:?}"
 cp "$script_dir/lib/hermetic-git.sh" "${r:?}/tests/lib/"
 cp "$repo_root/plugins/maxine-agents/lib/bounded.sh" "${r:?}/plugins/maxine-agents/lib/"
@@ -55,6 +55,8 @@ printf '%s\n' '#!/bin/sh' 'args=$*' \
     'if [ "$FAKE_FETCH" = old ]; then cp "$FAKE_DIR/sc-old" "$t/bin/shellcheck"; else cp "$FAKE_DIR/sc-good" "$t/bin/shellcheck"; fi' \
     '[ "$FAKE_FETCH" != cut ]' > "${T:?}/bin/python3"
 chmod +x "$T/bin/python3"
+printf '%s\n' '#!/bin/sh' 'sleep 0.3' 'exec /bin/rm "$@"' > "${T:?}/slowrm/rm"
+chmod +x "$T/slowrm/rm"
 
 # run <fetch mode> [PATH prefix] [VAR=value]: one run of the check, in its own process group; sets rc and out
 log="$T/fetch.log"
@@ -67,6 +69,16 @@ run() {
 fetches() { grep -c . "$log"; }
 has() { case "$out" in (*"$1"*) return 0 ;; esac; return 1; }
 cached() { ls -A "$cache" 2>/dev/null | tr '\n' ' '; }
+# emptied: the box returns when the check's main shell is dead, which can be before the clean-up of its subshell
+# is done, so wait for an empty cache, 3 seconds at most
+emptied() {
+    local tries=30
+    while [ -n "$(cached)" ]; do
+        [ "$tries" -gt 0 ] || return 1
+        tries=$((tries - 1))
+        sleep 0.1
+    done
+}
 # row <name> <condition's status>
 row() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1 (rc $rc, fetched [$(cat "$log")], cache [$(cached)]): $out"; fi; }
 
@@ -105,8 +117,14 @@ run hang
 row "a fetch that hangs is cut off: SKIP, exit 0 (${SECONDS}s)" $?
 cp "$script_dir/check-shellcheck.sh" "${script:?}"
 run term
-[ "$rc" -eq 143 ] && [ "$(fetches)" -eq 1 ] && [ -z "$(cached)" ]
+[ "$rc" -eq 143 ] && [ "$(fetches)" -eq 1 ] && emptied
 row "a TERM during the fetch leaves no temporary folder" $?
+rm -rf "${cache:?}"
+# the box sends its own TERM at most a quarter of a second after the first one: the slow rm is still at work then
+run term "$T/slowrm"
+[ "$rc" -eq 143 ] && [ "$(fetches)" -eq 1 ] && emptied
+row "a second TERM does not cut the removal of the temporary folder off" $?
+rm -rf "${cache:?}"
 
 run ok "$T/onpath"
 [ "$rc" -eq 1 ] && has PLANTED && [ "$(fetches)" -eq 0 ] && [ -z "$(cached)" ]

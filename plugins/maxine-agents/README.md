@@ -184,10 +184,10 @@ stderr. Every opted-in hook except `ensure-branch-push.sh`, `untracked-baseline.
 | `untracked-baseline.sh` | SessionStart | no | no | `<git-dir>/maxine-agents/untracked-baseline` | `"enabled": false` |
 | `context-guard.sh` | SessionStart, PreToolUse, Stop | yes, only when `contextGuard.mode` is `enforce` (the default is `advisory`) | no | `<git-dir>/maxine-agents/context-guard/`, `.claude/.context-guard.log` | `contextGuard.mode` set to `off` |
 | `agent-spawn-ledger.sh` | SubagentStart, SubagentStop, PreToolUse, PostToolUse | no | no | `<git-dir>/maxine-agents/agents/` | `"enabled": false` |
-| `guard-agent-cap.sh` | PreToolUse | yes: an `Agent` call when the live subagents in the spawn ledger fill the cap (`swarm.maxAgents`, or a lower `scripts/agent-cap.sh` override) | no | nothing | `"enabled": false` |
+| `guard-agent-cap.sh` | PreToolUse | yes: an `Agent` call when the live subagents in the spawn ledger fill the cap (`swarm.maxAgents`, or a lower `scripts/agent-cap.sh` override). With `worktree.required` true, also an `Agent` call whose prompt starts with the implementer's standing text and that has no `isolation` | no | nothing | `"enabled": false` |
 | `setup-shared-memory.sh` | PreToolUse | no | no | the `~/.claude/projects/<project>/memory` symlink | `memory.shared` false (the default) |
 | `check-pre-pr.sh` | PreToolUse | yes: `gh pr create` without the checks `gate.prRequires` names | yes, a GitHub read when the PR is stacked on another | nothing | `"enabled": false`. `gate.prRequires` set to `[]` (with `gate.lint`, `gate.coverage.command` and `minPluginVersion` unset) stops the checks, but a `--head` that does not resolve, a conflicting head and a command the hook cannot evaluate are still refused |
-| `guard-commit-branch.sh` | PreToolUse | yes: a commit or branch switch in the main checkout | no | nothing | `worktree.required` false (the default) and no `.claude/.expected-branch` file |
+| `guard-commit-branch.sh` | PreToolUse | yes: a commit or branch switch in the main checkout. With `worktree.required` true, also `git checkout --detach`, `git switch --detach` and the plain form `git checkout <commit>` there | no | nothing | `worktree.required` false (the default) and no `.claude/.expected-branch` file |
 | `require-worktree.sh` | PreToolUse | yes: an edit or write in the main checkout | no | nothing | `worktree.required` false (the default) |
 | `deny-agent-background.sh` | PreToolUse | yes: a background agent run | no | nothing | `guards.agentBackground` false (the default) |
 | `guard-bare-stash.sh` | PreToolUse | no, it advises | no | nothing | `guards.stashInWorktrees` false (the default) |
@@ -197,7 +197,7 @@ stderr. Every opted-in hook except `ensure-branch-push.sh`, `untracked-baseline.
 | `deny-reviewer-mutation.sh` | PreToolUse | yes: inside any agent named `review-correctness`, `review-security`, `review-spec` or `plan-critic`, bare or with any plugin prefix (the payload's `agent_type`; this plugin's own four, and any other agent that uses one of those names), a Bash command that commits, pushes, merges, approves, edits in place, moves cards, or writes outside scratch (`$TMPDIR`, `/tmp`), in their common spellings (a deny list over command text, not a sandbox: `git --no-pager push`, an absolute path to git or a subshell gets past it). Bash calls from an agent with any other name, and from the main session, pass untouched | no | nothing (a heartbeat line only in an opted-in repo) | cannot be turned off on its own; it never acts outside those four agents |
 | `guard-pull-mode-state.sh` | PreToolUse | yes: a shell or edit-tool write to or deletion of `.claude/.pull-mode` or `.git/maxine-agents/pull-mode-armed` (`scripts/pull-mode.sh` is the way to change the mode) | no | nothing | `"enabled": false` |
 | `guard-redact.sh` | PreToolUse | yes: a command that would put text about a private repository into a public one | yes: reads repository visibility through `gh` | cache files under `~/.claude/maxine-agents/redact/`, which the receipt uses too (see Network) | `redact.enabled` false (the default) |
-| `emit-loop-telemetry.sh` | PreToolUse | no | no | `.claude/.loop-telemetry.jsonl` | `"enabled": false` |
+| `emit-loop-telemetry.sh` | PreToolUse, SubagentStop | no | no | `.claude/.loop-telemetry.jsonl` | `"enabled": false` |
 | `check-doc-hygiene.sh` | PostToolUse | no, it advises | no | nothing | `docs.lint` set to `off` |
 | `stamp-tests-green.sh` | PostToolUse | no | no | `.claude/.pr-checks/` | `"enabled": false` |
 | `stamp-coverage.sh` | PostToolUse | no | no | `.claude/.pr-checks/` | leave `gate.coverage.command` unset |
@@ -205,7 +205,7 @@ stderr. Every opted-in hook except `ensure-branch-push.sh`, `untracked-baseline.
 | `cleanup-agent-worktrees.sh` | SubagentStop | no | no | removes the stopped agent's worktree, saving its uncommitted work first (the only save anywhere; a save that cannot be proven keeps the worktree; the snapshot commit skips the repository's commit hooks, so `risk-tier.sh classify` scans it instead, and a secret-shaped line outside `risk.secretAllowPaths`, or a scan that cannot run, undoes the commit, leaves the files on disk and keeps the worktree; the scan runs after the snapshot commit, so a hook that is killed during the scan leaves that commit on the stopped agent's local branch), then runs the same stale sweep as `worktree-sweep.sh`, which never commits. At every stop the orphan reaper then looks at each `agent-*` directory under `worktree.root` that git does not list (only for a relative root that resolves strictly inside the repository; otherwise it touches nothing and logs why). It deletes none of them. One that may belong to someone stays where it is, with a line in the log that says why: a moved worktree (also after the whole repository was moved), a clone, a worktree of another repository, a symlink, a directory with a registered or moved worktree below it, one with no `.git` of its own that holds any repository, one whose `.git` cannot be read, one a process is inside, one the hook cannot read through in time. Any other is renamed to `<worktree.root>/.trash/<name>.<epoch seconds>` (default `.claude/worktrees/.trash/`), and stays where it is when the rename fails or the log cannot be written. What has been in the trash for 7 days is deleted at the next stop; to keep something, move it out of `worktree.root` before then. No commit is made and no git command runs in such a directory. A registered worktree whose `.git` file is gone is treated the same way once git drops its registration. Runs `probes.buildProcess` and can send SIGTERM to the build process it finds; `.claude/.subagentstop.log`, `.claude/.agent-terminations.jsonl`, and the stopped agent's snapshot commit: on its branch, or, for a detached worktree, a commit whose sha is recorded in `.claude/.agent-terminations.jsonl` | `worktree.reaper` set to `consumer` stops the removals, but the hook still appends one audit line to `.claude/.subagentstop.log` |
 | `idle-pull-nudge.sh` | Notification | no, it wakes the session | yes: lists ready cards through the tracker | `.claude/.idle-nudge.log` | pull mode off (the default; `/maxine-agents:pull off`) |
 | `sync-shared-memory.sh` | Stop | no | yes: pushes the memory branch to `origin` | `.claude/.memory-sync.log` and a commit of the memory files | `memory.shared` false (the default) |
-| `check-still-actionable.sh` | Stop | yes: ending a turn while pull mode is on and work is left, or with an unwatched background agent when `swarm.watchdogEnforce` is anything but `advise` or `off` | yes: reads claims and branch state from the remote, pushes branches only through `branch-push.sh` | `.claude/.stop-refusals.log` | pull mode off (the default; `/maxine-agents:pull off`) and `swarm.watchdogEnforce` at `advise` (the default) or `off` |
+| `check-still-actionable.sh` | Stop | yes: ending a turn while pull mode is on and work is left, or with an unwatched background agent when `swarm.watchdogEnforce` is anything but `advise` or `off` | yes: reads claims and branch state from the remote, pushes branches only through `branch-push.sh` | `.claude/.stop-refusals.log`, `<git-dir>/maxine-agents/stop-state/` | pull mode off (the default; `/maxine-agents:pull off`) and `swarm.watchdogEnforce` at `advise` (the default) or `off` |
 | `cleanup-merged-branches.sh` | Stop | no | no | deletes local branches whose work has merged; `.claude/.branch-prune.log` | `"enabled": false` |
 | `sync-vsm-telemetry.sh` | Stop | no | yes, when `vsm.durable` is true: pushes metrics refs | refs under the tracker remote | `vsm.durable` false (the default) |
 | `check-doc-staleness.sh` | Stop | no, it advises | no | nothing | `docs.lint` set to `off` |
@@ -216,10 +216,11 @@ The plugin talks to GitHub through `gh` and `git` only, and only to the repo's o
 hosts named by `kanban.repo`, `tracker.remote` and the promotion target in `.claude/maxine-agents.json`.
 It has no telemetry endpoint: the loop's telemetry is written to local files. It leaves the machine in
 two ways: every accepted card's pull request gets a receipt comment (session identity, test-run counts,
-review-catch summary, a cost row of tokens, tool uses, milliseconds and escalations, and the reviewers'
-older faults and Notes, with credential shapes replaced; unless the repository is known to be private,
-private names are replaced too and the security review's items are only counted, and the text is left out
-when these checks cannot be made; to tell, the receipt reads repository visibility and your list of private
+review-catch summary, a cost row of tokens, tool uses, milliseconds and escalations, the reviewers'
+older faults and Notes, and for a fix the number of places with the same fault and of each kind of answer, with
+the search or the reason for having none, with credential shapes replaced; unless the repository is known to be private,
+private names are replaced too, the security review's items are only counted, and neither the search, its paths
+nor the reason is shown; all of this text is left out when these checks cannot be made; to tell, the receipt reads repository visibility and your list of private
 repositories through `gh`, also with `redact.enabled` false), even with `vsm.durable` off; and with `vsm.durable` on, the Stop hook pushes
 the metrics refs by itself. It is off by default, and `/maxine-agents:adopt` turns it on at the advisory and gate levels. Hooks that reach the network are marked
 in the table above; the commands that do (`/maxine-agents:orchestrate`, `/maxine-agents:promote` and the
@@ -236,8 +237,15 @@ kanban scripts) read and write issues, pull requests, labels and refs on those r
 - `.claude/maxine-agents.json`, written by `/maxine-agents:init` and `/maxine-agents:adopt`.
 - Per-machine state files named `.claude/.*` (heartbeat, telemetry, pull-mode, claims log, stop
   refusals, `.pr-checks/` stamps), with the matching patterns appended to `.gitignore`.
-- `<git-dir>/maxine-agents/`: the agent ledger, the context-guard totals and
-  the branch-push pid file.
+- `<git-dir>/maxine-agents/`: the agent ledger (`agents/`, with the checksum of each review report an agent
+  handed in, never its text), the context-guard totals (`context-guard/`), the state of each session's last stop
+  (`stop-state/`), the paths of the untracked files at each session's start (`untracked-baseline/`), the ids of
+  the sessions told that the plugin is too old (`plugin-version-notified`), a copy of `.claude/.pull-mode` while
+  pull mode is on (`pull-mode-armed`), the lane journal, the merge queue and its gate output (`swarm/`), the
+  branch-push pid file, records and log (`branch-push/`), the clone's id (`session-nonce`), the last run of each
+  periodic job (`cadence/`), the marker for GitHub access without GraphQL (`gh-transport-rest`), the size of each
+  metrics file when it was last published (`vsm-published/`), the metrics fetched from the remote (`vsm-fetch/`),
+  the value-stream dashboard (`vsm-dashboard.html`), and temporary files while one of these is written.
 - `~/.claude/maxine-agents/`: machine-wide state shared by all your repos.
 - The `~/.claude/projects/<project>/memory` symlink that `scripts/setup-shared-memory.sh` creates
   when `memory.shared` is true.
@@ -296,10 +304,13 @@ listed under "Settings and files it writes" stay until you delete them: the entr
 `scripts/readiness-apply.sh` merged into `.claude/settings.json` (permission rules, the plugin pin
 and the marketplace entry), `.claude/maxine-agents.json`, the
 `.claude/.*` state files and the `.gitignore` lines, `<git-dir>/maxine-agents/`,
-`~/.claude/maxine-agents/`, the memory symlink, the generated files (the plugin's sections in `CLAUDE.md`,
+`~/.claude/maxine-agents/`, the memory symlink, the helper worktrees and `.trash/` left under `worktree.root`, the generated files (the plugin's sections in `CLAUDE.md`,
 `scripts/test.sh`, `scripts/coverage.sh`, `.github/workflows/agentic-guards.yml` and `.claude/memory/`), and, on the remote, the labels and the `refs/maxine-agents/*` refs.
 List those refs with `git ls-remote origin 'refs/maxine-agents/*'` and delete them with
 `git ls-remote origin 'refs/maxine-agents/*' | awk '$2 ~ /^refs\/maxine-agents\// {print ":" $2}' | xargs -r git push origin`.
+When `tracker.remote` names another remote, the cards are there: run both commands with it in place of `origin` too.
+In your clone, delete the local copies of claims and cards with
+`git for-each-ref --format='delete %(refname)' refs/maxine-agents-cache/ | git update-ref --stdin`.
 An install from before the move to `refs/maxine-agents/` also left `claim/*`, `gate-clear/*` and `devloop/*`
 branches. The filter below matches only the plugin's own names, never a branch of yours such as
 `feature/claim/x`. List them with

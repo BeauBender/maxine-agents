@@ -15,7 +15,9 @@
 #   6. a non-default --base must be a real open parent (not on the default branch, not
 #      containing the head), and the recorded default-branch fork (dfork) still catches a
 #      rewrite of the default branch whatever --base says; the stamp's tier is the child's own;
-#   7. an unresolvable --base refuses in check and in amend.
+#   7. an unresolvable --base refuses in check and in amend;
+#   8. a refused amend without --base names the base the stamp records, and the tier and passes of the child's own diff; once the
+#      child no longer stands on that parent, or the parent is on the default branch, it says so and names no base (LOOP709).
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution.
 set -u
 
@@ -114,6 +116,23 @@ git checkout -q -b child
 put src/c.c "int c;" "child"
 C1=$(git rev-parse HEAD)
 
+# next_line <plugin> <base> <tier> <passes> <head> <amend arguments...>: that amend refuses, and what it prints to run has these
+next_line() {
+    local want="write --head $5 --base $2 --card LOOP204" p rs1="$1/scripts/review-stamp.sh" tier="$3" need="$4"
+    for p in $(printf '%s' "$need" | tr ',' ' '); do want="$want --pass $p=REPORT-$p"; done
+    shift 4
+    out=$("$rs1" amend --head "$@" 2>&1); [ $? -eq 2 ] || return 1
+    has "$out" "is tier $tier and needs the passes $need" && printf '%s\n' "$out" | sed 's/^  .*review-stamp.sh //' | grep -qxF -- "$want"
+}
+mp="$tmp/mutant"; cp -R "$repo_root/plugins/maxine-agents" "$mp"
+# next_row <row> <label> <sed program>: the row is green on the shipped script and red on its mutant
+next_row() {
+    if "$1" "$repo_root/plugins/maxine-agents"; then report "$2" 0; else report "$2 (got: $out)" 1; fi
+    sed "$3" "$rs" > "$mp/scripts/review-stamp.sh"
+    if cmp -s "$rs" "$mp/scripts/review-stamp.sh"; then report "the mutant of $1 changes the script" 1
+    elif "$1" "$mp"; then report "$1 goes red on its mutant" 1; else report "$1 goes red on its mutant" 0; fi
+}
+
 # 1. check against the parent vs the default branch
 stamp_all "$C1" "$P1" || report "write the child's stamp against its parent" 1
 out=$("$rs" check --head "$C1" --base "$P1" --tier H 2>&1); rc=$?
@@ -138,6 +157,8 @@ put src/c.c "int c2;" "child rework"
 C2=$(git rev-parse HEAD)
 out=$("$rs" amend --head "$C2" --from "$C1" --accepted "correctness:I1: fixed in $(printf '%s' "$C2" | cut -c1-7)" 2>&1); rc=$?
 ok_rc "a rework amend without --base refuses (default-branch fork leg)" 2 "$rc" "$out"
+row_next_parent() { next_line "$1" "$P1" L correctness,spec "$C2" --from "$C1" --accepted "correctness:I1: fixed"; }
+next_row row_next_parent "...and prints the base of the stamp, the tier of the child's own diff and its two passes" 's/"$fork" != "$dfork"/"$fork" != "$fork"/'
 out=$("$rs" amend --head "$C2" --from "$C1" --base "$P1" --accepted "correctness:I1: fixed in $(printf '%s' "$C2" | cut -c1-7)" 2>&1); rc=$?
 ok_rc "a rework amend with --base <parent> carries" 0 "$rc" "$out"
 out=$("$rs" check --head "$C2" --base "$P1" --tier H 2>&1); rc=$?
@@ -161,6 +182,8 @@ put src/c.c "int c-changed;" "child changed"
 C3B=$(git rev-parse HEAD)
 out=$("$rs" amend --rebased --from "$C1" --head "$C3B" --base parent 2>&1); rc=$?
 ok_rc "amend --rebased --base <parent>: a changed patch refuses" 2 "$rc" "$out"
+next_line "$repo_root/plugins/maxine-agents" "$P2" L correctness,spec "$C3B" --rebased --from "$C1" --base parent \
+    && report "...and prints the parent it was given as the base, with the tier and the passes" 0 || report "...and prints the parent it was given as the base (got: $out)" 1
 
 # 4. the parent was rewritten; the child replayed with the same patch
 git checkout -q -b parent4 "$P1"
@@ -188,6 +211,15 @@ out=$("$rs" amend --rebased --old-base "$P1" --from "$C1" --head "$C5" 2>&1); rc
 ok_rc "after the parent's squash merge, the child's rebase onto main carries (no --base)" 0 "$rc" "$out"
 out=$("$rs" check --head "$C5" --tier H 2>&1); rc=$?
 ok_rc "the carried child stamp then checks against the default branch" 0 "$rc" "$out"
+
+# the child was moved off its parent with another change: the parent the stamp records is no base for it any more
+git checkout -q -b child5b "$S"
+put src/c.c "int c-after-squash;" "child changed"
+C5B=$(git rev-parse HEAD)
+row_next_moved() {
+    next_line "$1" BASE-SHA H correctness,security,spec "$C5B" --rebased --old-base "$P1" --from "$C1" && has "$out" "was reviewed against a parent"
+}
+next_row row_next_moved "a child moved off its parent gets no base in the line, and is told why" 's/ \&\& git merge-base --is-ancestor "$fork" "$h" 2>\/dev\/null//'
 
 # 6. --base must be a real open parent, and dfork still catches a default-branch rewrite
 out=$("$rs" check --head "$C1" --base "$C1" --tier H 2>&1); rc=$?
@@ -245,6 +277,15 @@ out=$("$rs" check --head "$C1" --base no-such-ref --tier H 2>&1); rc=$?
 ok_rc "check with an unresolvable --base refuses" 1 "$rc" "$out"
 out=$("$rs" amend --rebased --from "$C1" --head "$C3" --base no-such-ref 2>&1); rc=$?
 ok_rc "amend --rebased with an unresolvable --base refuses" 2 "$rc" "$out"
+
+# 8. the parent is merged as it is, so the commit it was reviewed against is on the default branch now
+git checkout -q main
+git merge -q --no-edit "$P1" >/dev/null
+git push -q origin main 2>/dev/null; git fetch -q origin
+row_next_merged() {
+    next_line "$1" BASE-SHA H correctness,security,spec "$C2" --from "$C1" && has "$out" "was reviewed against a parent"
+}
+next_row row_next_merged "a parent that is on the default branch by now is no base either" 's/! git merge-base --is-ancestor "$b" "$(devloop_default_base_ref)" 2>\/dev\/null/true/'
 
 if [ "$fail" -eq 0 ]; then
     echo "check-review-stamp-stacked: ok"

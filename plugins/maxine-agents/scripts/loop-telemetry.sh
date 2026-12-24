@@ -1,8 +1,8 @@
 #!/bin/bash
 # scripts/loop-telemetry.sh -- maxine-agents efficiency telemetry: one gitignored, append-only JSONL stream
 # (.claude/.loop-telemetry.jsonl, one {ts, event, ...} object per line) a reflect pass reads to reason from HARD
-# DATA about loop inefficiency (test/build timing, screen-lock blocks, wait-on-user, permission prompts,
-# background-resume waits) instead of scraping git log and the transcript.
+# DATA about loop inefficiency (test/build timing, quota stops, refusals, waits for the owner, background moves)
+# instead of scraping git log and the transcript. docs/vsm-schema.md lists every event with its writer.
 # Mirrors scripts/model-telemetry.sh: zero-dependency (pure bash printf + a small JSON escaper, no `jq` in the
 # emit path), SOURCED for its functions or run as a CLI. LOOP_TELEMETRY_LOG overrides the log path for tests.
 # BEST-EFFORT, NEVER BLOCKING: an emit failure must never fail or slow the wrapped command. Every public function
@@ -62,29 +62,42 @@ _lt_writable() {
     git -C "$_lt_root" check-ignore -q ".claude/.loop-telemetry.jsonl" 2>/dev/null
 }
 
+# _lt_cutoff -- the oldest "ts" the stream keeps; rc 1 when date cannot tell.
+_lt_cutoff() {
+    local c
+    # GNU date (-d) then BSD date (-v)
+    c="$(date -u -d "-${_LT_RETAIN_DAYS} days" +%FT%TZ 2>/dev/null \
+        || date -u -v "-${_LT_RETAIN_DAYS}d" +%FT%TZ 2>/dev/null)" || return 1
+    case "$c" in
+        [0-9][0-9][0-9][0-9]-*) printf '%s' "$c" ;;
+        *) return 1 ;;
+    esac
+}
+
 # _lt_rotate <file> -- best-effort: keep only lines whose "ts" is within the
 # retention window. ISO8601 UTC timestamps are fixed-width, so a LEXICAL `>=`
 # comparison against an ISO cutoff string is order-preserving (no epoch math /
 # no GNU-vs-BSD date-parse needed). Silently skips on any error so rotation can
-# never break an emit. Lines without a parseable "ts" are kept.
+# never break an emit. Lines without a parseable "ts" are kept, and so is the
+# newest pull_mode row before the window: it says which mode the window began in.
 _lt_rotate() {
     local f="$1"
     [ -f "$f" ] || return 0
     local cutoff_iso
-    # GNU date (-d) then BSD date (-v); bail if neither parses.
-    cutoff_iso="$(date -u -d "-${_LT_RETAIN_DAYS} days" +%FT%TZ 2>/dev/null \
-        || date -u -v "-${_LT_RETAIN_DAYS}d" +%FT%TZ 2>/dev/null)" || return 0
-    case "$cutoff_iso" in
-        [0-9][0-9][0-9][0-9]-*) ;;
-        *) return 0 ;;
-    esac
-    local tmp="$f.rot.$$"
+    cutoff_iso=$(_lt_cutoff) || return 0
+    local tmp="${f%.jsonl}.rot.$$.jsonl"   # a killed process leaves it: git ignores .claude/.*.jsonl
     awk -v cut="$cutoff_iso" '
         {
             ts=""
             if (match($0, /"ts":"[^"]*"/)) { ts=substr($0, RSTART+6, RLENGTH-7) }
-            if (ts == "" || ts >= cut) print
-        }' "$f" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+            old = (ts != "" && ts < cut)
+        }
+        index($0, "\"event\":\"pull_mode\"") {
+            if (old) { mode = $0; next }
+            if (mode != "") { print mode; mode = "" }
+        }
+        !old
+        END { if (mode != "") print mode }' "$f" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp" 2>/dev/null
     return 0
 }
 
@@ -121,6 +134,46 @@ emit() {
     return 0
 }
 
+# _lt_unseen -- a filter for the rows of emit_once: those that the stream does not hold (by event and id) and that are
+# not older than it keeps. An older one is dropped because nothing would remember, once it rotated, that it was counted.
+_lt_unseen() {
+    local cutoff
+    cutoff=$(_lt_cutoff) || return 0
+    LT_FILE="$(_lt_log_path)" LC_ALL=C awk -F'\t' -v cut="$cutoff" '
+        function val(s, k) { return match(s, "\"" k "\":\"[^\"]*\"") ? substr(s, RSTART + length(k) + 4, RLENGTH - length(k) - 5) : "" }
+        BEGIN { f = ENVIRON["LT_FILE"]; while ((getline line < f) > 0) if (index(line, "\"id\":\"")) had[val(line, "event"), val(line, "id")] = 1 }
+        NF >= 3 && $3 >= cut && !(($1, $2) in had) { had[$1, $2] = 1; print }' 2>/dev/null
+}
+
+# _lt_lock <dir> -- rc 0 for the one process that may look events up and append them. It never waits. One that is over a
+# minute old was left by a process that was killed, and is taken over.
+_lt_lock() {
+    mkdir "$1" 2>/dev/null && return 0
+    [ -n "$(find "$1" -maxdepth 0 -type d -mmin +1 2>/dev/null)" ] && rmdir "$1" 2>/dev/null && mkdir "$1" 2>/dev/null
+}
+
+# emit_once -- rows on stdin, "<event>\t<id>\t<ts>[\t<k>=<v>...]": each that _lt_unseen lets through is appended with
+# its own time. No value is escaped: the caller passes letters, digits, - and _ only. One process at a time: a second one
+# writes nothing, and its caller's next reading finds the events again.
+emit_once() {
+    local f new lock
+    _lt_writable || return 0
+    f="$(_lt_log_path)"; lock="${f%.jsonl}.lock.jsonl"
+    mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+    _lt_lock "$lock" || return 0
+    new=$(_lt_unseen | awk -F'\t' '{
+            out = "{\"ts\":\"" $3 "\",\"event\":\"" $1 "\",\"id\":\"" $2 "\""
+            for (i = 4; i <= NF; i++) {
+                k = substr($i, 1, index($i, "=") - 1); v = substr($i, length(k) + 2)
+                out = out ",\"" k "\":" (v ~ /^[0-9]+$/ ? v : "\"" v "\"")
+            }
+            print out "}"
+        }' 2>/dev/null)
+    [ -n "$new" ] && { printf '%s\n' "$new" >> "$f"; } 2>/dev/null && _lt_rotate "$f"
+    rmdir "$lock" 2>/dev/null
+    return 0
+}
+
 # emit_test_run <suite> <duration_s> <outcome> [sha] -- timing for a build/test run.
 emit_test_run() {
     local suite="$1" dur="$2" outcome="$3" sha="${4:-}"
@@ -144,20 +197,11 @@ emit_screen_locked_block() {
     emit screen_locked_block "suite=${1:-unknown}"
 }
 
-# emit_wait_on_user <kind> [reason] -- the loop went idle on the human.
-#   kind in question|approval|permission|exhausted-queue
+# emit_wait_on_user <kind> [reason] [id] -- the loop went idle on the human.
+#   kind in question|approval|permission|exhausted-queue; id is the tool call's, which the wait_on_user_end row of
+#   check-api-throttle.sh carries too: a wait whose id has no end row is still open.
 emit_wait_on_user() {
-    emit wait_on_user "kind=${1:-unknown}" "reason=${2:-}"
-}
-
-# emit_permission_prompt <command> -- a command wasn't allow-listed (PreToolUse).
-emit_permission_prompt() {
-    emit permission_prompt "command=${1:-}"
-}
-
-# emit_bg_resume <task> <waited_s> -- a background task came back after waited_s.
-emit_bg_resume() {
-    emit bg_resume "task=${1:-}" "waited_s=$(_lt_int "${2:-0}")"
+    emit wait_on_user "kind=${1:-unknown}" "reason=${2:-}" ${3:+"id=$3"}
 }
 
 # CLI dispatch -- only when executed directly, never when sourced.
@@ -172,8 +216,6 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
         coverage)             emit_coverage "$@" ;;
         screen-locked-block)  emit_screen_locked_block "$@" ;;
         wait-on-user)         emit_wait_on_user "$@" ;;
-        permission-prompt)    emit_permission_prompt "$@" ;;
-        bg-resume)            emit_bg_resume "$@" ;;
-        *) echo "usage: loop-telemetry.sh {emit <event> [k=v...]|test-run <suite> <dur_s> <outcome> [sha]|coverage <total> <floor> [sha] [command]|screen-locked-block <suite>|wait-on-user <kind> [reason]|permission-prompt <cmd>|bg-resume <task> <waited_s>}" >&2; exit 2 ;;
+        *) echo "usage: loop-telemetry.sh {emit <event> [k=v...]|test-run <suite> <dur_s> <outcome> [sha]|coverage <total> <floor> [sha] [command]|screen-locked-block <suite>|wait-on-user <kind> [reason] [id]}" >&2; exit 2 ;;
     esac
 fi

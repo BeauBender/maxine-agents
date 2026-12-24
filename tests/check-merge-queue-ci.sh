@@ -1,7 +1,7 @@
 #!/bin/bash
 # tests/check-merge-queue-ci.sh -- selftest for plugins/maxine-agents/lib/merge-queue-ci.sh (LOOP438).
 # The merge queue's CI verdict, wait decision, knob normalisation and settled action, called directly on canned
-# check rows: no repo, no gh, no git, no sleep. The end-to-end rows that still run the real pipeline live in
+# check rows: no repo, no git, no sleep, and a stub gh only for the rows on several runs of one check. The end-to-end rows that still run the real pipeline live in
 # tests/check-merge-queue.sh. bash-3.2-safe; deliberately no `set -e`.
 set -u
 
@@ -47,6 +47,56 @@ verdict "partial read + only pass rows is unavailable" 1 "pass ci/build" $R unav
 verdict "failed read, no rows: unavailable, never none" 1 "" $R unavailable "" "REST checks read failed (rc=1)"
 verdict "failed read keeps its rc in the detail" 22 "" $R unavailable "" "REST checks read failed (rc=22)"
 verdict "unresolvable repo carries its reason" 1 "cannot resolve the repository to read checks from" "" unavailable "" "cannot resolve the repository to read checks from"
+
+# --- verdict: what the REST read hands over when a head carries several runs of one check ---------------------
+# Only here is a gh needed: a stub that answers from canned files, with a system jq for the --jq
+if command -v jq >/dev/null 2>&1; then
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-mq-ci.XXXXXX") || { echo "check-merge-queue-ci: mktemp failed" >&2; exit 1; }
+    trap 'rm -rf "${tmp:?}"' EXIT
+    mkdir -p "${tmp:?}/bin"
+    cat > "${tmp:?}/bin/gh" <<'GHEOF'
+#!/bin/bash
+for a in "$@"; do case "$a" in repos/*) ep="$a" ;; esac; q="$a"; done
+case "$ep" in
+    */check-runs\?*) jq -s '{check_runs: .}' "$CANNED/checks" ;;
+    */status\?*) echo '{"statuses": []}' ;;
+    */actions/runs\?*) [ -s "$CANNED/workflows" ] || { echo "gh: HTTP 403" >&2; exit 1; }; jq -s '{workflow_runs: .}' "$CANNED/workflows" ;;
+    */pulls\?state=all\&head=o%3Alane\&*) jq -s . "$CANNED/pulls" ;;
+    *) exit 1 ;;
+esac | jq -r "$q"
+exit "${PIPESTATUS[0]}"
+GHEOF
+    chmod +x "${tmp:?}/bin/gh"
+    # shellcheck source=../plugins/maxine-agents/lib/gh-pr-rest.sh
+    . "$repo_root/plugins/maxine-agents/lib/gh-pr-rest.sh"
+    # canned <id> <suite> <status> <conclusion> <started_at> -- one run of the check "Acceptance verdicts"
+    canned() { printf '{"id":%s,"name":"Acceptance verdicts","status":"%s","conclusion":"%s","started_at":"%s","app":{"id":15368},"check_suite":{"id":%s},"details_url":"https://github.com/o/r/actions/runs/500%s/job/%s"}\n' "$1" "$3" "$4" "$5" "$2" "$2" "$1"; }
+    # canned_run <suite> <workflow> -- workflow run 500<suite> of the branch lane
+    canned_run() { printf '{"check_suite_id":%s,"id":500%s,"run_number":%s,"workflow_id":%s,"event":"pull_request","head_branch":"lane","head_repository":{"full_name":"o/r"}}\n' "$1" "$1" "$1" "$2"; }
+    canned_pr='{"head":{"ref":"lane","repo":{"full_name":"o/r"}}}'
+    printf '%s\n' "$canned_pr" > "${tmp:?}/pulls"
+    # head_verdict <name> <workflow of suite 1> <workflow of suite 2, "" = the list is refused> <want-state> [want-failed]
+    head_verdict() {
+        : > "${tmp:?}/workflows"
+        [ -z "$3" ] || { canned_run 1 "$2"; canned_run 2 "$3"; } > "${tmp:?}/workflows"
+        hv_rc=0
+        hv_rows=$(CANNED="$tmp" PATH="$tmp/bin:$PATH" devloop_pr_rest_checks $R 0123456789abcdef0123456789abcdef01234567 2>/dev/null) || hv_rc=$?
+        verdict "$1" "$hv_rc" "$hv_rows" $R "$4" "${5:-}"
+    }
+    { canned 100 1 completed cancelled 2026-12-04T10:00:00Z; canned 200 2 completed success 2026-12-04T10:05:00Z; } > "${tmp:?}/checks"
+    head_verdict "a cancelled run, then a passed one of the same check" 7 7 pass
+    head_verdict "a cancelled run, then a passed one of another workflow" 7 8 fail "Acceptance verdicts (cancel)"
+    head_verdict "a cancelled run, then a passed one, workflows unreadable" 7 "" fail "Acceptance verdicts (cancel)"
+    printf '%s\n%s\n' "$canned_pr" "$canned_pr" > "${tmp:?}/pulls"
+    head_verdict "a cancelled run, then a passed one, of two pull requests" 7 7 fail "Acceptance verdicts (cancel)"
+    printf '%s\n' "$canned_pr" > "${tmp:?}/pulls"
+    { canned 100 1 completed success 2026-12-04T10:00:00Z; canned 200 2 completed cancelled 2026-12-04T10:05:00Z; } > "${tmp:?}/checks"
+    head_verdict "a passed run, then a cancelled one of the same check" 7 7 fail "Acceptance verdicts (cancel)"
+    { canned 100 1 completed failure 2026-12-04T10:00:00Z; canned 200 2 in_progress "" 2026-12-04T10:05:00Z; } > "${tmp:?}/checks"
+    head_verdict "a failed run, then one still going of the same check" 7 7 pending
+else
+    echo "ok - rows on several runs of one check: skipped (no system jq to back the stub gh)"
+fi
 
 # --- action: what the queue does with the settled state ----------------------
 eq "action pass+wait" merge "$(devloop_mq_ci_action pass wait)"

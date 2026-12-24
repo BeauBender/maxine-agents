@@ -708,15 +708,34 @@ _l672_row_push() {
     _l672_lane "lane-qb$t" src/b.txt 'b'
     printf '[{"name":"test-linux","bucket":"pending"}]' > "$gh_state/pr-checks.json"
     _l675_run "$k" "lane-qk$t"
-    run_mq add "$a" "lane-qa$t" >/dev/null
+    run_mq add "$a" "lane-qa$t" >/dev/null; run_mq add "$b" "lane-qb$t" >/dev/null   # before the bad remote, which add refuses
     git -C "$work" remote rename origin upstream >/dev/null 2>&1
     git -C "$work" config "branch.lane-qb$t.pushRemote" "-oops"
-    _l675_run "$b" "lane-qb$t"
+    _l675_pop
     git -C "$work" config --unset "branch.lane-qb$t.pushRemote"
     git -C "$work" remote rename upstream origin >/dev/null 2>&1
     [ "$rc" -eq 14 ] && case "$out" in *"$b taken ahead of $a"*"push remote starts with '-'"*) true ;; (*) false ;; esac
 }
 _l672_row_push 8; report "LOOP672 (g): a lane taken ahead is held on its own push remote (-oops), not pushed to the head's" $?
+# add itself refuses such a push remote: the queue and the lane's journal stay as they were
+_l672_row_push_add() {
+    local t="$1" a="FIXQA$1" b="FIXQB$1" was
+    _l675_start "$a" "$b"
+    _l675_branch "lane-qa$t" "src/lane-qa$t.txt"
+    _l675_branch "lane-qb$t" "src/lane-qb$t.txt"
+    run_mq add "$a" "lane-qa$t" >/dev/null
+    (cd "$work" && "$lane" set "$b" state=rework "branch=lane-qb$t") >/dev/null 2>&1
+    was=$(cd "$work" && "$lane" get "$b")
+    git -C "$work" remote rename origin upstream >/dev/null 2>&1
+    git -C "$work" config "branch.lane-qb$t.pushRemote" "-oops"
+    out=$(run_mq add "$b" "lane-qb$t"); rc=$?
+    git -C "$work" config --unset "branch.lane-qb$t.pushRemote"
+    git -C "$work" remote rename upstream origin >/dev/null 2>&1
+    [ -n "$was" ] && [ "$(cd "$work" && "$lane" get "$b")" = "$was" ] && [ "$(_l672_queued)" = "$a " ]
+}
+_l672_row_push_add 13; report "LOOP704 (q): add refuses a push remote that starts with '-': nothing is queued, the lane's journal is unchanged [mutant: add-holds]" $?
+check_rc "LOOP704 (q): ...with exit 14" 14 "$rc"
+check_contains "LOOP704 (q): ...saying that the card was not added [mutant: add-says-held]" "the lane's push remote starts with '-' -- FIXQB13 was NOT added" "$out"
 # a candidate whose file list is too long to compare within the budget keeps the head
 _l672_row_budget() {
     local t="$1" k="FIXQK$1" a="FIXQA$1" b="FIXQB$1" i

@@ -101,6 +101,7 @@ mkrepo() {
     make_fixture_repo "$d" "${1:-$CFG_ON}" >/dev/null 2>&1
     git -C "$d" add -A >/dev/null 2>&1
     git -C "$d" commit -q -m config >/dev/null 2>&1
+    rm -rf "${d:?}/.git/maxine-agents/stop-state" # the directory is reused: no case has read another case's report
     printf '%s\n' "$d"
 }
 # stop <hook> <dir> <payload-json> -- run the hook; sets $out and $rc
@@ -275,6 +276,7 @@ case_cap() { # CAP: pullMode.maxRefusalsPerTurn
     stop "$h" "$d" "$(payload false "$t")"
     rc_is "a new turn is refused again (the count reset)" 2
     # the state file is not read back as uncommitted work in a repo that does not ignore it
+    rm -rf "${d:?}/.git/maxine-agents/stop-state"; stop "$h" "$d" "$(payload false "$t")"
     printf '%s' "$out" | grep -qF 'working tree clean'; expect "the state file is not reported as uncommitted work" $?
     # uncommitted work does not exempt a turn from the cap
     d=$(mkrepo '{"enabled": true, "pullMode": {"default": "on", "maxRefusalsPerTurn": 2}, "probes": {"stillActionable": ["echo ready-card-exists"]}}')

@@ -156,10 +156,13 @@
     "maxRounds": 3,
     "maxRefresh": 3,
     "onCap": "escalate",
-    "findingDoor": "report"
+    "findingDoor": "report",
+    "reportSource": "report",
+    "samePlaces": "report"
   },
   "prs": {
-    "stacking": "auto"
+    "stacking": "auto",
+    "adviseLines": 1000
   },
   "risk": {
     "gate": "advisory",
@@ -302,7 +305,9 @@
     "ciPollSeconds": 30,
     "ciGraceSeconds": 90,
     "speculationDepth": 1,
-    "gatedRef": false
+    "gatedRef": false,
+    "reuseSameTree": false,
+    "staleHours": 6
   },
   "readiness": {
     "floor": 0,
@@ -347,7 +352,8 @@
       "mode": "auto",
       "merges": 25,
       "maxAgeHours": 0,
-      "loc": 3000
+      "loc": 3000,
+      "exclude": []
     },
     "harvest": {
       "mode": "auto",

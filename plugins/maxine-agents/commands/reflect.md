@@ -80,12 +80,12 @@ this raw data — do NOT spawn agents until the signals are in.
   C/D finding.
 - `cat .claude/.loop-telemetry.jsonl 2>/dev/null` — maxine-agents efficiency
   telemetry: gate-run duration + outcome (`test_run`, emitted by the
-  stamp hook on pass AND fail), friction-event counts (`wait_on_user`,
-  `permission_prompt`, `bg_resume`), and live-surfaced
-  `api_throttle`/`api_unavailable` counts (emitted by the Stop hook's
-  backpressure probe when its advisory fires). This is the HARD-DATA
-  layer for "when were we throttled / waiting / how long did the gate
-  take" — prefer it over scraping git log + the transcript.
+  stamp hook on pass AND fail), one row per quota or overload answer
+  (`api_throttle`/`api_unavailable`), `background_move`, `hook_refusal` and wait
+  for the owner (`wait_on_user_end` has `waited_s`; no end row = still open, except with
+  `probes.apiThrottle: false`). HARD DATA: prefer it over scraping git log + the transcript. Fields:
+  `${CLAUDE_PLUGIN_ROOT}/docs/vsm-schema.md` §Loop-telemetry events. Idle time (`unknown` after a card whose end no log has):
+  the `idle` rows of `"${CLAUDE_PLUGIN_ROOT}/scripts/progress-data.sh" --no-fetch`.
 - `cat .claude/.vsm.jsonl 2>/dev/null` — value-stream phase transitions
   per card (schema: `${CLAUDE_PLUGIN_ROOT}/docs/vsm-schema.md`): pull→done
   lead time, per-phase residence, review cycles. Agent D's primary input
@@ -187,7 +187,7 @@ a one-off is noise; **a pattern is a finding**.
   quota signals — any place I noticed the API dropping output, or where I
   might have if I'd been looking (cross-reference
   `.claude/.loop-telemetry.jsonl`'s `api_throttle`/`api_unavailable`
-  counts from §2). (d) Unrecoverable state — situations where a
+  rows from §2, one per answer). (d) Unrecoverable state — situations where a
   destructive recovery was needed, indicating no safer path was tried
   first. For EACH pattern, write a concrete artifact: a new memory file
   under this repo's memory dir (`.claude/memory/feedback_*.md`), a hook

@@ -247,10 +247,15 @@ check_contains "scan: gh with 17x -R o/r before pr me\\rge 6 is flagged (past th
 # a pr value word: both readings (security B2)
 check_contains "scan: 'gh --subject pr pr merge 6' is flagged, not counted" "0|1" "$(scan 'gh --subject pr pr merge 6')"
 # ...and the cap keeps a padded `gh -x gh -x ...` (each gh a value of the flag before it) linear: uncapped,
-# every gh walked to the end of the command
+# every gh walked to the end of the command. The bound is CPU time, not the clock
+# cpu_s <cmd> [args...]: the user+sys seconds it takes; a busy machine makes it wait, not work
+cpu_s() {
+    local TIMEFORMAT='%U %S' LC_ALL=C
+    { time "$@" >/dev/null 2>&1; } 2>&1 | awk '{ print $1 + $2 }'
+}
 pad228=""; n228=0; while [ "$n228" -lt 1500 ]; do pad228="$pad228 gh -x"; n228=$((n228 + 1)); done
-t228=$(date +%s); scan "echo$pad228 merge" >/dev/null; t228=$(( $(date +%s) - t228 ))
-[ "$t228" -le 8 ] && report "scan: a padded gh -x gh -x ... command scans in bounded time (${t228}s)" 0 || report "scan: padded gh -x run took ${t228}s" 1
+t228=$(cpu_s scan "echo$pad228 merge")
+perl -e 'exit($ARGV[0] > 0 && $ARGV[0] <= 8 ? 0 : 1)' "$t228" && report "scan: a padded gh -x gh -x ... command scans within 8 s CPU (${t228}s)" 0 || report "scan: padded gh -x run took ${t228}s CPU" 1
 
 # --- the normal single merge is unchanged: it reaches the existing tier logic ----
 # it reaches the tier logic: gh is absent here, so PR 6 cannot be resolved, and an unclassifiable

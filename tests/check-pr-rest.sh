@@ -19,6 +19,7 @@
 #   6  the framing cannot be forged by a title or body; the CLI (pr-read.sh)
 #   7  the command-doc snippets that read Issues/PRs (plan's id mint) run on REST
 #   8  no `gh pr` (GraphQL) call and no search/ call anywhere above
+#   9  the newest run of each check: who made it, which is newer, what a cut or refused read leaves standing
 #
 # bash-3.2-safe: no associative arrays, no mapfile, no process substitution, no ${var^^}.
 set -u
@@ -319,6 +320,298 @@ check_eq "checks: 130 check runs over two pages are all read" "130" "$out"
 out=$(MAXINE_AGENTS_PR_MAXPAGES=1 FAKE_GH_CHECKRUNS="$tmp/cr130.json" lib devloop_pr_rest_checks o/r $CSHA 2>/dev/null); rc=$?
 check_eq "checks: more runs than the page cap is rc != 0 (unavailable), the rows read so far still printed" "1:100" "$rc:$(printf '%s\n' "$out" | grep -c .)"
 check_eq "checks: a bad sha is refused" "1" "$(lib devloop_pr_rest_checks o/r 'zz;1' >/dev/null 2>&1; echo $?)"
+# ---- the newest run of each check ------------------------------------------------------------------
+# A gh in front of the shared fake: it answers the head's list of workflow runs from $FAKE_GH_WFRUNS (a REST-shaped
+# array; none = the shared fake's 404), and breaks the calls whose endpoint holds $FAKE_GH_BREAK, in the way
+# $FAKE_GH_BREAK_HOW says: fail (the default), refuse, truncate, html or slow.
+mkdir -p "${tmp:?}/wfbin"
+cat > "${tmp:?}/wfbin/gh" <<'GHEOF'
+#!/bin/bash
+ep=""; q="."; pg=1; how=""
+for a in "$@"; do case "$a" in repos/*) ep="$a" ;; esac; done
+if [ -n "${FAKE_GH_BREAK:-}" ]; then case "$ep" in *"$FAKE_GH_BREAK"*) how="${FAKE_GH_BREAK_HOW:-fail}" ;; esac; fi
+[ -z "$how" ] || [ "$how" = truncate ] || printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+case "$how" in
+    fail) echo "gh: HTTP 502 (canned)" >&2; exit 1 ;;
+    refuse) echo "gh: Resource not accessible by personal access token (HTTP 403)" >&2; exit 1 ;;
+    html) echo "<html>not json at all</html>"; exit 0 ;;
+    slow) sleep 60; exit 0 ;;
+esac
+if [ "$how" = truncate ]; then FAKE_GH_BREAK="" "$0" "$@" | sed '$d'; exit 0; fi
+case "$ep" in
+    repos/*/*/actions/runs\?*) [ -n "${FAKE_GH_WFRUNS:-}" ] || exec "$FAKE_GH_SHARED" "$@" ;;
+    *) exec "$FAKE_GH_SHARED" "$@" ;;
+esac
+printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+while [ $# -gt 0 ]; do case "$1" in --jq) q="$2"; shift ;; esac; shift; done
+case "$ep" in *"&page="*) pg="${ep##*&page=}" ;; esac
+jq -c --argjson pg "$pg" '{workflow_runs: .[(($pg - 1) * 100):($pg * 100)]}' "$FAKE_GH_WFRUNS" | jq -r "$q"
+GHEOF
+chmod +x "${tmp:?}/wfbin/gh"
+# run <id> <suite> <name> <status> <conclusion|-> <started_at|-> [app-id] -- one check run, a job of workflow run 5000 + suite
+run() {
+    jq -n -c --argjson id "$1" --argjson s "$2" --arg n "$3" --arg st "$4" --arg c "$5" --arg t "$6" --argjson a "${7:-15368}" \
+        '{id: $id, name: $n, status: $st, conclusion: (if $c == "-" then null else $c end), started_at: (if $t == "-" then null else $t end), app: {id: $a}, check_suite: {id: $s},
+          details_url: "https://github.com/o/r/actions/runs/\(5000 + $s)/job/\($id)"}'
+}
+# wf <suite> <workflow> [event] [head-branch] [head-repository] [run-number] -- workflow run 5000 + suite
+wf() {
+    jq -n -c --argjson s "$1" --argjson w "$2" --arg e "${3:-pull_request}" --arg b "${4:-lane}" --arg r "${5:-o/r}" --argjson n "${6:-$1}" \
+        '{check_suite_id: $s, id: (5000 + $s), run_number: $n, workflow_id: $w, event: $e, head_branch: $b, head_repository: {full_name: $r}}'
+}
+# prs <name> <"number state head-branch [fork]">... -- the pull request list of the fake in the file <name>
+prs() {
+    pf="${tmp:?}/prs-$1"; shift
+    for p in "$@"; do
+        # shellcheck disable=SC2086 # the words of one pull request
+        set -- $p; mk_rest_pr "$1" t "$3" main bob "$2" "${4:-}"
+    done | jq -s -c . > "$pf"
+}
+# newest <run-json-lines> <workflow-run-json-lines|-> [pull-request-list] [lib-root] -- "<rc>:<rows joined by |>" for a head with these runs
+newest() {
+    printf '%s\n' "$1" | jq -s -c . > "${tmp:?}/nr.json"
+    if [ "$2" = - ]; then wfr=""; else printf '%s\n' "$2" | jq -s -c . > "${tmp:?}/nw.json"; wfr="$tmp/nw.json"; fi
+    : > "$FAKE_GH_LOG"
+    nout=$(PATH="$tmp/wfbin:$PATH" FAKE_GH_SHARED="$bin/gh" FAKE_GH_CHECKRUNS="$tmp/nr.json" FAKE_GH_WFRUNS="$wfr" FAKE_GH_PULLS="$tmp/prs-${3:-one}" \
+        /bin/bash -c '. "$1/lib/gh-pr-rest.sh" && devloop_pr_rest_checks "$3" "$2"' _ "${4:-$plugin_root}" $CSHA "${NEWEST_REPO:-o/r}" 2>"$tmp/nr.err")
+    nrc=$?
+    printf '%s:%s' "$nrc" "$(printf '%s' "$nout" | tr '\n' '|')"
+}
+# calls [endpoint-start] -- how many calls the last newest made, all or those of one endpoint
+calls() { grep -c "^api .*repos/o/r/${1:-}" "$FAKE_GH_LOG" || true; }
+prs one "1 open lane"
+prs two "1 open lane" "2 open lane"
+prs closed "1 open lane" "2 closed lane"
+prs none "3 open other"
+prs twins "1 open lane" "2 open lane2"
+prs forks "1 open lane" "2 open lane fork"
+prs fork "2 open lane fork"
+prs mixed "1 open lane" "2 open lane2" "3 closed lane2"
+T1=2026-12-04T10:00:00Z; T2=2026-12-04T10:05:00Z; T3=2026-12-04T10:10:00Z
+same="$(wf 1 7)$nl$(wf 2 7)$nl$(wf 3 7)"      # suites 1, 2 and 3 are runs 1, 2 and 3 of one workflow for one pull request
+old_cancel=$(run 100 1 v completed cancelled $T1)
+old_fail=$(run 100 1 v completed failure $T1)
+old_going=$(run 100 1 v in_progress - $T1)
+new_pass=$(run 200 2 v completed success $T2)
+both="0:cancel v|pass v"
+
+check_eq "newest: a cancelled run and a later successful one of the same check count as passed" "0:pass v" "$(newest "$old_cancel$nl$new_pass" "$same")"
+check_eq "newest: a failed run and a later successful one count as passed" "0:pass v" "$(newest "$old_fail$nl$new_pass" "$same")"
+check_eq "newest: the same for pull_request_target" "0:pass v" "$(newest "$old_fail$nl$new_pass" "$(wf 1 7 pull_request_target)$nl$(wf 2 7 pull_request_target)")"
+check_eq "newest: of three runs only the last one counts" "0:pass v" "$(newest "$old_cancel$nl$(run 200 2 v completed failure $T2)$nl$(run 300 3 v completed success $T3)" "$same")"
+check_eq "newest: a cancelled run that is the newest is red" "0:pass v|cancel v" "$(newest "$(run 100 1 v completed success $T1)$nl$(run 200 2 v completed cancelled $T2)" "$same")"
+check_eq "newest: a failed run that is the newest is red, the cancelled one before it is gone" "0:fail v" "$(newest "$old_cancel$nl$(run 200 2 v completed failure $T2)" "$same")"
+check_eq "newest: a newest run that is still going is pending, whatever the older one said" "0:pending v" "$(newest "$old_fail$nl$(run 200 2 v in_progress - $T2)" "$same")"
+check_eq "newest: a queued newest run is pending (GitHub gives it the time it was queued)" "0:pending v" "$(newest "$old_cancel$nl$(run 200 2 v queued - $T2)" "$same")"
+unbegun="$old_cancel$nl$(run 200 2 v queued - -)"
+check_eq "newest: a queued newest run without a start time is pending too" "0:pending v" "$(newest "$unbegun" "$same")"
+check_eq "newest: an older run still going gives way to a newer finished one" "0:pass v" "$(newest "$old_going$nl$new_pass" "$same")"
+check_eq "newest: an older run still queued has no start to compare, so it counts" "0:pending v|pass v" "$(newest "$(run 100 1 v queued - $T1)$nl$new_pass" "$same")"
+skipped="$old_fail$nl$(run 200 2 v completed skipped $T2)"
+check_eq "newest: a later skipped run judged nothing and hides no failure" "0:fail v|skipping v" "$(newest "$skipped" "$same")"
+
+# the pull request, the branch and the repository a run was for
+check_eq "head: two pull requests on one head, the older run red: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$same" two)"
+check_eq "head: two pull requests on one head, the older run still going: both count" "0:pending v|pass v" "$(newest "$old_going$nl$new_pass" "$same" two)"
+# the same once no file can be written after the workflow runs are read: bash 3.2 keeps a here-string in a temporary file
+no_file='s/^    runs="\$acc"$/&; trap "" XFSZ; ulimit -f 0/'
+mkdir -p "${tmp:?}/nofile/lib" && cp "$plugin_root"/lib/*.sh "$tmp/nofile/lib/" && sed "$no_file" "$plugin_root/lib/gh-pr-rest.sh" > "${tmp:?}/nofile/lib/gh-pr-rest.sh"
+check_eq "head: two pull requests on one head, and the loop that asks for them gets no input: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$same" two "$tmp/nofile")"
+check_eq "head: two pull requests, one of them closed, the older run red: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$same" closed)"
+check_eq "head: two pull requests, one of them closed, the older run still going: both count" "0:pending v|pass v" "$(newest "$old_going$nl$new_pass" "$same" closed)"
+check_eq "head: no pull request is listed for the head: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$same" none)"
+branches="$(wf 1 7)$nl$(wf 2 7 pull_request lane2)"
+check_eq "head: pull requests from two branches on one commit: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$branches" twins)"
+repos="$(wf 1 7)$nl$(wf 2 7 pull_request lane mallory/r)"
+check_eq "head: pull requests from two repositories with one branch name: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$repos" forks)"
+fork="$(wf 1 7 pull_request lane mallory/r)$nl$(wf 2 7 pull_request lane mallory/r)"
+check_eq "head: a fork's only pull request: the newest run counts" "0:pass v" "$(newest "$old_fail$nl$new_pass" "$fork" fork)"
+check_eq "head: and its list is asked for by the fork's owner, open and closed" 1 "$(calls 'pulls?state=all&head=mallory%3Alane&per_page=100&page=1 ')"
+slash="$(wf 1 7 pull_request feat/x-1)$nl$(wf 2 7 pull_request feat/x-1)"; prs slash "1 open feat/x-1"
+check_eq "head: a branch name with a slash is found" "0:pass v" "$(newest "$old_fail$nl$new_pass" "$slash" slash)"
+heads2="$(wf 1 7)$nl$(wf 2 7)$nl$(wf 3 8 pull_request lane2)$nl$(wf 4 8 pull_request lane2)"
+two_heads="$old_cancel$nl$new_pass$nl$(run 300 3 w completed failure $T1)$nl$(run 400 4 w completed success $T2)"
+check_eq "head: replaced runs of two heads with one pull request each: the newest run of each counts" "0:pass v|pass w" "$(newest "$two_heads" "$heads2" twins)"
+check_eq "head: one of the two heads has two pull requests: every run of the commit counts" "0:cancel v|pass v|fail w|pass w" "$(newest "$two_heads" "$heads2" mixed)"
+for ev in push workflow_dispatch repository_dispatch issue_comment merge_group schedule workflow_run dynamic; do
+    check_eq "event: two runs for $ev: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$(wf 1 7 $ev)$nl$(wf 2 7 $ev)")"
+done
+check_eq "event: one commit pushed to two branches: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$new_pass" "$(wf 1 7 push main)$nl$(wf 2 7 push release)")"
+
+# the producer: app, workflow and event, and the workflow run that the job names
+apps="$old_cancel$nl$(run 200 2 v completed success $T2 99)"
+check_eq "producer: a red check is not hidden by a later green one of another app" "$both" "$(newest "$apps" "$same")"
+flows="$(wf 1 7)$nl$(wf 2 8)"
+check_eq "producer: nor by one of another workflow of the same app" "$both" "$(newest "$old_cancel$nl$new_pass" "$flows")"
+events="$(wf 1 7 pull_request)$nl$(wf 2 7 pull_request_target)"
+check_eq "producer: nor by a run of the same workflow for another event" "$both" "$(newest "$old_cancel$nl$new_pass" "$events")"
+check_eq "producer: a workflow run that is not in the list: both count" "$both" "$(newest "$old_cancel$nl$new_pass" "$(wf 2 7)")"
+check_eq "producer: a workflow run listed twice with two workflows: both count" "$both" "$(newest "$old_cancel$nl$new_pass" "$same$nl$(wf 1 8)$nl$(wf 1 7)")"
+check_eq "producer: a workflow run listed twice alike is one" "0:pass v" "$(newest "$old_cancel$nl$new_pass" "$same$nl$(wf 1 7)")"
+for miss in 'del(.check_suite_id)' 'del(.id)' 'del(.run_number)' '.run_number = "1"' 'del(.workflow_id)' 'del(.event)' '.event = "pull_request\nx"' 'del(.head_repository)' '.head_repository = "o/r"' \
+    '.head_repository.full_name = "r"' '.head_branch = null' '.head_branch = "a b"' '.head_branch = "lane\t"'; do
+    check_eq "producer: workflow runs with $miss: both count, rc 0" "$both" "$(newest "$old_cancel$nl$new_pass" "$(printf '%s\n' "$same" | jq -c "$miss")")"
+done
+for miss in '.app = null' 'del(.check_suite)' '.check_suite = "x"' '.app = {id: "15368"}' 'del(.id)' '.id = 1.5' '.status = null'; do
+    r=$(newest "$(printf '%s' "$old_cancel" | jq -c "$miss")$nl$new_pass" "$same")
+    case "$miss" in .status*) want="0:pending v|pass v" ;; *) want="$both" ;; esac
+    check_eq "producer: a run with $miss: both count" "$want" "$r"
+done
+# a check that a script made through the API sits in a suite of another workflow; only a job's own address says whose it is
+api_made=$(printf '%s' "$old_cancel" | jq -c '.details_url = "https://github.com/o/r/runs/100"')
+check_eq "address: a check made through the API counts, whatever workflow its suite belongs to" "$both" "$(newest "$api_made$nl$new_pass" "$same")"
+for u in 'null' '""' '5' '"https://example.com/o/r/actions/runs/5001/job/100"' '"http://github.com/o/r/actions/runs/5001/job/100"' '"https://githubxcom/o/r/actions/runs/5001/job/100"' \
+    '"https://github.com/o/r/actions/runs/5001/job/100?pr=1"' '"https://github.com/o/r/actions/runs/5001/job/100\n"' '"x https://github.com/o/r/actions/runs/5001/job/100"' \
+    '"https://github.com/o/r/actions/runs/5001"' '"https://github.com/o/r/actions/runs/05001/job/100"'; do
+    check_eq "address: $u names no job: both count" "$both" "$(newest "$(printf '%s' "$old_cancel" | jq -c ".details_url = $u")$nl$new_pass" "$same")"
+done
+other_job=$(printf '%s' "$old_cancel" | jq -c '.details_url = "https://github.com/o/r/actions/runs/5001/job/101"')
+check_eq "address: the address of another job (the one that made the check): both count" "$both" "$(newest "$other_job$nl$new_pass" "$same")"
+other_suite=$(printf '%s' "$old_cancel" | jq -c '.check_suite.id = 9')
+check_eq "address: a workflow run of another suite: both count" "$both" "$(newest "$other_suite$nl$new_pass" "$same")"
+ghe=$(printf '%s\n' "$old_cancel$nl$new_pass" | jq -c '.details_url |= sub("github.com"; "ghe.example.com")')
+check_eq "address: on another host the jobs of that host count as jobs" "0:pass v" "$(NEWEST_REPO=ghe.example.com/o/r newest "$ghe" "$same")"
+check_eq "address: and those of github.com do not" "$both" "$(NEWEST_REPO=ghe.example.com/o/r newest "$old_cancel$nl$new_pass" "$same")"
+
+# the two extra reads: refused, failed, cut, malformed or slow, and every run counts with the rc of the checks
+check_eq "reads: the workflow-run list is not served: both count, rc 0" "$both" "$(newest "$old_cancel$nl$new_pass" -)"
+for what in actions/runs pulls; do
+    for how in refuse fail truncate html; do
+        check_eq "reads: $what, $how: both count, rc 0" "$both" "$(FAKE_GH_BREAK="o/r/$what" FAKE_GH_BREAK_HOW=$how newest "$old_cancel$nl$new_pass" "$same")"
+        grep -q 'every run of a repeated check counts' "$tmp/nr.err"; report "reads: $what, $how: said on stderr" $?
+    done
+    check_eq "reads: $what slower than the deadline: both count, rc 0" "$both" "$(MAXINE_AGENTS_PR_TIMEOUT=8 FAKE_GH_BREAK="o/r/$what" FAKE_GH_BREAK_HOW=slow newest "$old_cancel$nl$new_pass" "$same")"
+done
+many=$(jq -n -c 'range(1; 131) | {check_suite_id: ., id: (5000 + .), run_number: ., workflow_id: 7, event: "pull_request", head_branch: "lane", head_repository: {full_name: "o/r"}}')
+check_eq "reads: a workflow run on the second page is found" "0:pass v" "$(newest "$old_cancel$nl$(run 200 130 v completed success $T2)" "$many")"
+check_eq "reads: a workflow-run list cut off at the page cap: both count, rc 0" "$both" "$(MAXINE_AGENTS_PR_MAXPAGES=1 newest "$old_cancel$nl$new_pass" "$many")"
+
+# the order: a newer workflow run AND a higher id AND a later start
+again="$(run 200 2 v completed failure $T2)$nl$(run 300 1 v completed success $T3)"
+check_eq "order: an older workflow run started again does not hide the failure of the newer one" "0:fail v|pass v" "$(newest "$again" "$same")"
+check_eq "order: nor does one that is still going" "0:fail v|pending v" "$(newest "$(run 200 2 v completed failure $T2)$nl$(run 300 1 v in_progress - $T3)" "$same")"
+alike="$(wf 1 7)$nl$(wf 2 7 pull_request lane o/r 1)"
+check_eq "order: equal run numbers: both count" "0:pass v|cancel v" "$(newest "$new_pass$nl$old_cancel" "$alike")"
+equal_start="$old_cancel$nl$(run 200 2 v completed success $T1)"
+check_eq "order: equal start times: both count" "$both" "$(newest "$equal_start" "$same")"
+equal_id="$old_cancel$nl$(run 100 2 v completed success $T2)"
+check_eq "order: equal ids: both count" "$both" "$(newest "$equal_id" "$same")"
+check_eq "order: a job a re-run carried over (new id, old start) does not hide a later failure" "0:fail v|pass v" "$(newest "$(run 200 2 v completed failure $T2)$nl$(run 300 1 v completed success $T1)" "$same")"
+check_eq "order: a newer workflow run whose job has the lower id: both count" "0:fail v|pass v" "$(newest "$(run 200 1 v completed failure $T1)$nl$(run 100 2 v completed success $T2)" "$same")"
+check_eq "order: a newer workflow run whose job started earlier: both count" "0:fail v|pass v" "$(newest "$(run 100 1 v completed failure $T2)$nl$(run 200 2 v completed success $T1)" "$same")"
+for bad in - "" "2026-12-04 10:00:00" "2026-12-04T10:00:00+09:00" "0001-01-01T00:00:00Z" "$T1$nl"; do
+    check_eq "order: a finished run whose start is '$(printf '%s' "$bad" | tr '\n' '~')': both count" "$both" "$(newest "$(run 100 1 v completed cancelled "$bad")$nl$new_pass" "$same")"
+done
+check_eq "order: one workflow run that lists a name twice has two jobs of that name: both count" "0:fail v|pass v" "$(newest "$old_fail$nl$(run 200 1 v completed success $T2)" "$same")"
+twice="$old_fail$nl$(run 101 1 v completed success $T1)$nl$new_pass"
+check_eq "order: and a newer run that lists only one of them so far does not say which: all count" "0:fail v|pass v|pass v" "$(newest "$twice" "$same")"
+
+# listing order and pages
+check_eq "listing: the newest run listed first gives the same answer" "0:pass v" "$(newest "$new_pass$nl$old_cancel" "$same")"
+check_eq "listing: a red newest run listed first stays red" "$both" "$(newest "$(run 200 2 v completed cancelled $T2)$nl$(run 100 1 v completed success $T1)" "$same")"
+fill=$(jq -n -c 'range(0; 120) | {id: (1000 + .), name: "f\(.)", status: "completed", conclusion: "success", started_at: "2026-12-04T10:00:00Z", app: {id: 15368}, check_suite: {id: 3}}')
+for ends in "$old_cancel|$new_pass" "$new_pass|$old_cancel"; do
+    r=$(newest "${ends%%|*}$nl$fill$nl${ends##*|}" "$same")
+    check_eq "listing: the two runs on different pages, $(printf '%s' "${ends%%|*}" | jq -r .conclusion) first: one row each check, none red" "121:0" "$(printf '%s' "$r" | tr '|' '\n' | grep -c .):$(printf '%s' "$r" | tr '|' '\n' | grep -c 'cancel' || true)"
+done
+
+# a cut read of the checks drops nothing
+cut="$old_cancel$nl$new_pass$nl$fill"
+check_eq "cut: a failed second page of check runs drops nothing, rc 1" "1:cancel v|pass v" "$(FAKE_GH_BREAK='check-runs?per_page=100&page=2' newest "$cut" "$same" | cut -d'|' -f1-2)"
+check_eq "cut: and asks for neither workflow runs nor pull requests" 0:0 "$(calls actions/runs):$(calls pulls)"
+check_eq "cut: a failed read of the statuses drops nothing, rc 1" "1:cancel v|pass v" "$(FAKE_GH_BREAK=/status newest "$old_cancel$nl$new_pass" "$same")"
+
+# an awk that fails or loses lines loses no row, and the rc stays that of the read
+real_awk=$(command -v awk)
+mkdir -p "${tmp:?}/awkbin"
+cat > "${tmp:?}/awkbin/awk" <<'AWKEOF'
+#!/bin/bash
+case "$FAKE_AWK:$*" in
+    dead:*) exit 127 ;;
+    ask-only:*mode=ask*) exit 0 ;;
+    ask-only:*) exit 2 ;;
+    no-end:*mode=rows*) "$REAL_AWK" "$@" | sed '$d'; exit 0 ;;
+    no-first:*mode=rows*) "$REAL_AWK" "$@" | sed 1d; exit 0 ;;
+    nothing:*mode=rows*) exit 0 ;;
+    killed:*mode=rows*) "$REAL_AWK" "$@"; exit 137 ;;
+esac
+exec "$REAL_AWK" "$@"
+AWKEOF
+chmod +x "${tmp:?}/awkbin/awk"
+three="$old_cancel$nl$new_pass$nl$(run 201 2 w completed success $T2)"
+check_eq "awk: the stand-in that breaks nothing gives the filtered rows" "0:pass v|pass w" "$(PATH="$tmp/awkbin:$PATH" REAL_AWK="$real_awk" FAKE_AWK=whole newest "$three" "$same")"
+for how in dead ask-only no-end no-first nothing killed; do
+    check_eq "awk: $how: every row as it was read, rc 0" "0:cancel v|pass v|pass w" "$(PATH="$tmp/awkbin:$PATH" REAL_AWK="$real_awk" FAKE_AWK=$how newest "$three" "$same")"
+done
+
+# a status and a check run of one name are two checks
+printf '[{"context": "v", "state": "failure"}]' > "${tmp:?}/nst.json"
+check_eq "status: a red status is not hidden by a green check run of its name" "0:pass v|fail v" "$(FAKE_GH_STATUSES="$tmp/nst.json" newest "$new_pass" "$same")"
+printf '[{"context": "v", "state": "success"}]' > "${tmp:?}/nst.json"
+check_eq "status: a red check run is not hidden by a green status of its name" "$both" "$(FAKE_GH_STATUSES="$tmp/nst.json" newest "$old_cancel" "$same")"
+
+# an extra read is made only while it can change the answer: "<all calls>:<workflow runs>:<pull requests>"
+counted() { newest "$@" >/dev/null; printf '%s:%s:%s' "$(calls)" "$(calls 'actions/runs?')" "$(calls 'pulls?')"; }
+check_eq "calls: no repeated name: the two reads of the checks" 2:0:0 "$(counted "$old_cancel$nl$(run 200 2 w completed success $T2)" "$same")"
+check_eq "calls: a repeated name with green runs only: the same two" 2:0:0 "$(counted "$(run 100 1 v completed success $T1)$nl$new_pass" "$same")"
+check_eq "calls: a red run that is the newest of its name: the same two" 2:0:0 "$(counted "$(run 100 1 v completed success $T1)$nl$(run 200 2 v completed failure $T2)" "$same")"
+check_eq "calls: a red run whose name two workflows share: one more, no pull requests" 3:1:0 "$(counted "$old_cancel$nl$new_pass" "$flows")"
+check_eq "calls: a red run that a newer one replaced: two more" 4:1:1 "$(counted "$old_cancel$nl$new_pass" "$same")"
+check_eq "calls: the workflow runs are those of this head" 1 "$(calls "actions/runs?head_sha=$CSHA&per_page=100&page=1 ")"
+check_eq "calls: two replaced runs of one head ask for its pull requests once" 4:1:1 "$(counted "$old_cancel$nl$new_pass$nl$(run 101 1 w completed cancelled $T1)$nl$(run 201 2 w completed success $T2)" "$same")"
+
+# names are data
+long=$(printf '%05000d' 0)
+check_eq "names: a tab and a blank print alike but are two names" "0:cancel a b|pass a b" "$(newest "$(run 100 1 "$(printf 'a\tb')" completed cancelled $T1)$nl$(run 200 2 'a b' completed success $T2)" "$same")"
+check_eq "names: a name of control characters is compared as it is" "0:pass x  y" "$(newest "$(run 100 1 "$(printf 'x\n\ty')" completed cancelled $T1)$nl$(run 200 2 "$(printf 'x\n\ty')" completed success $T2)" "$same")"
+check_eq "names: names that look like a bucket" "0:pass fail v|cancel pass" "$(newest "$(run 100 1 'fail v' completed cancelled $T1)$nl$(run 200 2 'fail v' completed success $T2)$nl$(run 201 2 pass completed cancelled $T2)" "$same")"
+check_eq "names: an empty name names no check: both count" "0:cancel |pass " "$(newest "$(run 100 1 '' completed cancelled $T1)$nl$(run 200 2 '' completed success $T2)" "$same")"
+check_eq "names: a 5000-character name is compared to its end" "0:cancel ${long}a|pass ${long}b" "$(newest "$(run 100 1 "${long}a" completed cancelled $T1)$nl$(run 200 2 "${long}b" completed success $T2)" "$same")"
+check_eq "names: and replaced when it is the same" "0:pass ${long}a" "$(newest "$(run 100 1 "${long}a" completed cancelled $T1)$nl$(run 200 2 "${long}a" completed success $T2)" "$same")"
+
+# mutants: a copy of the library with one decision changed must answer a row above wrongly
+# mutant <name> <sed-expression> <right> <wrong> <runs> <workflow-runs> [pull-request-list]
+mutant() {
+    m="${tmp:?}/m-$1"
+    mkdir -p "$m/lib" && cp "$plugin_root"/lib/*.sh "$m/lib/" && sed "$2" "$plugin_root/lib/gh-pr-rest.sh" > "$m/lib/gh-pr-rest.sh"
+    ! cmp -s "$plugin_root/lib/gh-pr-rest.sh" "$m/lib/gh-pr-rest.sh" && /bin/bash -n "$m/lib/gh-pr-rest.sh"
+    report "mutant $1: the edit applies" $?
+    check_eq "mutant $1: the library is right" "$3" "$(newest "$5" "$6" "${7:-one}")"
+    check_eq "mutant $1: the copy is wrong" "$4" "$(newest "$5" "$6" "${7:-one}" "$m")"
+}
+fp="$old_fail$nl$new_pass"; hidden="0:pass v"; shown="0:fail v|pass v"
+key='app\[i\] FS r\[4\] FS r\[5\] FS head\[i\] FS name\[i\]'
+mutant names-only "s/$key/name[i]/" "$shown" "$hidden" "$fp" "$flows"
+mutant no-app "s/$key/r[4] FS r[5] FS head[i] FS name[i]/; s/key\[i\] = app\[i\] FS name\[i\]/key[i] = name[i]/" "$both" "$hidden" "$apps" "$same"
+mutant no-workflow "s/$key/app[i] FS r[5] FS head[i] FS name[i]/" "$shown" "$hidden" "$fp" "$flows"
+mutant no-event "s/$key/app[i] FS r[4] FS head[i] FS name[i]/" "$shown" "$hidden" "$fp" "$events"
+mutant no-head-repository "s/$key/app[i] FS r[4] FS r[5] FS r[7] FS name[i]/" "$shown" "$hidden" "$fp" "$repos" one
+mutant no-head-branch "s/$key/app[i] FS r[4] FS r[5] FS r[6] FS name[i]/" "$shown" "$hidden" "$fp" "$branches" twins
+mutant any-event '/r\[5\] != "pull_request" &&/d' "$shown" "$hidden" "$fp" "$(wf 1 7 workflow_dispatch)$nl$(wf 2 7 workflow_dispatch)"
+mutant any-number-of-pull-requests '/^        \[ "\$acc" = /d' "$shown" "$hidden" "$fp" "$same" two
+if /bin/bash -c 'trap "" XFSZ; ulimit -f 0; read -r x <<< a' 2>/dev/null; then
+    echo "ok - mutant heads-loop-that-did-not-run: skipped (this bash needs no file for a here-string)"
+else
+    mutant heads-loop-that-did-not-run "$no_file"'; s/ <<< "\$heads" || return 1$/ <<< "$heads"/' "$shown" "$hidden" "$fp" "$same" two
+fi
+mutant open-pull-requests-only 's/pulls?state=all/pulls?state=open/' "$shown" "$hidden" "$fp" "$same" closed
+mutant order-by-id 's/number\[i\] = r\[3\] + 0/number[i] = id[i]/' "$shown" "$hidden" "$again" "$same"
+mutant equal-run-numbers 's/number\[t\] > number\[i\]/number[t] >= number[i]/' "0:pass v|cancel v" "$hidden" "$new_pass$nl$old_cancel" "$alike"
+mutant equal-ids 's/> id\[i\]/>= id[i]/g' "$both" "$hidden" "$equal_id" "$same"
+mutant equal-starts 's/> start\[i\]/>= start[i]/g' "$both" "$hidden" "$equal_start" "$same"
+mutant keep-the-oldest 's/number\[i\] > number\[top/number[i] < number[top/; s/\([a-z]*\[[a-z]\]\) > \([a-z]*\[i\]\)/\1 < \2/g' "$hidden" "$both" "$old_cancel$nl$new_pass" "$same"
+mutant skipped-counts 's/ && \$8 !~ [^)]*)/)/' "0:fail v|skipping v" "0:skipping v" "$skipped" "$same"
+mutant no-mark-for-a-run-not-begun 's/(\$6 == "0") ? "~" : \$5/$5/' "0:pending v" "0:cancel v|pending v" "$unbegun" "$same"
+mutant two-jobs-of-one-name 's/ || jobs\[suite\[i\] FS name\[i\]\] > 1//' "0:fail v|pass v|pass v" "0:pass v|pass v" "$twice" "$same"
+mutant any-job-address 's/ and \.job == \$id//' "$both" "$hidden" "$other_job$nl$new_pass" "$same"
+mutant any-suite 's/r\[1\] != suite\[i\] || //' "$both" "$hidden" "$other_suite$nl$new_pass" "$same"
+# the question whether to read at all must be broader than the decision: the highest id of the name may be another workflow's
+broad="$(run 100 1 v completed failure $T2)$nl$(run 200 2 v completed success $T3)$nl$(run 300 3 v completed success $T1)"
+mutant asks-too-little 's/if (start\[i\] > topstart\[k\]) topstart\[k\] = start\[i\]/if (id[i] == topid[k]) topstart[k] = start[i]/' "0:pass v|pass v" "0:fail v|pass v|pass v" "$broad" "$(wf 1 7)$nl$(wf 2 7)$nl$(wf 3 8)"
+export FAKE_GH_BREAK=/status
+mutant filters-after-a-cut 's/\[ "\$rc" -eq 0 \] && kept=/kept=/' "1:cancel v|pass v" "1:pass v" "$old_cancel$nl$new_pass" "$same"
+unset FAKE_GH_BREAK
+
 # repository reads
 out=$(lib devloop_repo_rest_get o/r '.full_name + " " + (.has_issues | tostring) + " " + .default_branch')
 check_eq "repo get: full_name, has_issues, default_branch from repos/o/r" "o/r true main" "$out"

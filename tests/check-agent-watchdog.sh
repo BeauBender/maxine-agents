@@ -287,7 +287,7 @@ NOW=$((T0 + 35 * 60)); expect "control: the same 35m without a nudge is only qui
 mkfix gone
 spawn g1
 must "remove worktree" git -C "$REPO" worktree remove --force "$REPO/.wt/agent-g1"
-mins 1; expect "worktree-gone: seen then removed, no completion" g1 worktree-gone 23
+mins 5; expect "worktree-gone: seen then removed, no completion" g1 worktree-gone 23
 check_contains "worktree-gone line says review the branch" "no completion was recorded; review worktree-agent-g1, then: agent-watchdog.sh ack g1 took-over" "$out"
 mins 300; expect "worktree-gone outranks expired" g1 worktree-gone 23
 must "complete g1" aw complete g1
@@ -782,7 +782,8 @@ out=$(aw watch --session B --once 2>&1); rc=$?
 check_rc "R8: watch --session B --once reports B's stalled spawn (rc 2)" 2 "$rc"
 check_contains "R8: ... naming B's spawn" "stalled b1" "$out"
 
-# env fallback
+# env fallback. A verdict is told once; each row here asks whose spawn is watched, so untold forgets the telling
+untold() { local f; for f in "$(AGDIR)"/*.json; do sed 's/,"told":"[^"]*"//' "$f" > "$tmp/untold" && cat "$tmp/untold" > "$f"; done; }
 mkfix sessenv
 sspawn a1 A
 sspawn b1 B
@@ -795,10 +796,13 @@ check_contains "R8: ... to A's spawn" "stalled a1" "$out"
 check_not_contains "R8: ... not B's" "b1" "$out"
 out=$( (cd "$REPO" && CLAUDE_CODE_SESSION_ID=A AGENT_WATCHDOG_NOW="$NOW" "$wd" watch --once --session B) 2>&1); rc=$?
 check_contains "R8: --session wins over the environment" "stalled b1" "$out"
+untold
 out=$( (cd "$REPO" && CLAUDE_SESSION_ID=B AGENT_WATCHDOG_NOW="$NOW" "$wd" watch --once) 2>&1); rc=$?
 check_contains "R8: CLAUDE_SESSION_ID is the second fallback" "stalled b1" "$out"
+untold
 out=$( (cd "$REPO" && CLAUDE_CODE_SESSION_ID=A CLAUDE_SESSION_ID=B AGENT_WATCHDOG_NOW="$NOW" "$wd" watch --once) 2>&1); rc=$?
 check_contains "R8: CLAUDE_CODE_SESSION_ID wins over CLAUDE_SESSION_ID" "stalled a1" "$out"
+untold
 out=$(aw watch --once 2>&1); rc=$?
 check_rc "R8: no session at all is the global watch (rc 2)" 2 "$rc"
 
@@ -1407,7 +1411,8 @@ check_contains "LOOP250: swarm.watchdogIdleGraceSeconds=99999 is clamped to 3600
 check_not_contains "LOOP250: ... no max-passes linger" "stopped after" "$WOUT"
 mkfix cap250
 spawn c250 nowt
-NOW=$((T0 + 1441 * 60)); must "beat c250" aw beat c250 end Bash
+NOW=$((T0 + 1435 * 60)); must "beat c250" aw beat c250 end Bash
+NOW=$((T0 + 1441 * 60))
 out=$(cd "$REPO" && AGENT_WATCHDOG_NOW="$NOW" MAXINE_AGENTS_SWARM_WATCHDOGCAPMINUTES=99999 "$wd" probe c250 2>&1); rc=$?
 check_rc "LOOP250: swarm.watchdogCapMinutes=99999 is clamped to 1440, so a spawn 1441 minutes old expires" 24 "$rc"
 check_contains "LOOP250: ... with the expired verdict" "expired c250" "$out"
@@ -1416,7 +1421,8 @@ check_contains "LOOP250: ... with the expired verdict" "expired c250" "$out"
 mkfix cap264
 spawn c264a nowt
 spawn c264b nowt
-NOW=$((T0 + 300 * 60)); must "beat c264a" aw beat c264a end Bash
+NOW=$((T0 + 290 * 60)); must "beat c264a" aw beat c264a end Bash
+NOW=$((T0 + 300 * 60))
 expect "LOOP264: past the cap an un-acked agent is expired" c264a expired 24
 must "ack nudged c264a" aw ack c264a nudged
 must "beat c264a again" aw beat c264a end Bash
@@ -1425,7 +1431,7 @@ out=$(aw watch --once 2>&1); rc=$?
 check_not_contains "LOOP264: a watch pass after the nudged ack does not re-report c264a as expired" "expired c264a" "$out"
 NOW=$((T0 + 300 * 60 + (cap - 1) * 60)); must "beat c264a late" aw beat c264a end Bash
 expect "LOOP264: still ok one minute before nudged_ts + cap" c264a ok 0
-NOW=$((T0 + 300 * 60 + cap * 60)); must "beat c264a at cap" aw beat c264a end Bash
+NOW=$((T0 + 300 * 60 + (cap + 4) * 60))
 expect "LOOP264: expired again at nudged_ts + cap" c264a expired 24
 expect "LOOP264: a sibling never acked stays expired" c264b expired 24
 
@@ -1433,7 +1439,8 @@ expect "LOOP264: a sibling never acked stays expired" c264b expired 24
 mkfix cap264f
 spawn f264 nowt
 NOW=9999999999; must "ack nudged with a future clock" aw ack f264 nudged
-NOW=$((T0 + (cap + 5) * 60)); must "beat f264" aw beat f264 end Bash
+NOW=$((T0 + (cap - 5) * 60)); must "beat f264" aw beat f264 end Bash
+NOW=$((T0 + cap * 60))
 expect "LOOP264: a nudged_ts in the future does not switch the cap off (expired)" f264 expired 24
 mkfix cap264h
 spawn h264 nowt
@@ -1442,7 +1449,7 @@ for m in 200 400 600 800 1000 1200 1400; do
 done
 NOW=$((T0 + 1430 * 60)); must "beat h264 1430" aw beat h264 end Bash
 expect "LOOP264: repeated nudges keep an agent ok past the cap" h264 ok 0
-NOW=$((T0 + 1440 * 60)); must "beat h264 1440" aw beat h264 end Bash
+NOW=$((T0 + 1440 * 60)); must "ack h264 1440" aw ack h264 nudged
 expect "LOOP264: ... but it is expired at spawn + 1440 minutes whatever the nudges" h264 expired 24
 # The 24 h bound is final by design: an agent revived a day after its spawn stays expired after
 # a nudge (the orchestrator acks it took-over/abandoned and spawns a fresh agent instead).
@@ -1453,6 +1460,7 @@ must "complete z264" aw complete z264
 NOW=$((T0 + 1500 * 60)); must "revive z264 (beat)" aw beat z264 start Bash
 must "ack z264 nudged" aw ack z264 nudged
 NOW=$((T0 + 1501 * 60)); must "beat z264 1501" aw beat z264 end Bash
+NOW=$((T0 + 1506 * 60))
 expect "LOOP264: an agent revived past spawn + 1440 minutes stays expired after a nudge" z264 expired 24
 mkfix cap264r
 spawn r264 nowt
@@ -1460,14 +1468,15 @@ NOW=$((T0 + 10 * 60)); must "beat r264" aw beat r264 end Bash
 must "complete r264" aw complete r264
 NOW=$((T0 + 200 * 60)); must "resume r264 (register)" aw register r264 --type implementer --session s1
 check_contains "LOOP264: the resume is stamped as resume_ts" "\"resume_ts\":$NOW" "$(rec r264)"
-NOW=$((T0 + (cap + 1) * 60)); must "beat r264 late" aw beat r264 end Bash
+NOW=$((T0 + (cap - 5) * 60)); must "beat r264 late" aw beat r264 end Bash
+NOW=$((T0 + cap * 60))
 expect "LOOP264: a resume does not restart the cap (expired at spawn + cap)" r264 expired 24
 mkfix cap264p
 spawn p264 nowt
 NOW=$((T0 + 100 * 60)); must "beat p264 100" aw beat p264 end Bash; must "ack p264 nudged before the cap" aw ack p264 nudged
 NOW=$((T0 + 300 * 60)); must "beat p264 300" aw beat p264 end Bash
 expect "LOOP264: a nudge before the cap extends the window (ok at 300m)" p264 ok 0
-NOW=$((T0 + (100 + cap) * 60)); must "beat p264 340" aw beat p264 end Bash
+NOW=$((T0 + (100 + cap) * 60))
 expect "LOOP264: ... and it is expired at nudged_ts + cap" p264 expired 24
 
 # LOOP266: a spawn_ts in the future reads as missing (persisted as the pass time by watch), so it
@@ -1478,7 +1487,8 @@ spawn s266
 printf '%s\n' '{"agent":"s266","type":"implementer","session":"s1","state":"running","spawn_ts":9999999999,"worktree":"'"$REPO"'/.wt/agent-s266","base":"main"}' > "$REPO/.git/maxine-agents/agents/s266.json"
 NOW=$((T0 + 5 * 60)); must "watch pass over a future spawn_ts" aw watch --once
 check_contains "LOOP266: a future spawn_ts is replaced by the pass time" "\"spawn_ts\":$NOW" "$(rec s266)"
-NOW=$((T0 + (cap + 20) * 60)); must "beat s266" aw beat s266 end Bash
+NOW=$((T0 + (cap + 10) * 60)); must "beat s266" aw beat s266 end Bash
+NOW=$((T0 + (cap + 20) * 60))
 expect "LOOP266: a future spawn_ts does not switch the cap off (expired)" s266 expired 24
 mkfix fut266n
 spawn n266
@@ -1563,6 +1573,192 @@ NOW=$((T0 + 200 * 60))
 printf 'x\n' > "$REPO/.wt/agent-eqm268/f.txt"
 epoch_touch "$REPO/.wt/agent-eqm268/f.txt" "$NOW"
 expect "LOOP268: a file touched exactly now counts (ok)" eqm268 ok 0
+
+# =============================================================================
+# 9. An agent that is active is never expired or gone; a verdict is told once
+# =============================================================================
+mkfix act8
+spawn act8 nowt
+mins 600; must "beat act8" aw beat act8 end Bash
+expect "expired: 600 minutes old and quiet 0 is ok" act8 ok 0
+check_contains "... the line says so" "age=600m quiet=0m" "$out"
+mins 604; expect "expired: ok while the last activity is under 5 minutes old" act8 ok 0
+mins 605; expect "expired: the cap holds again after 5 minutes with no activity" act8 expired 24
+must "beat act8 start" aw beat act8 start Bash
+mins 640; expect "expired: a tool that runs is activity up to the hard threshold" act8 ok 0
+mins 650; expect "expired: ... and none past it" act8 expired 24
+mins 2000; must "beat act8 on the second day" aw beat act8 end Bash
+expect "expired: an active agent is not expired after a day either" act8 ok 0
+mins 2006; must "nudge act8" aw ack act8 nudged
+expect "expired: a nudge is not activity of the agent" act8 expired 24
+
+mkfix gone9
+spawn gn1
+spawn gn2
+mins 10; must "beat gn1" aw beat gn1 end Bash; must "beat gn2" aw beat gn2 start Bash
+must "remove gn1" git -C "$REPO" worktree remove --force "$REPO/.wt/agent-gn1"
+must "remove gn2" git -C "$REPO" worktree remove --force "$REPO/.wt/agent-gn2"
+mins 14; expect "worktree-gone: no verdict while the agent was active in the last 5 minutes" gn1 ok 0
+out=$(aw watch --once 2>&1); rc=$?
+check_rc "worktree-gone: ... and the watch says nothing" 0 "$rc"
+mins 15; expect "worktree-gone: fires 5 minutes after the last activity" gn1 worktree-gone 23
+expect "worktree-gone: a tool that was running does not hide it" gn2 worktree-gone 23
+
+# stalls <agent> -- the agent_stall rows of one agent
+stalls() { grep '"event":"agent_stall"' "$LOOP_TELEMETRY_LOG" 2>/dev/null | grep -c "\"agent\":\"$1\""; }
+# pass -- one watch pass of the session that spawned the agents: POUT its text, PRC its exit code
+pass() { POUT=$(aw watch --session s1 --once 2>/dev/null); PRC=$?; }
+mkfix once10
+spawn on1
+beat_at on1 0
+mins 20; pass
+check_rc "told once: the first pass reports quiet" 2 "$PRC"
+mins 21; pass
+check_rc "told once: a new watch does not report the same verdict again" 0 "$PRC"
+check_not_contains "told once: ... it does not say that every spawn is ok" "every live spawn is ok" "$POUT"
+check_contains "told once: ... it names the verdict that stands" "no new verdict (still on1=quiet)" "$POUT"
+check_eq "told once: ... one agent_stall row" 1 "$(stalls on1)"
+check_contains "told once: the verdict nobody acknowledged stays listed" "on1 pending-verdict=quiet" "$(aw unwatched)"
+spawn on2 nowt
+mins 30; pass
+check_contains "told once: a standing verdict does not hide another agent" "never-started on2" "$POUT"
+must "complete on2" aw complete on2
+beat_at on1 32
+mins 33; pass
+check_rc "told once: the agent is ok again" 0 "$PRC"
+check_contains "told once: ... its alarm still waits for an answer" "on1 pending-verdict=quiet" "$(aw unwatched)"
+mins 47; pass
+check_contains "told once: quiet after ok is a change, so it is reported" "quiet on1" "$POUT"
+check_eq "told once: ... a second agent_stall row" 2 "$(stalls on1)"
+mins 77; pass
+check_contains "told once: quiet to stalled is a change" "stalled on1" "$POUT"
+must "nudge on1" aw ack on1 nudged
+mins 92; pass
+check_contains "told once: stalled again after a nudge is reported, with no pass between" "stalled on1" "$POUT"
+must "complete on1" aw complete on1
+mins 100; must "resume on1" aw register on1
+mins 110; must "beat on1 110" aw beat on1 end Bash
+mins 155; pass
+check_contains "told once: a resumed agent starts with nothing told" "stalled on1" "$POUT"
+must "abandon on1" aw ack on1 abandoned
+spawn on3
+must "remove on3" git -C "$REPO" worktree remove --force "$REPO/.wt/agent-on3"
+mins 160; pass
+check_contains "told once: the folder is gone" "worktree-gone on3" "$POUT"
+must "nudge on3" aw ack on3 nudged
+mins 161; pass
+check_rc "told once: a nudge does not change this verdict, so it is not reported directly after it" 0 "$PRC"
+mins 175; pass
+check_contains "told once: ... and comes back once when it still stands" "worktree-gone on3" "$POUT"
+
+mkfix card11
+spawn cd1
+spawn cd2
+spawn cd3
+spawn cd4 nowt
+must "cd2 renames its branch" git -C "$REPO/.wt/agent-cd2" checkout -q -b topic-cd2
+must "lane by agent id" lane set CARD1 agent_id=cd1 branch=other-1 state=implementing
+must "lane by the branch of today" lane set CARD2 branch=topic-cd2 state=implementing
+must "lane by an earlier branch" lane set CARD3 branch=worktree-agent-cd3 state=implementing
+must "the lane moves on" lane set CARD3 branch=worktree-agent-new
+must "lane by agent id, no folder" lane set CARD4 agent_id=cd4 state=reviewing
+mins 12
+for n in 1 2 3 4; do
+    pass
+    check_contains "the row names the card of lane $n" "cd$n card=CARD$n " "$POUT"
+done
+mins 30; must "beat cd1" aw beat cd1 end Bash
+mins 50; pass
+check_contains "the stall row holds the minutes of silence, not the age" '"verdict":"quiet","minutes":20' "$(grep '"agent":"cd1"' "$LOOP_TELEMETRY_LOG" | tail -n 1)"
+
+# What a hook writes while the watchdog judges stays. amid <text of a git call> <shell line> <arguments>: the watchdog runs with
+# the arguments, and at its first git call that holds the text the line runs, as a hook of the agent would.
+mkdir -p "$tmp/fakegit"; real_git=$(command -v git)
+cat > "$tmp/fakegit/git" <<'EOF_GIT'
+#!/bin/bash
+case " $* " in
+    *"$FG_AT"*) if [ ! -e "$FG_ONCE" ]; then : > "$FG_ONCE"; PATH="$FG_PATH" /bin/bash -c "$FG_DO" >/dev/null 2>&1; fi ;;
+esac
+exec "$FG_GIT" "$@"
+EOF_GIT
+chmod +x "$tmp/fakegit/git"
+amid() {
+    local at="$1" line="$2"; shift 2
+    rm -f "$tmp/amid.once"
+    AOUT=$(cd "$REPO" && export WD="$wd" FG_AT="$at" FG_DO="$line" FG_ONCE="$tmp/amid.once" FG_PATH="$PATH" FG_GIT="$real_git" AGENT_WATCHDOG_NOW="$NOW" \
+        && PATH="$tmp/fakegit:$PATH" && "$wd" "$@" 2>/dev/null); ARC=$?
+    must "amid: the line ran at '$at'" test -e "$tmp/amid.once"
+}
+STATUS="status --porcelain -uall"
+mkfix amid12
+for n in 1 2 3 4; do
+    spawn "am$n"; beat_at "am$n" 0; mins 50
+    case "$n" in
+        1) amid "$STATUS" '"$WD" complete am1' ack am1 nudged
+           check_contains "amid: an end recorded while a nudge is judged stays" '"state":"done"' "$(rec am1)"
+           check_contains "amid: ... and so does the nudge" "\"nudged_ts\":$NOW" "$(rec am1)" ;;
+        2) amid "$STATUS" 'printf "## review-spec -- AM2 @ 1234567\n\ntext\n" | "$WD" report am2' ack am2 nudged
+           check_contains "amid: a report's checksum recorded while a nudge is judged stays" '"reports":"spec@1234567=' "$(rec am2)"
+           must "complete am2" aw complete am2 ;;
+        3|4) at="$STATUS"; [ "$n" -eq 3 ] || at="/agent-am4 symbolic-ref"
+           amid "$at" "\"\$WD\" complete am$n" watch --once
+           check_rc "amid: an agent that ends while the watch judges it is not reported ($at)" 0 "$ARC"
+           check_not_contains "amid: ... nor named" "am$n" "$AOUT"
+           check_contains "amid: ... its record stays done" '"state":"done"' "$(rec "am$n")"
+           check_not_contains "amid: ... and holds no verdict" '"verdict"' "$(rec "am$n")" ;;
+    esac
+done
+
+# A verdict that a nudge left as it was comes back once
+mkfix tell13
+spawn tl1 nowt; beat_at tl1 1440; mins 1500; pass
+check_contains "told again: an agent of 1500 minutes that went silent is told" "expired tl1" "$POUT"
+must "nudge tl1" aw ack tl1 nudged
+mins 1501; pass; check_rc "told again: not directly after the nudge" 0 "$PRC"
+check_empty "told again: ... the nudge answered it" "$(aw unwatched | grep pending)"
+mins 1514; pass; check_rc "told again: not before swarm.stallSoftMinutes" 0 "$PRC"
+mins 1515; pass; check_contains "told again: after them, once more" "expired tl1" "$POUT"
+check_contains "told again: ... and it waits for an answer again" "tl1 pending-verdict=expired" "$(aw unwatched)"
+mins 1600; pass; check_rc "told again: not a third time without an answer" 0 "$PRC"
+must "nudge tl1 again" aw ack tl1 nudged
+beat_at tl1 1610; pass; check_rc "told again: a sign of life after the nudge ends it" 0 "$PRC"
+check_not_contains "told again: ... nothing is told any more" '"told"' "$(rec tl1)"
+
+# A watch without a session reports another session's agent and leaves the telling to that session
+mkfix own14
+sspawn ow1 A; beat_at ow1 0; mins 20
+out=$(aw watch --once 2>/dev/null); rc=$?
+check_contains "no session: the watch reports an agent of session A" "quiet ow1" "$out"
+out=$(aw watch --session A --once 2>/dev/null); rc=$?
+check_contains "no session: ... and the watch of A still does" "quiet ow1" "$out"
+out=$(aw watch --session A --once 2>/dev/null); rc=$?
+check_rc "no session: ... once" 0 "$rc"
+
+# trail <id>: one digit for each pass, 2 a verdict told and 0 none: 1 minute after a beat, 60 after it, and then 1, 15 and 16 minutes
+# after a nudge. gone <id>: 4 and 5 minutes after the last beat of an agent whose folder is gone.
+trail() {
+    local m; TRAIL=""
+    mkfix "$1"; spawn "$1" nowt; beat_at "$1" 1440
+    for m in 1441 1500 1501 1515 1516; do mins "$m"; pass; TRAIL="$TRAIL$PRC"; [ "$m" -ne 1500 ] || must "nudge $1" aw ack "$1" nudged; done
+}
+gone() {
+    local m; TRAIL=""
+    mkfix "$1"; spawn "$1"; beat_at "$1" 10
+    must "remove $1" git -C "$REPO" worktree remove --force "$REPO/.wt/agent-$1"
+    for m in 14 15; do mins "$m"; pass; TRAIL="$TRAIL$PRC"; done
+}
+trail tr0; check_eq "trail: told, answered, told once more" 02020 "$TRAIL"
+gone go0; check_eq "trail: the folder is gone" 02 "$TRAIL"
+real_wd="$wd"; mutwd="$mut/scripts/agent-watchdog.sh"
+wmut() { # wmut <label> <sed expression> <trail|gone> <the digits without that rule>
+    wd="$real_wd"; mutate "$2"; wd="$mutwd"
+    "$3" "$1"; check_eq "mutant $1: the passes show it" "$4" "$TRAIL"
+    wd="$real_wd"
+}
+wmut told 's/if \[ "\$V_verdict" = "\$(_aw_get "\$REC" told)" \]/if false/' trail 02222
+wmut retell 's/if \[ -n "\$(_aw_get "\$REC" verdict)" \] ||/if : ||/' trail 02000
+wmut expired5 's/if \[ "\$active" -eq 0 \] && { \[/if { [/' trail 20020
+wmut gone5 's/V_verdict=worktree-gone; \[ "\$active" -eq 0 \] || V_verdict=ok/V_verdict=worktree-gone/' gone 20
 
 if [ "$fail" -eq 0 ]; then
     echo "check-agent-watchdog: ok (all checks passed)"

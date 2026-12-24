@@ -42,6 +42,9 @@ missing, say which in `Coverage:` and review what you can.
    fresh shell, so `$S` does not survive into a second one): `S=$(mktemp
    -d) && git archive HEAD | tar -x -C "${S:?}" && git diff <base>...HEAD --
    <file> | patch -R -p1 -d "${S:?}" && (cd "${S:?}" && /bin/bash tests/<check>.sh)`.
+   For a card of `kind: fix`, read its newest list of sister places in the main checkout
+   (`.claude/.pr-checks/reviews/*-places.tsv`): is its search too narrow to find
+   the same fault elsewhere? Run a wider one; a place it missed is a finding.
 4. **Prove.** Run the repo's test command on the head checkout when it is
    cheap; run the exact reproduction for each candidate finding; quote
    the output. What you cannot run, trace `file:line` to `file:line`.

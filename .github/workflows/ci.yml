@@ -18,7 +18,9 @@ concurrency:
 jobs:
   macos:
     runs-on: macos-latest
-    timeout-minutes: 25
+    # This limit and the linux job's must cover the longest single check: a job that runs into its limit is
+    # cancelled, and the version cannot be published.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -43,7 +45,7 @@ jobs:
 
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

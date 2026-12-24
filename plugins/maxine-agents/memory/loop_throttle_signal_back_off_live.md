@@ -14,6 +14,6 @@ When the harness returns repeated throttle/overload responses mid-session — us
 4. **On a transient server-side overload specifically** (not a usage cap): a short pause then retry is reasonable — but don't *increase* concurrency into it.
 5. **Don't burn budget on speculation while throttled.** This is exactly when expensive verification cycles and one-change-at-a-time discipline matter most — each retry into a throttle is wasted spend.
 
-**Why:** observed in a consumer repo — a retrospective transcript scan found hundreds of throttle/overload events across a heavy work window, detected only after the fact (no hook can see API-level throttling live; it only shows up in the model's own responses). That means there is no automated brake — the only lever is the model noticing the signal and changing posture in the moment.
+**Why:** observed in a consumer repo — a retrospective transcript scan found hundreds of throttle/overload events across a heavy work window, detected only after the fact. The Stop hook now reads the session's record and prints a line that says to back off, but only at the end of a turn. Within a turn it is still the model that has to notice the signal and change posture in the moment.
 
 **How to apply:** this is the *live, in-flight* reaction, complementary to a pre-flight quota-aware batching rule (see that lesson) — that one sets expectations before a batch starts; this one is the moment throttle responses start landing, decrease spend now rather than continuing to fire at a static ceiling.

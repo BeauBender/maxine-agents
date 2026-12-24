@@ -1,6 +1,6 @@
 ---
-description: Groom the backlog like a real team - deterministic probes find duplicate cards, stale cards, and spec gaps; this command applies the judgment (dedupe with cross-links, re-triage or close stale work, upgrade thin cards toward spec-driven acceptance criteria aligned with the architecture). Runs on the groom cadence from the loop's step-1 checks, or on demand.
-argument-hint: "[probe: dupes|stale|spec-gaps — omit to run all three]"
+description: Groom the backlog like a real team - deterministic probes find duplicate cards, stale cards, spec gaps, and follow-ups nothing will start; this command applies the judgment (dedupe with cross-links, re-triage or close stale work, upgrade thin cards toward spec-driven acceptance criteria aligned with the architecture). Runs on the groom cadence from the loop's step-1 checks, or on demand.
+argument-hint: "[probe: dupes|stale|spec-gaps|moved — omit to run all four]"
 ---
 
 **Precondition:** if the repo has no `.claude/maxine-agents.json`, stop and tell the user to run `/maxine-agents:init`; do not write anything.
@@ -24,8 +24,15 @@ Lines: `DUPE? <a> <b> <normalized-title>` (same normalizer as the
 promotion dedup guard), `STALE <id> <age>d` (untouched ≥
 `team.cardStaleDays`, activity-based), `GAP <id> no-acceptance` /
 `GAP <id> dead-anchor:<path>` / `GAP <id> bad-anchor:<path>` /
-`GAP <id> no-anchor-path`. Empty output → report "backlog clean",
-record the cadence, stop.
+`GAP <id> no-anchor-path`, `MOVED <id> <age>d from <card> start=<what>`
+(an open ticket that the criteria of a closed card, in issues mode one
+labelled `state:done`, name as `moved to #N` or `moved to #N, #M and #O`;
+no other spelling is read), with `FORGOTTEN` at the end when it is over 14
+days old, unclaimed and nothing will start it. A `MOVED` line without
+`FORGOTTEN` needs no action, and `MOVED-CUT` only says how far back that
+probe read. No output, or only lines of these two kinds → report "backlog
+clean", record the cadence, stop; not when stderr says that something could
+not be read.
 
 ## 2. Dedupe (judgment per DUPE? pair)
 
@@ -47,6 +54,12 @@ Read the card. Decide one of, and say which in a comment:
   with a superseded note (files).
 - **Right idea, wrong shape** — rewrite per step 4 (a rewrite is
   activity; the clock resets itself).
+
+A `FORGOTTEN` line: do the ticket or queue it, or close it with the reason. If it
+waits, write for what where the loop reads it: `depends_on:`, or a `gate:` of
+`not-before:<ISO time>` (a date) or `check:<script>` (a count). An id printed
+as `#N` is not a card yet: look at it as a new issue first, and never start
+work from this line.
 
 ## 4. Spec upgrades (judgment per GAP line)
 

@@ -2,7 +2,7 @@
 # (no mktime, systime, gensub, ARGIND or whole-array delete); times are UTC epoch seconds from the civil-from-days
 # algorithm below. Inputs are classified by FILENAME against -v f_vsm (merged .vsm.jsonl), f_spend (merged
 # .model-spend.jsonl), f_issues (TSV: id created closed done epic kindlabels typeword), f_kmap (TSV: kindlabels typeword idclass kind)
-# and f_idkind (TSV: id kind; wins over f_kmap). A closed Issue not done leaves scope on its close date. f_drift: see drift().
+# and f_idkind (TSV: id kind; wins over f_kmap). f_loop (.loop-telemetry.jsonl): see idle(). A closed Issue not done leaves scope on its close date. f_drift: see drift().
 # -v now=<ISO>, days=<N|"">, epic=<slug|"">, card_filter=<id|"">, run=<0|1>, issues=<fetched|skipped|unavailable|files>.
 # Output: sections introduced by a "## <name>" line, tab-separated rows under it.
 # A stage time is the vsm phase residence when one exists, else the spend rows' duration_ms; a stage start is the
@@ -127,9 +127,14 @@ function state_at(c, e) {
     }
     ts = jstr($0, "ts"); ep = iso2ep(ts)
     if (ep < 0) next
+    if (FILENAME == f_loop) {
+        if (jstr($0, "event") == "pull_mode") { n_mode++; mode_ep[n_mode] = ep; mode_on[n_mode] = jstr($0, "value") }
+        next
+    }
     c = jstr($0, "card")
     if (c != "" && c !~ /^[A-Za-z0-9._-]+$/) next
     if (FILENAME == f_vsm) {
+        if (!vsm_from || ep < vsm_from) vsm_from = ep
         ph = jstr($0, "phase"); ev = jstr($0, "event")
         if (ph == "swarm_target") {
             sq = jnum($0, "seq"); if (sq == "") sq = 0
@@ -151,6 +156,7 @@ function state_at(c, e) {
             if (ph == "spawn") min_set(spawn_ep, c, ep)
             if (ph == "rework") { nrw[c]++; rw_ep[c, nrw[c]] = ep }
             if (ph == "merged") min_set(merged_ep, c, ep)
+            if (ph == "released") rel_ep[c] = ep
             if (ph == "gate_start" && !(c in gs1)) gs1[c] = ep
             if ((ph == "ci_pass" || ph == "gate_fail") && (c in gs1) && !(c in ge1)) ge1[c] = ep
             if (ph == "ci_pass") ci_pass[c] = ep
@@ -326,11 +332,12 @@ END {
         if ((c in ci_pass) && (c in done_at) && done_at[c] >= ci_pass[c]) emit(c, "post-gate", ci_pass[c], done_at[c] - ci_pass[c], "")
     }
 
+    if (card_filter == "") idle()
     print "agg\tstage\tcards\tmedian_s\tp90_s"
     nm = 0
     names[++nm] = "wait"; names[++nm] = "implement"
     for (r = 1; r <= maxr; r++) { names[++nm] = "review#" r; names[++nm] = "rework#" r }
-    names[++nm] = "queue"; names[++nm] = "gate"; names[++nm] = "post-gate"
+    names[++nm] = "queue"; names[++nm] = "gate"; names[++nm] = "post-gate"; names[++nm] = "idle"
     for (j = 1; j <= nm; j++) {
         s = names[j]; cnt = agg_n[s] + 0
         if (cnt == 0) continue
@@ -342,6 +349,69 @@ END {
 }
 
 function has_issue(c) { return (c in iss) }
+
+# idle(): the "idle" rows, one per stretch of time in which the loop did nothing, by the pull_mode events of this machine
+# and the lanes of every card, whatever the scope: "off" (pull mode off), "on" (on, and no lane running) or "unknown"
+# (before the first event; or on, and before the lanes' log begins, or while a lane whose end is in no log may still run).
+# A lane runs from the pull or the first work to done, a closed Issue, a release or a move back to the backlog. Only off
+# and on count in the stage's figures.
+function idle(   i, j, k, c, s, e, x, y, from, nb, bound, st) {
+    from = (since >= 0) ? since : now_ep
+    if (since < 0) {
+        for (c in first_ep) if (first_ep[c] < from) from = first_ep[c]
+        if (n_mode && mode_ep[1] < from) from = mode_ep[1]
+    }
+    for (k = 1; k <= n; k++) {
+        c = ids[k]
+        if (c in pull_at) s = pull_at[c]
+        else if (impl_start[c] > 0) s = impl_start[c]
+        else if (c in mq_ep) s = mq_ep[c]
+        else continue
+        nl++; l_from[nl] = s; l_open[nl] = 0
+        if (c in done_at) l_to[nl] = done_at[c]
+        else if (c in gone_at) l_to[nl] = gone_at[c]
+        else {
+            l_to[nl] = last_ep[c]
+            l_open[nl] = !(cur_phase[c] == "backlog" || cur_phase[c] == "staged" || ((c in rel_ep) && rel_ep[c] >= last_ep[c]))
+        }
+    }
+    print "idle\tstart\tseconds\tstate"
+    stretch(from, (n_mode && mode_ep[1] < now_ep) ? mode_ep[1] : now_ep, "unknown")
+    for (i = 1; i <= n_mode; i++) {
+        x = (mode_ep[i] > from) ? mode_ep[i] : from
+        y = (i < n_mode && mode_ep[i + 1] < now_ep) ? mode_ep[i + 1] : now_ep
+        if (y <= x) continue
+        if (mode_on[i] != "on") { stretch(x, y, (mode_on[i] == "off") ? "off" : "unknown"); continue }
+        nb = 0; bound[++nb] = x; bound[++nb] = y
+        if (vsm_from > x && vsm_from < y) bound[++nb] = vsm_from
+        for (j = 1; j <= nl; j++) {
+            if (l_from[j] > x && l_from[j] < y) bound[++nb] = l_from[j]
+            if (l_to[j] > x && l_to[j] < y) bound[++nb] = l_to[j]
+        }
+        isort(bound, nb)
+        for (k = 1; k < nb; k++) {
+            s = bound[k]; e = bound[k + 1]; st = (vsm_from && s >= vsm_from) ? "on" : "unknown"
+            if (e <= s) continue
+            for (j = 1; j <= nl; j++) {
+                if (l_from[j] <= s && l_to[j] >= e) { st = "busy"; break }
+                if (l_open[j] && l_to[j] <= s) st = "unknown"
+            }
+            stretch(s, e, st)
+        }
+    }
+    stretch(now_ep, now_ep + 1, "busy")
+}
+
+# stretch(<from>, <to>, <state>): joins it to the one before when nothing changed; a finished one that is not busy is a row.
+function stretch(s, e, st) {
+    if (e <= s) return
+    if (st == s_st && s == s_to) { s_to = e; return }
+    if (s_st != "" && s_st != "busy") {
+        printf "idle\t%s\t%d\t%s\n", ep2iso(s_from), s_to - s_from, s_st
+        if (s_st != "unknown") agg_v["idle", ++agg_n["idle"]] = s_to - s_from
+    }
+    s_from = s; s_to = e; s_st = st
+}
 
 # drift(): the "## drift" section, rows <what> <1 = an alarm that is due> <text>, from f_drift (TSV: id created closed found-in
 # door fix; a row with an id only is a card that was asked for and is not on the tracker). Days are steps of 24 hours back

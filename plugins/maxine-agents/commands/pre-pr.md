@@ -75,14 +75,10 @@ again before continuing (the stamp refreshes automatically).
 3. Review the branch's full commit history vs `main` (`git log
    main..HEAD`, `git diff main...HEAD`) so the PR body reflects everything
    in scope, not just the last commit.
-4. Create the PR. `<origin-slug>` is this repo's origin `owner/repo`
-   (`git remote get-url origin`); on a fork bare `gh` resolves the PARENT, so pin it
-   with `-R` (#211):
+4. Write the PR's text to `<text-file>`, outside the repo, and read the advice on it. It never
+   refuses: split the change, or answer in the text (`Size: <why it is one change>`).
    ```bash
-   # LOOP203: --base is `stack-pr.sh plan <ID>`'s `base` line (a stacked parent's branch, or the
-   # default branch); a stacked PR is then linked: stack-pr.sh link <pr> <parent-pr>
-   # (a stacked child's PR title and body must not use the bare word "create" (the gate then checks it against the default branch, LOOP203): write the body to a file and pass --body-file)
-   gh pr create -R <origin-slug> --base "<base>" --title "<short title under 70 chars>" --body "$(cat <<'EOF'
+   cat > "<text-file>" <<'EOF'
    ## Summary
    <1-3 bullet points summarizing the changes>
 
@@ -94,11 +90,20 @@ again before continuing (the stamp refreshes automatically).
    ## Test plan
    <bulleted checklist of how to verify the changes>
    EOF
-   )"
+   "${CLAUDE_PLUGIN_ROOT}/scripts/pr-advice.sh" "<text-file>"   # a stacked card: --base refs/remotes/origin/<parent-branch>
+   ```
+5. Create the PR. `<origin-slug>` is this repo's origin `owner/repo`
+   (`git remote get-url origin`); on a fork bare `gh` resolves the PARENT, so pin it
+   with `-R` (#211). For a stacked child, neither the PR's title nor a comment in the command may say the
+   bare word "create": the gate would then check it against the default branch (LOOP203).
+   ```bash
+   # LOOP203: --base is `stack-pr.sh plan <ID>`'s `base` line (a stacked parent's branch, or the
+   # default branch); a stacked PR is then linked: stack-pr.sh link <pr> <parent-pr>
+   gh pr create -R <origin-slug> --base "<base>" --title "<short title under 70 chars>" --body-file "<text-file>"
    pr_number=$("${CLAUDE_PLUGIN_ROOT}/scripts/pr-read.sh" branch <origin-slug> "$(git branch --show-current)" .number)   # REST (LOOP210); the branch is named
    "${CLAUDE_PLUGIN_ROOT}/scripts/access-apply.sh" lock "$pr_number" <origin-slug>   # LOOP118: no-op unless access.lockConversations
    ```
-5. The PreToolUse `check-pre-pr` hook independently validates the
+6. The PreToolUse `check-pre-pr` hook independently validates the
    tests-green stamp (and, if this repo configures `gate.lint`, runs that
    too) before letting `gh pr create` through — Step 1 already satisfied
    it, so this should pass silently. If it blocks anyway, the stamp is

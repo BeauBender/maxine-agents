@@ -233,7 +233,7 @@ ghbin="$tmp/ghbin"; mkdir -p "$ghbin"
 # exit 9). The commit's check-runs / status REST reads answer GH_STUB_CHECKS ("<bucket> <name>" lines) / GH_STUB_RC (non-zero: the read is cut after the check runs). `api repos/<o>/<r>/pulls[/<n>]` is the shared REST stub
 # (tests/lib/fake-gh-rest.sh) over ONE PR this wrapper builds from the env the older stub took: GH_STUB_OID is its
 # head sha, GH_STUB_STATE its state (MERGED, CLOSED, else open; a branch/list lookup finds it only when STATE is
-# non-empty), GH_STUB_FLAKY a file whose existence fails the next single-PR read once, GH_STUB_LOG the argv log.
+# non-empty; GH_STUB_SECOND non-empty: a second PR with the same head), GH_STUB_FLAKY a file whose existence fails the next single-PR read once, GH_STUB_LOG the argv log.
 make_ghstub() {
     cat > "$ghbin/gh" <<'STUB'
 #!/bin/bash
@@ -256,9 +256,9 @@ case "$epp" in
         # non-zero GH_STUB_RC is a read that was cut after them (the status read fails)
         cf="${GH_STUB_DIR}/checkruns.$$.json"
         case "$epp" in
-            */check-runs) printf '%s' "${GH_STUB_CHECKS-}" | jq -R -s -c '[split("\n")[] | select(length > 0) | {b: split(" ")[0], n: (split(" ")[1:] | join(" "))}
+            */check-runs) if [ -n "${GH_STUB_RUNS-}" ]; then jq -c .check_runs "$GH_STUB_RUNS" > "$cf"; else printf '%s' "${GH_STUB_CHECKS-}" | jq -R -s -c '[split("\n")[] | select(length > 0) | {b: split(" ")[0], n: (split(" ")[1:] | join(" "))}
                 | {name: .n, status: (if .b == "pending" then "in_progress" else "completed" end),
-                   conclusion: (if .b == "pass" then "success" elif .b == "fail" then "failure" elif .b == "cancel" then "cancelled" elif .b == "skipping" then "skipped" else null end)}]' > "$cf" ;;
+                   conclusion: (if .b == "pass" then "success" elif .b == "fail" then "failure" elif .b == "cancel" then "cancelled" elif .b == "skipping" then "skipped" else null end)}]' > "$cf"; fi ;;
             *) echo '[]' > "$cf"; [ "${GH_STUB_RC:-0}" = 0 ] || { rm -f "$cf"; echo "gh: HTTP 502: Bad Gateway (cut)" >&2; exit 1; } ;;
         esac
         case "$epp" in */check-runs) FAKE_GH_CHECKRUNS="$cf" ;; *) FAKE_GH_STATUSES="$cf" ;; esac
@@ -267,6 +267,10 @@ case "$epp" in
         rc=$?
         rm -f "$cf"
         exit "$rc" ;;
+    repos/*/*/actions/runs)
+        # GH_STUB_RUNS: a file with {check_runs, workflow_runs} of the head
+        while [ $# -gt 1 ]; do [ "$1" = --jq ] && q="$2"; shift; done
+        exec jq -r "$q" "$GH_STUB_RUNS" ;;
 esac
 st=open; mat=null; hd=lane; ow=o; n=1; want=1
 case "${GH_STUB_STATE-}" in MERGED) st=closed; mat='"2026-10-20T00:00:00Z"' ;; CLOSED) st=closed ;; esac
@@ -284,7 +288,8 @@ if [ "$want" = 1 ]; then
     jq -n -c --argjson n "$n" --arg st "$st" --argjson mat "$mat" --arg hd "$hd" --arg ow "$ow" --arg sha "${GH_STUB_OID-}" \
         '[{number: $n, title: "t", body: null, state: $st, merged_at: $mat, draft: false, html_url: "https://github.com/o/r/pull/1", user: {login: $ow},
            head: {ref: $hd, sha: $sha, user: {login: $ow}, repo: {full_name: "o/r"}}, base: {ref: "main", sha: "base000", repo: {full_name: "o/r"}},
-           created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:00Z", closed_at: null}]' > "$pf"
+           created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:00Z", closed_at: null}]
+         | if env.GH_STUB_SECOND then . + [.[0] + {number: 2, base: {ref: "develop", sha: "base001", repo: {full_name: "o/r"}}}] else . end' > "$pf"
 else
     echo '[]' > "$pf"
 fi
@@ -321,6 +326,15 @@ rc_is "E9 gh unavailable (require) -> exit 2" "$rc" 2
 split_begin; out=$(run_hook "$(mcmd)" MAXINE_AGENTS_MERGE_CICHECKS=wait); rc=$?; split_end
 rc_is "E10 gh unavailable (wait) -> allowed" "$rc" 0
 adv_json "E10 one-line notice is additionalContext JSON on stdout" "[guard-risk-tier] notice: CI status could not be read" "$out" "$err"
+# two runs of one check on the head: the newest decides, unless the older one can belong to another pull request
+jq -n '{check_runs: [{id: 100, n: 1, c: "cancelled", t: "2026-12-04T10:00:00Z"}, {id: 200, n: 2, c: "success", t: "2026-12-04T10:05:00Z"}]}
+    | .workflow_runs = [.check_runs[] | {id: (5000 + .n), check_suite_id: .n, run_number: .n, workflow_id: 7, event: "pull_request", head_branch: "lane", head_repository: {full_name: "o/r"}}]
+    | .check_runs |= map({id, name: "verdicts", status: "completed", conclusion: .c, started_at: .t, app: {id: 15368}, check_suite: {id: .n},
+        details_url: "https://github.com/o/r/actions/runs/\(5000 + .n)/job/\(.id)"})' > "${tmp:?}/two-runs.json"
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=require GH_STUB_RUNS="$tmp/two-runs.json" GH_STUB_RC=0); rc=$?
+rc_is "E15 a cancelled run, then a passed one of the same check (require) -> allowed" "$rc" 0
+out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_RUNS="$tmp/two-runs.json" GH_STUB_SECOND=1 GH_STUB_RC=0); rc=$?
+rc_is "E16 the same runs, but the head has a second pull request (wait) -> exit 2" "$rc" 2; check_contains "E16 names the check" "a CI check is failing: verdicts" "$out"
 # LOOP160: rows printed before a cut (rc 124) -- a bad row still blocks; clean partial rows are "unavailable"
 out=$(ci MAXINE_AGENTS_MERGE_CICHECKS=wait GH_STUB_CHECKS=$'fail build\n' GH_STUB_RC=124); rc=$?
 rc_is "E11 failing row before a cut (wait) -> exit 2" "$rc" 2; check_contains "E11 says failing" "merge-ci-failing" "$out"
@@ -1704,6 +1718,325 @@ git -C "$z231" commit -q -m "defaults change" -- plugins/maxine-agents/defaults.
 out=$(zgate MG_LOG="$tmp/z231.log"); rc=$?
 rc_is "X8 (LOOP384) a changed committed defaults.json on the same head: rc 0" "$rc" 0
 rc_is "X8 (LOOP384) ...and the gate ran again" "$(grep -c 'strict ran' "$tmp/z231.log")" 2
+
+# SS. LOOP699: a new head takes over the stamp of a gated commit that has the same files (merge.reuseSameTree).
+# Each row draws its history from commits made of file lists (ss_c): B is the base, "land x" the squash of x on the
+# default branch, P the gated lane commit, M the merge that keeps P's files. A row runs merge-gate.sh on M (does the
+# suite run again?), then the merge guard on a stamp written by hand that names P: both must give the row's answer, with
+# its reason. A mutant leaves one condition out of the shared proof: then both take the stamp over for the row's M.
+so="$tmp/ss-origin.git"; sw="$tmp/ss"; slog="$tmp/ss.log"; spc="$sw/.claude/.pr-checks"
+git init -q --bare "$so"; git init -q "$sw"
+git -C "$sw" config user.email t@example.com; git -C "$sw" config user.name T; git -C "$sw" config commit.gpgsign false
+git -C "$sw" remote add origin "$so"
+mkdir -p "$spc" "$sw/tests"
+ss_cfg() { printf '{"enabled":true,"kanban":{"source":"files"},"gate":{"test":"./g.sh","fastChecks":["check-ff.sh"]}%s}' "$1" > "$sw/.claude/maxine-agents.json"; }
+printf '#!/bin/sh\necho "suite at $(git rev-parse HEAD)" >> "%s"\nexit "${G_RC:-0}"\n' "$slog" > "$sw/g.sh"
+printf '#!/bin/sh\necho "fast at $(git rev-parse HEAD)" >> "%s"\n[ -z "${FF_KILL:-}" ] || kill -KILL "$(cat "$FF_KILL")"\nexit "${FF_RC:-0}"\n' "$slog" > "$sw/tests/check-ff.sh"
+chmod +x "$sw/g.sh"
+printf '.claude/.pr-checks/\n' > "$sw/.gitignore"
+ss_cfg ''
+git -C "$sw" add -A; git -C "$sw" commit -q -m off; git -C "$sw" branch -M main
+ss_off=$(git -C "$sw" rev-parse HEAD)
+ss_cfg ',"merge":{"reuseSameTree":true}'
+git -C "$sw" commit -q -am on
+B=$(git -C "$sw" rev-parse HEAD)
+git -C "$sw" push -q origin main 2>/dev/null; git -C "$sw" fetch -q origin; git -C "$sw" remote set-head origin main
+ss_files=$(git -C "$sw" ls-tree "$B")
+ss_c() { # ss_c <message> "<parents>" [<file>=<content>...]: prints a new commit with the base files and these
+    local msg="$1" par="$2" f t args=""
+    shift 2
+    t=$({ printf '%s\n' "$ss_files"
+        for f in "$@"; do printf '100644 blob %s\t%s\n' "$(printf '%s\n' "${f#*=}" | git -C "$sw" hash-object -w --stdin)" "${f%%=*}"; done; } | git -C "$sw" mktree)
+    for f in $par; do args="$args -p $f"; done
+    # shellcheck disable=SC2086 # the parents are words
+    git -C "$sw" commit-tree "$t" $args -m "$msg"
+}
+ss_main() { git -C "$sw" push -q -f origin "$1:refs/heads/main" 2>/dev/null; }
+ss_fp=""
+ss_stamp() { # ss_stamp <head> <named commit> [suite] [fingerprint]
+    printf '{"sha":"%s","suite":"%s","timestamp":"x","via":"merge-gate.sh","config":"%s"}\n' "$2" "${3:-./g.sh}" "${4:-$ss_fp}" > "$spc/merge-$1.json"
+}
+ss_pl="$plugin_root"
+ss_gate() { local h="$1"; shift; (cd "$sw" && env CLAUDE_PLUGIN_ROOT="$ss_pl" "$@" "$ss_pl/scripts/merge-gate.sh" "$h") 2>&1; }
+ss_guard() { # ss_guard <head> [env...]: the merge of <head>, pinned
+    local h="$1"; shift
+    git -C "$sw" checkout -q -f --detach "$h"
+    payload "gh pr merge --squash --match-head-commit $h" "$sw" | (cd "$sw" && env CLAUDE_PLUGIN_ROOT="$ss_pl" MAXINE_AGENTS_GATE_PRREQUIRES='["tests-green"]' MAXINE_AGENTS_MERGE_CICHECKS=off "$@" "$ss_pl/hooks/guard-risk-tier.sh") 2>&1
+}
+ss_suites() { grep -c "^suite at $1" "$slog" || true; }
+ss_named() { sed -n 's/^{"sha":"\([0-9a-f]*\)".*/\1/p' "$spc/merge-$1.json" 2>/dev/null; }
+ss_try() { # ss_try <M> <P> <D>: ss_s and ss_g are "taken", else what the script and the guard say
+    ss_main "$3"; rm -f "$spc"/merge-*.json; ss_stamp "$2" "$2"; : > "$slog"
+    ss_s=$(ss_gate "$1") || ss_s="failed: $ss_s"
+    if [ "$(ss_suites "$1")" -eq 0 ] && [ "$(ss_named "$1")" = "$2" ]; then ss_s=taken; fi
+    ss_stamp "$1" "$2"
+    ss_g=$(ss_guard "$1") && ss_g=taken
+}
+ss_is() { # ss_is <label> <taken | the reason> <M> <P> <D>
+    ss_try "$3" "$4" "$5"
+    if [ "$2" = taken ]; then
+        [ "$ss_s" = taken ]; report "$1: merge-gate.sh takes the stamp over (${ss_s:0:300})" $?
+        [ "$ss_g" = taken ]; report "$1: the guard accepts it (${ss_g:0:300})" $?
+        return 0
+    fi
+    check_contains "$1: merge-gate.sh says why" "is not taken over: $2; the gate runs" "$ss_s"
+    [ "$(ss_suites "$3")" -eq 1 ] && [ "$(ss_named "$3")" = "$4" ]; report "$1: ...and the suite ran" $?
+    check_contains "$1: the guard refuses a stamp that names P" "$2 [reason=merge-gate-not-taken-over]" "$ss_g"
+}
+ss_mdir="$tmp/ss-plugin"; cp -R "$plugin_root" "$ss_mdir"
+ss_mut() { # ss_mut <name> <sed-expr> <M> <P> <D>: without the condition both take the stamp over
+    sed "$2" "$plugin_root/lib/doc-only.sh" > "$ss_mdir/lib/doc-only.sh"
+    ! cmp -s "$plugin_root/lib/doc-only.sh" "$ss_mdir/lib/doc-only.sh"; report "SS mutant $1: the sed changes the proof" $?
+    ss_pl="$ss_mdir"; ss_try "$3" "$4" "$5"; ss_pl="$plugin_root"
+    [ "$ss_s" = taken ]; report "SS mutant $1: its row goes red in the script (${ss_s:0:300})" $?
+    [ "$ss_g" = taken ]; report "SS mutant $1: its row goes red in the guard (${ss_g:0:300})" $?
+}
+
+# SS1 the card's case: lane b is built on lane a, a lands as a squash, and a merge of the default branch into b
+# conflicts by text. M keeps b's files.
+a=$(ss_c a "$B" f=a x=1); b=$(ss_c b "$a" f=b x=1 y=1)
+sa=$(ss_c "land a" "$B" f=a x=1); m=$(ss_c m "$b $sa" f=b x=1 y=1)
+git -C "$sw" merge-tree --write-tree "$sa" "$b" >/dev/null 2>&1; rc_is "SS1 (fixture) git's own merge conflicts" $? 1
+ss_main "$sa"; : > "$slog"
+out=$(ss_gate "$b"); rc=$?
+rc_is "SS1 the full gate passes on P" "$rc" 0
+ss_fp=$(sed -n 's/.*"config":"\([0-9a-f]*\)".*/\1/p' "$spc/merge-$b.json")
+grep -qE '^\{"sha":"'"$b"'","suite":"\./g\.sh","timestamp":"[^"]*","via":"merge-gate\.sh","config":"[0-9a-f]{40}"\}$' "$spc/merge-$b.json"; report "SS1 a real run's stamp keeps its five fields" $?
+out=$(ss_gate "$m"); rc=$?
+rc_is "SS1 M passes" "$rc" 0
+rc_is "SS1 ...without the suite" "$(ss_suites "$m")" 0
+rc_is "SS1 ...with the fast checks run at M" "$(grep -c "^fast at $m" "$slog")" 1
+check_contains "SS1 ...it names the run it relies on" "${m:0:7} takes over the stamp of ${b:0:7}" "$out"
+[ "$(ss_named "$m")" = "$b" ]; report "SS1 ...and M's stamp names P" $?
+out=$(ss_guard "$m"); rc=$?
+rc_is "SS1 the guard accepts it" "$rc" 0
+
+# SS2 two lanes land one after the other: the stamp taken over by the first head is no source for the second
+c=$(ss_c c "$b" f=b x=1 y=1 z=1); m1=$(ss_c m1 "$c $sa" f=b x=1 y=1 z=1)
+sb=$(ss_c "land b" "$sa" f=b x=1 y=1); m2=$(ss_c m2 "$m1 $sb" f=b x=1 y=1 z=1)
+rm -f "$spc"/merge-*.json; ss_stamp "$c" "$c"; : > "$slog"
+out=$(ss_gate "$m1"); [ "$(ss_named "$m1")" = "$c" ]; report "SS2 the first head takes P's stamp over ($out)" $?
+ss_main "$sb"; out=$(ss_gate "$m2")
+[ "$(ss_suites "")" -eq 0 ] && [ "$(ss_named "$m2")" = "$c" ]; report "SS2 the second head's stamp names P, not the first head ($out)" $?
+out=$(ss_guard "$m2"); rc=$?
+rc_is "SS2 the guard accepts it" "$rc" 0
+rm -f "$spc/merge-$c.json"; : > "$slog"
+out=$(ss_guard "$m2")
+check_contains "SS2 P's own stamp is gone: the guard refuses" "the stamp of ${c:0:7}, the commit the full gate ran on, is gone [reason=merge-gate-not-taken-over]" "$out"
+out=$(ss_gate "$m2"); rc_is "SS2 ...and merge-gate.sh runs the suite" "$(ss_suites "$m2")" 1
+
+# SS3 the fast checks decide at M
+rm -f "$spc"/merge-*.json; ss_stamp "$b" "$b"; ss_main "$sa"
+out=$(ss_gate "$m" FF_RC=3); rc=$?
+rc_is "SS3 a red fast check at M fails the gate" "$rc" 3
+[ ! -e "$spc/merge-$m.json" ]; report "SS3 ...and M gets no stamp" $?
+# ...and an older stamp of M does not outlive a run at M that is not green: the guard would accept M on it
+ss_other=0123456789012345678901234567890123456789
+ss_red() { # ss_red <plugin>: ss_r says for each run what the guard then finds, "gone" or "kept"
+    local k rc; ss_pl="$1"; ss_r=""; ss_main "$sa"
+    for k in fast suite config killed; do
+        rm -f "$spc"/merge-*.json; ss_stamp "$b" "$b"
+        case "$k" in
+            (fast) ss_stamp "$m" "$b"; ss_gate "$m" FF_RC=3 ;;
+            (suite) ss_stamp "$m" "$b"; rm -f "$spc/merge-$b.json"; ss_gate "$m" G_RC=3 ;;
+            (config) ss_stamp "$m" "$m" "" "$ss_other"; ss_gate "$m" FF_RC=3 ;;
+            # the fast check kills merge-gate.sh, whose process id the file holds
+            (killed) ss_stamp "$m" "$m" "" "$ss_other"
+                (cd "$sw" && env CLAUDE_PLUGIN_ROOT="$ss_pl" TMPDIR="$tmp" FF_KILL="$tmp/ss-pid" sh -c 'echo $$ > "$FF_KILL"; exec "$0" "$1"' "$ss_pl/scripts/merge-gate.sh" "$m") ;;
+        esac >/dev/null 2>&1
+        rc=$?
+        ss_stamp "$b" "$b"; out=$(ss_guard "$m") && out=kept
+        case "$out" in (*"[reason=merge-gate-missing]"*) out=gone ;; esac
+        ss_r="$ss_r$k $rc ${out:0:200}, "
+    done
+    ss_pl="$plugin_root"
+}
+ss_red "$plugin_root"
+[ "$ss_r" = "fast 3 gone, suite 3 gone, config 3 gone, killed 137 gone, " ]
+report "SS3 a red fast check, a red suite, a red run after a stamp of another config, a killed run: M's older stamp is gone ($ss_r)" $?
+rm -f "$spc"/merge-*.json; mkdir "$spc/merge-$m.json"; : > "$slog"
+out=$(ss_gate "$m"); rc=$?; rmdir "$spc/merge-$m.json"
+rc_is "SS3 an older stamp that cannot be removed stops the gate" "$rc" 64
+check_contains "SS3 ...with its reason" "cannot remove the older stamp of ${m:0:7}" "$out"
+[ ! -s "$slog" ]; report "SS3 ...before anything runs" $?
+
+# SS4 the setting: off, nothing changes; only the default branch's committed config turns it on
+off_p=$(ss_c "the lane turns it on" "$ss_off" f=a); off_m=$(ss_c "nothing new" "$off_p" f=a)
+ss_off_try() { # ss_off_try <plugin>: ss_n suites ran at off_m, out what merge-gate.sh said, ss_g the guard
+    ss_pl="$1"; rm -f "$spc"/merge-*.json; : > "$slog"
+    out=$(ss_gate "$off_p"); out=$(ss_gate "$off_m"); ss_n=$(ss_suites "$off_m")
+    cp "$spc/merge-$off_p.json" "$spc/merge-$off_m.json"
+    ss_g=$(ss_guard "$off_m") && ss_g=taken
+    ss_pl="$plugin_root"
+}
+git -C "$sw" checkout -q -f --detach "$off_m"
+git -C "$sw" update-ref refs/heads/main "$ss_off"; ss_main "$ss_off"
+ss_off_try "$plugin_root"
+rc_is "SS4 on in the lane and its checkout, off on the default branch: the suite runs" "$ss_n" 1
+[ "$out" = "merge-gate: fast check check-ff.sh at ${off_m:0:7}
+merge-gate: running './g.sh' at ${off_m:0:7} in a clean detached worktree
+merge-gate: PASSED -- stamped ${off_m:0:7}" ]; report "SS4 ...with the messages of a gate without the setting ($out)" $?
+check_contains "SS4 ...and the guard answers a stamp of another commit as before" "merge-gate stamp does not match head ${off_m:0:7} [reason=merge-gate-stale]" "$ss_g"
+ss_mon="$tmp/ss-plugin-on"; cp -R "$plugin_root" "$ss_mon"
+for f in scripts/merge-gate.sh hooks/guard-risk-tier.sh; do
+    sed 's/"\$(devloop_committed_config_strict merge.reuseSameTree false)" = "true"/true = true/' "$plugin_root/$f" > "$ss_mon/$f"
+    ! cmp -s "$plugin_root/$f" "$ss_mon/$f"; report "SS mutant setting: the sed changes $f" $?
+done
+ss_off_try "$ss_mon"
+rc_is "SS mutant setting: SS4 goes red in the script" "$ss_n" 0
+[ "$ss_g" = taken ]; report "SS mutant setting: SS4 goes red in the guard ($ss_g)" $?
+git -C "$sw" update-ref refs/heads/main "$B"
+sed '/GUARD:st-withdraw$/d' "$plugin_root/scripts/merge-gate.sh" > "$ss_mdir/scripts/merge-gate.sh"
+ss_red "$ss_mdir"; cp "$plugin_root/scripts/merge-gate.sh" "$ss_mdir/scripts/merge-gate.sh"
+[ "$ss_r" = "fast 3 kept, suite 3 kept, config 3 kept, killed 137 kept, " ]; report "SS mutant withdraw: every run of SS3 leaves the older stamp ($ss_r)" $?
+
+# SS5 P and its stamp, judged by the guard on a stamp written by hand (merge-gate.sh picks only stamps it can use)
+ss_p() { # ss_p <label> <reason> <mutant sed> <M> <named commit> <D> [suite] [fingerprint] [sha in P's own stamp]
+    ss_main "$6"; rm -f "$spc"/merge-*.json; ss_stamp "$5" "${9:-$5}" "${7:-}" "${8:-}"; ss_stamp "$4" "$5"
+    out=$(ss_guard "$4"); check_contains "$1: the guard refuses" "$2 [reason=merge-gate-not-taken-over]" "$out"
+    sed "$3" "$plugin_root/lib/doc-only.sh" > "$ss_mdir/lib/doc-only.sh"
+    ss_pl="$ss_mdir"; out=$(ss_guard "$4"); rc=$?; ss_pl="$plugin_root"
+    rc_is "$1: without the condition the guard lets it through" "$rc" 0
+}
+b2=$(ss_c "b again" "$a" f=b x=1 y=1); other=$(ss_c "m with files of the lane's past" "$b $sa" f=a x=1)
+ss_p "SS5 P's stamp was itself taken over" "the stamp of ${b:0:7} was itself taken over" '/GUARD:st-own$/d' "$m" "$b" "$sa" "" "" "$a"
+ss_p "SS5 P was gated with another suite" "${b:0:7} was gated with another suite or config" '/GUARD:st-config$/d' "$m" "$b" "$sa" other
+ss_p "SS5 P was gated under another config" "${b:0:7} was gated with another suite or config" '/GUARD:st-config$/d' "$m" "$b" "$sa" "" 0123456789012345678901234567890123456789
+ss_p "SS5 P has other files" "the head does not have the files of ${b:0:7}" '/GUARD:st-tree$/d' "$other" "$b" "$sa"
+ss_p "SS5 P is no ancestor" "${b2:0:7} is not in the history of the head" '/GUARD:st-anc$/d; /GUARD:st-built$/d' "$m" "$b2" "$sa"
+ss_main "$sa"; rm -f "$spc"/merge-*.json; ss_stamp "$m" main
+out=$(ss_guard "$m"); check_contains "SS5 a stamp that names no commit: the guard refuses" "the stamp names no commit [reason=merge-gate-not-taken-over]" "$out"
+rm -f "$spc"/merge-*.json; ss_stamp "$b" "$b" "" 0123456789012345678901234567890123456789; : > "$slog"
+out=$(ss_gate "$m"); rc_is "SS5 P gated under another config: merge-gate.sh runs the suite" "$(ss_suites "$m")" 1
+
+# SS6 the default branch moves between the stamp and the merge: what landed is not undone, whether or not
+# merge.requires has main-current
+sq=$(ss_c "land another lane" "$sa" f=a x=1 q=1); ss_main "$sq"; ss_main "$sa"
+ss_moved() { # ss_moved <plugin> <merge.requires>: M's stamp was taken over, then the remote moved (not fetched here)
+    ss_main "$sa"; rm -f "$spc"/merge-*.json; ss_stamp "$b" "$b"; ss_stamp "$m" "$b"
+    git -C "$so" update-ref refs/heads/main "$sq"
+    ss_pl="$1"; out=$(ss_guard "$m" MAXINE_AGENTS_MERGE_REQUIRES="$2"); rc=$?; ss_pl="$plugin_root"
+}
+ss_moved "$plugin_root" '["main-current","merge-gate"]'
+check_contains "SS6 main-current sees it" "[reason=merge-behind-main]" "$out"
+ss_moved "$plugin_root" '["merge-gate"]'
+check_contains "SS6 without main-current the merge-gate leg fetches and sees it" "the head does not hold the tip of the default branch [reason=merge-gate-not-taken-over]" "$out"
+sed '/GUARD:st-fetch$/d' "$plugin_root/hooks/guard-risk-tier.sh" > "$ss_mon/hooks/guard-risk-tier.sh"
+ss_moved "$ss_mon" '["merge-gate"]'; rc_is "SS mutant fetch: SS6 goes red in the guard" "$rc" 0
+mv "$so" "$so.away"; ss_stamp "$m" "$b"; out=$(ss_guard "$m" MAXINE_AGENTS_MERGE_REQUIRES='["merge-gate"]'); mv "$so.away" "$so"
+check_contains "SS6 a fetch that fails is a refusal" "[reason=merge-fetch-failed]" "$out"
+s7=$(ss_c "an empty commit on a" "$sa" f=a x=1)
+ss_is "SS6 the head does not hold the tip" "the head does not hold the tip of the default branch" "$m" "$b" "$s7"
+ss_mut tip '/GUARD:st-tip$/d' "$m" "$b" "$s7"
+
+# SS7 M drops something that landed
+had="the default branch holds something the lane never had"
+back="since ${B:0:7} the default branch held something that the lane did not have by then, or took back something that the lane still has"
+mq=$(ss_c mq "$b $sq" f=b x=1 y=1)
+ss_is "SS7 another lane landed too" "$had" "$mq" "$b" "$sq"
+sz=$(ss_c "land another change of f" "$sa" f=z x=1); mz=$(ss_c mz "$b $sz" f=b x=1 y=1)
+ss_is "SS7 ...which changed a file of this lane" "$had" "$mz" "$b" "$sz"
+ss_mut lane 's/^    \[ -n "\$q" \] || .*GUARD:st-q$/    q=${q:-$b}/; /GUARD:st-new$/d' "$mz" "$b" "$sz"
+ra=$(ss_c "revert a" "$sa"); mr=$(ss_c mr "$b $ra" f=b x=1 y=1)
+ss_is "SS7 a landed and was reverted" "$back" "$mr" "$b" "$ra"
+ss_mut reverted '/GUARD:st-new$/d' "$mr" "$b" "$ra"
+a1=$(ss_c a1 "$B" f=a); a2=$(ss_c a2 "$a1" f=a x=1); bb=$(ss_c bb "$a2" f=b x=1 y=1)
+s2=$(ss_c "land a2" "$B" f=a x=1); rp=$(ss_c "revert a part of it" "$s2" f=a); mp=$(ss_c mp "$bb $rp" f=b x=1 y=1)
+ss_is "SS7 a part of it was reverted" "$back" "$mp" "$bb" "$rp"
+# the lane below landed with another change beside it, so no commit of the default branch has a later state of the lane
+n1=$(ss_c "land n" "$B" n=1); n2=$(ss_c "land a beside it" "$n1" n=1 f=a x=1); n3=$(ss_c "revert a" "$n2" n=1); n4=$(ss_c "revert n" "$n3")
+mn=$(ss_c mn "$b $n4" f=b x=1 y=1)
+ss_is "SS7 it landed in another form and was reverted" "$back" "$mn" "$b" "$n4"
+ss_mut only-later-states 's/_dl_st_lines all "\$upto" "\$new"/_dl_st_lines none "$after" "$new"/' "$mn" "$b" "$n4"
+rw=$(ss_c "the rewritten branch" "$B" f=a); lq=$(ss_c "lane on the old branch" "$n1" n=1 f=a); lr=$(ss_c "lane b" "$lq" n=1 f=b)
+mw=$(ss_c mw "$lr $rw" n=1 f=b)
+ss_is "SS7 the default branch was rewritten without a commit the lane has" "$had" "$mw" "$lr" "$rw"
+ss_is "SS7 the default branch was reset to before the squash" "the head holds a commit that is neither on the default branch nor built on ${b:0:7}" "$m" "$b" "$B"
+ss_mut built-on '/GUARD:st-built$/d' "$m" "$b" "$B"
+et=$(git -C "$sw" mktree </dev/null); e0=$(git -C "$sw" commit-tree "$et" -m empty)
+ea=$(ss_c ea "$e0" f=a); eb=$(ss_c eb "$ea" f=b); es=$(ss_c "land ea" "$e0" f=a)
+ew=$(git -C "$sw" commit-tree "$et" -p "$es" -m "remove everything"); em=$(ss_c em "$eb $ew" f=b)
+ss_is "SS7 the default branch went back to the empty tree" "since ${e0:0:7} the default branch held something that the lane did not have by then, or took back something that the lane still has" "$em" "$eb" "$ew"
+
+# SS8 the lane itself drops what landed
+r1=$(ss_c "a taken back in the lane" "$a1"); b3=$(ss_c b3 "$r1" f=b y=1); sa1=$(ss_c "land a1" "$B" f=a); m3=$(ss_c m3 "$b3 $sa1" f=b y=1)
+ss_is "SS8 a revert inside the lane" "after ${a1:0:7} the lane went back to files it had before" "$m3" "$b3" "$sa1"
+ss_mut lane-back '/GUARD:st-back$/d' "$m3" "$b3" "$sa1"
+b4=$(ss_c b4 "$a" f=b); m4=$(ss_c m4 "$b4 $sa" f=b)
+ss_is "SS8 one file of it taken back" "the head changes a path that ${b4:0:7} had not changed since ${B:0:7}" "$m4" "$b4" "$sa"
+ss_mut paths '/GUARD:st-paths$/d' "$m4" "$b4" "$sa"
+a5=$(ss_c "a, reworked" "$a" f=a x=2); o5=$(ss_c "a5 merged, the lane's files kept" "$b $a5" f=b x=1 y=1); s5=$(ss_c "land a5" "$B" f=a x=2)
+m5=$(ss_c m5 "$o5 $s5" f=b x=1 y=1)
+ss_is "SS8 a merge in the lane dropped the rework that landed" "not every commit of the lane after ${a5:0:7} was made on top of it" "$m5" "$o5" "$s5"
+ss_mut on-top '/GUARD:st-top$/d' "$m5" "$o5" "$s5"
+x6=$(ss_c "more" "$b" f=b x=1 y=1 w=1); y6=$(ss_c "revert more" "$x6" f=b x=1 y=1); m6=$(ss_c m6 "$y6 $sa" f=b x=1 y=1)
+ss_is "SS8 a commit after P with files the gate never saw" "the head holds a commit after ${b:0:7} with files the lane never had" "$m6" "$b" "$sa"
+ss_mut extra '/GUARD:st-more$/d' "$m6" "$b" "$sa"
+
+# SS9 histories that keep the proof
+e9=$(ss_c "an empty commit" "$a" f=a x=1); b9=$(ss_c b9 "$e9" f=b x=1 y=1); m9=$(ss_c m9 "$b9 $sa" f=b x=1 y=1)
+ss_is "SS9 two commits of the lane have the files that landed" taken "$m9" "$b9" "$sa"
+a10=$(ss_c "a again, on the revert" "$ra" f=a x=1); b10=$(ss_c b10 "$a10" f=b x=1 y=1); s10=$(ss_c "land a again" "$ra" f=a x=1)
+m10=$(ss_c m10 "$b10 $s10" f=b x=1 y=1)
+ss_is "SS9 a was reverted before the lane began, and landed again" taken "$m10" "$b10" "$s10"
+
+# SS10 a history git cannot vouch for
+u=$(ss_c u "$B" u=1); v=$(ss_c v "$B" v=1); l11=$(ss_c "u and v" "$u $v" u=1 v=1); d11=$(ss_c "v and u" "$v $u" u=1 v=1)
+b11=$(ss_c b11 "$l11" u=1 v=1 y=1); m11=$(ss_c m11 "$b11 $d11" u=1 v=1 y=1)
+ss_is "SS10 several merge bases" "${b11:0:7} and the default branch have no single merge base" "$m11" "$b11" "$d11"
+ss_mut one-base 's/merge-base --all/merge-base/' "$m11" "$b11" "$d11"
+printf '%s\n' "$ss_off" > "$sw/.git/shallow"
+ss_is "SS10 a shallow clone" "the clone is shallow" "$m" "$b" "$sa"
+ss_mut shallow '/GUARD:st-shallow$/d' "$m" "$b" "$sa"
+rm -f "$sw/.git/shallow"
+git -C "$sw" replace "$a" "$(ss_c "not what a was" "$B" f=z x=1)"; git -C "$sw" replace "$sa" "$a"
+ss_is "SS10 a replaced object is not believed" "$had" "$mz" "$b" "$sz"
+ss_mut replaced 's/ --no-replace-objects//' "$mz" "$b" "$sz"
+git -C "$sw" replace -d "$a" "$sa" >/dev/null 2>&1
+mkdir -p "$sw/.git/info"; printf '%s %s\n' "$b" "$sz" > "$sw/.git/info/grafts"
+ss_is "SS10 nor is a graft" "$had" "$mz" "$b" "$sz"
+ss_mut grafts 's/ GIT_GRAFT_FILE=\/dev\/null//' "$mz" "$b" "$sz"
+rm -f "$sw/.git/info/grafts"
+b12=$(ss_c "a base of its own" "$B" k=1); a12=$(ss_c a12 "$b12" k=1 f=a); p12=$(ss_c p12 "$a12" k=1 f=b); s12=$(ss_c "land a12" "$b12" k=1 f=a); m12=$(ss_c m12 "$p12 $s12" k=1 f=b)
+ss_is "SS10 (fixture) the row below without the fault" taken "$m12" "$p12" "$s12"
+t12=$(git -C "$sw" rev-parse "$b12^{tree}"); t12="$sw/.git/objects/${t12:0:2}/${t12:2}"; mv "$t12" "$tmp/ss-tree"
+ss_is "SS10 a tree git cannot read" "git cannot read the history, or a part of it is longer than 1000 commits" "$m12" "$p12" "$s12"
+mv "$tmp/ss-tree" "$t12"
+sed 's/1001/2/; s/n > 1000/n > 1/' "$plugin_root/lib/doc-only.sh" > "$ss_mdir/lib/doc-only.sh"
+ss_pl="$ss_mdir"; ss_is "SS10 a lane longer than the bound (1 commit here)" "git cannot read the history, or a part of it is longer than 1000 commits" "$m" "$b" "$sa"; ss_pl="$plugin_root"
+
+# git as the proof sees it, for the rows below: SS_LATE names a call that runs into its time limit (the box answers 124),
+# as does every call that may fetch into a partial clone; SS_IDS is a sed script on what git prints
+mkdir -p "$tmp/ss-bin"
+printf '#!/bin/sh\ncase " $* " in (*" --no-replace-objects "*) ;; (*) exec "%s" "$@" ;; esac\n[ "${GIT_NO_LAZY_FETCH:-}" = 1 ] || exit 124\n[ -z "${SS_LATE:-}" ] || case " $* " in (*" $SS_LATE "*) exit 124 ;; esac\no=$("%s" "$@"); rc=$?\n[ -z "$o" ] || printf "%%s\\n" "$o" | sed "${SS_IDS:-}"; exit $rc\n' "$(command -v git)" "$(command -v git)" > "$tmp/ss-bin/git"
+chmod +x "$tmp/ss-bin/git"
+ss_main "$sa"
+for f in "--is-shallow-repository" "$b^{tree}" "--is-ancestor $b" "--is-ancestor $sa" "merge-base --all" "--count --ancestry-path"; do
+    rm -f "$spc"/merge-*.json; ss_stamp "$m" "$b"; ss_stamp "$b" "$b"
+    out=$(ss_guard "$m" PATH="$tmp/ss-bin:$PATH" SS_LATE="$f")
+    check_contains "SS10 git runs out of time at $f: the reason says so" "does not cover it: git cannot read the history" "$out"
+done
+# two ids that awk takes for the same number
+ss_ids="s/$(git -C "$sw" rev-parse "$a^{tree}")/0000000000e00000000000000000000000000001/;s/$(git -C "$sw" rev-parse "$sz^{tree}")/0000000000e00000000000000000000000000002/"
+ss_main "$sz"; rm -f "$spc"/merge-*.json; ss_stamp "$mz" "$b"; ss_stamp "$b" "$b"
+out=$(ss_guard "$mz" PATH="$tmp/ss-bin:$PATH" SS_IDS="$ss_ids")
+check_contains "SS10 ids are compared as text" "does not cover it: $had" "$out"
+
+# SS11 what the proof leaves to others, so that nobody takes it for an oversight. The lane was built on the files the
+# default branch has now; a file it then puts back to a version from in between is a change in its own diff, which the
+# review reads and a full run on the same files would not refuse
+a16=$(ss_c a16 "$B" f=1); a17=$(ss_c a17 "$a16" f=2); p17=$(ss_c p17 "$a17" f=1 g=1); s17=$(ss_c "land a17" "$B" f=2); m17=$(ss_c m17 "$p17 $s17" f=1 g=1)
+ss_is "SS11 the lane puts a file back to an earlier version of what landed" taken "$m17" "$p17" "$s17"
+# ...and so is a change it makes again after both had taken it back
+a18=$(ss_c "revert x" "$(ss_c "add x" "$a1" f=a x=1)" f=a); p18=$(ss_c p18 "$a18" f=a x=1 y=1); s18=$(ss_c "revert x" "$(ss_c "land x" "$sa1" f=a x=1)" f=a); m18=$(ss_c m18 "$p18 $s18" f=a x=1 y=1)
+ss_is "SS11 the lane brings back what the default branch reverted" taken "$m18" "$p18" "$s18"
+# a lane that lands under its own id moves the merge base, so x, which b4 took back, is new in the list of changed
+# paths. b4 is contained in the default branch then, and merges on its own stamp
+s19=$(ss_c "land a as a merge commit" "$B $a" f=a x=1); m19=$(ss_c m19 "$b4 $s19" f=b)
+ss_is "SS11 one file taken back, and the lane below landed as a merge commit" taken "$m19" "$b4" "$s19"
+# the rewritten branch still has the files of one of the lane's commits: review-clean refuses a head that carries purged commits
+s20=$(ss_c "the rewritten branch, without x" "$B" f=a); m20=$(ss_c m20 "$bb $s20" f=b x=1 y=1)
+ss_is "SS11 the default branch was rewritten to an earlier state of the lane" taken "$m20" "$bb" "$s20"
 
 if [ "$fail" -eq 0 ]; then echo "check-merge-gate: ok"; exit 0; fi
 echo "check-merge-gate: $fail check(s) FAILED" >&2

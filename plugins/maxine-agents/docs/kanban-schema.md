@@ -195,6 +195,7 @@ scripts/claim-card.sh list                         # every current claim, with h
 scripts/claim-card.sh heartbeat <id>                # refresh this session's own claim's lease clock
 scripts/claim-card.sh adopt <id>                    # take a gone session's claim of this machine token over (LOOP162)
 scripts/claim-card.sh reap [--apply]                # release provably-stale claims (dry-run by default)
+scripts/claim-card.sh guard <id> [<branch>|-] [--adopt]  # may this session work on the card? 0 yes, 19 another session's claim or commit, 14 cannot tell
 ```
 
 ### Lease → heartbeat → reap
@@ -212,8 +213,13 @@ its `[since:]` (the first-claimed time `heartbeat` carries forward) over. `reap`
 lease-expired **and** shows no activity (no matching remote branch, no open
 PR) — conservative by construction; any check failing (e.g. `gh`
 unavailable) leaves the claim alone. `--apply` actually deletes; the
-default is a dry-run. Every applied reap is logged to
+default is a dry-run. Every applied reap, and every `guard --adopt` that went on past something, is logged to
 `.claude/.claim-reap.log`.
+
+`guard` is asked by `kanban.sh move <id> in-progress`, by `merge-queue.sh` and by the loop before it starts an implementer.
+`CLAIM_READ_TIMEOUT` (seconds, default 30) limits each of its reads of the remote, and 12 times that the `adopt` that
+`--adopt` runs; raise it when a slow link ends in exit 14. A head that `--adopt` set aside stays set aside in this clone, also
+when somebody pushes the same commit again.
 
 ### Tombstones (a host that refuses ref deletes)
 

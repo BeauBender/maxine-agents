@@ -630,6 +630,7 @@ r_tool='{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu
 rfakes() { # every reader empty, no state file, no armed marker, no refusal count, an empty transcript
     rm -rf "${rfake:?}"; mkdir -p "${rfake:?}"; : > "$rtx"
     rm -f "${rw:?}/.claude/.pull-mode" "${rw:?}/.git/maxine-agents/pull-mode-armed" "${rw:?}/.claude/.stop-refusals.log"
+    rm -rf "${rw:?}/.git/maxine-agents/stop-state" # and no report the session has read
 }
 rnext() { printf '%s\n' "$@" '# cap=3 active=0 throttle=0 load=ok picked=1 live=0' > "$rfake/swarm-scheduler.next.out"; }
 rowner="$tmp/ready-owner.jsonl" # the owner's message a scope is bound to
@@ -729,7 +730,7 @@ report "cap: one stop_refusal_cap event records the card ids ($(cat "$tmp/ready-
 rfakes; rnext; printf '%s\n' "$r_fb" "$r_tool" > "$rtx"; echo dirty > "$rw/dirty.txt"
 rstop false; rstop true; rstop true; rstop true; rm -f "${rw:?}/dirty.txt"
 rcis "cap: reached with only uncommitted work -> the stop is let through" 0
-has "cap: ... the state is printed first" "uncommitted work in "
+has "cap: ... the state, which the refusals have shown, is one line first" "state (pull-mode=on) unchanged since "
 has "cap: ... and the note names the uncommitted work" "work left behind: uncommitted work (1 path(s))"
 hasnt "cap: ... never 'none found' for a refused stop" "none found"
 

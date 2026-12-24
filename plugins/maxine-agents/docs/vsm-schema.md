@@ -64,8 +64,6 @@ script/command), `model`, `tokens`, `tool_uses`, `rounds`, `pr`, `branch`,
 | `implement` | phase | `kanban.sh move <id> in-progress` | Implementation residence. |
 | `review_start` / `review_end` | phase | `kanban.sh move <id> review` / command prose (`rounds=`, `tokens=`) | Review window; cycles via `rework` marks. |
 | `rework` | mark | command prose | One rework round sent back (`rounds=`). |
-| `test_run` | loop-telemetry event, NOT a vsm mark | `stamp-tests-green.sh` (V2) | A gate/test run finished (`suite=`, `outcome=pass\|fail`, `sha=`). It lands in `.claude/.loop-telemetry.jsonl`, which `vsm-report.sh` joins alongside this stream — so the pass-rate is reported, but do not look for it in `.vsm.jsonl`. |
-| `progress_sync_failed` | loop-telemetry event, NOT a vsm mark | `pr-progress.sh` | A PR progress sync could not finish (`card=`, `pr=`, `why=`: no repository, no progress data, body read or write failed, deadline spent, start marker without an end marker, block missing or stale after merge). It lands in `.claude/.loop-telemetry.jsonl`; the sync never fails its caller. |
 | `pr_open` | mark | command prose / merge-queue | PR opened (`pr=`). |
 | `rebase` / `conflict` | mark | `merge-queue.sh` (S4) | Integration rebase ran / hit conflicts. A rebase onto the pushed head of a lane waiting on CI (`merge.speculationDepth`) carries `on=<card>` (LOOP675). |
 | `merge_queued` | phase | `merge-queue.sh add` (S4) | Waiting in the integration queue. |
@@ -95,6 +93,57 @@ rows instead: the summed `duration_ms` of rows with `outcome` `implement` or
 rows with `outcome` `rework`. A stage with data from neither source prints `-`.
 `model-telemetry.sh spend` accepts only `implement|review|rework|plumbing`.
 
+## Loop-telemetry events
+
+The second stream, `<repo>/.claude/.loop-telemetry.jsonl` (`scripts/loop-telemetry.sh`): machine-local,
+gitignored, 14 days (`LOOP_TELEMETRY_RETAIN_DAYS`; the newest older `pull_mode` row stays, so that the mode at their
+start is known), one `{"ts":...,"event":...}` object per line. No event of this
+table is in `.vsm.jsonl`; `vsm-report.sh` joins the two. `tests/check-loop-telemetry.sh` fails for an event here that
+its writer does not write, and for a writer whose event is not here.
+
+| Event | Writer | Fields and meaning |
+|---|---|---|
+| `test_run` | `stamp-tests-green.sh` | A gate or test run finished (`suite=`, `duration_s=`, `outcome=pass\|fail`, `sha=`). |
+| `coverage` | `stamp-coverage.sh` | A coverage run was stamped (`total=`, `floor=`, `delta=`, `sha=`, `command=`). |
+| `api_throttle` | `check-api-throttle.sh` | One quota or rate-limit answer of the API (`id=`). |
+| `api_unavailable` | `check-api-throttle.sh` | One overload, 5xx or stream error of the API (`id=`). |
+| `background_move` | `check-api-throttle.sh` | The harness moved a running command to the background (`id=`, `kind=time_limit\|message`, `gate=yes\|no\|unknown`: whether the command holds `gate.test`, `gate.merge` or `merge-gate.sh`). |
+| `hook_refusal` | `check-api-throttle.sh` | A hook refused a tool call or a stop (`id=`, `hook=` one of this plugin's hooks or `other`, `class=pr\|merge\|branch\|worktree\|agents\|reviewer\|redact\|pull_mode\|context\|stop\|other`). |
+| `wait_on_user` | `emit-loop-telemetry.sh` | The loop began to wait for the owner (`kind=question\|approval`, `reason=`, `id=`). |
+| `wait_on_user_end` | `check-api-throttle.sh` | The owner answered or turned the call down (`id=` of the start row, `kind=`, `waited_s=`). A start row whose `id` has no end row is a wait that is still open, never one of zero seconds. |
+| `pull_mode` | `pull-mode.sh` | Pull mode was set (`value=on\|off`, `by=`). |
+| `pull_mode_off_refused` | `pull-mode.sh` | An off was refused because work remains (`reason=`). |
+| `pull_mode_unproven_off` | `check-still-actionable.sh` | A stop found an off without proof over an armed on. |
+| `stop_refusal_cap` | `check-still-actionable.sh` | A stop was let through at `pullMode.maxRefusalsPerTurn` (`refusals=`, `cards=`, `lanes=`). |
+| `agent_stall` | `agent-watchdog.sh` | A verdict on a quiet agent (`agent=`, `card=`, `verdict=`, `minutes=`). |
+| `risk_gate` | `guard-risk-tier.sh` | A pull request merge was judged (tier and answer). |
+| `push_guard` | `guard-push-protected.sh` | A push to a protected branch was blocked. |
+| `read_denied` | `context-guard.sh` | A whole read was over the limit (`tool=`, `reason=`, `kb=`, `mode=`); written in advisory mode too. |
+| `read_allowed_ranged` | `context-guard.sh` | A range read of a large file passed (`tool=`, `kb=`). |
+| `card_filed` | `file-card.sh` | A card was filed (`card=`, `origin=`). |
+| `card_door` | `file-card.sh` | The door for review findings answered (`answer=`, `reason=`, `mode=`, `origin=`, `finding=`). |
+| `progress_sync_failed` | `pr-progress.sh` | A PR progress sync could not finish (`card=`, `pr=`, `why=`: no repository, no progress data, body read or write failed, deadline spent, start marker without an end marker, block missing or stale after merge). The sync never fails its caller. |
+| `access_limit` | `access-apply.sh` | An interaction limit was set or renewed (`repo=`, `limit=`, `expires_at=`, `reason=`). |
+
+`screen_locked_block` has no writer in the plugin: a repository's own gate script may write it
+(`loop-telemetry.sh screen-locked-block <suite>`), so a count of zero says nothing. `gate_stall` (`cause=`, `gate=`,
+`elapsed_s=`) comes from another plugin: `lib/with-stall-watchdog.sh` of `swift-gates` writes it when the gate script that
+uses it has loaded `loop-telemetry.sh`.
+
+The rows of `check-api-throttle.sh` are read from the end of a transcript (at most 4 MiB, for at most 5 seconds): the
+session's at every stop, a subagent's when it ends. `ts` is the event's own time, and `id` (the row's uuid or the tool
+call's id in the transcript) is what keeps an event that is read again, or by a second session, from a second row. The
+row holds nothing else of the transcript, and the counts are not proof against a hostile tool, whose answer can imitate
+a refusal or a move. One reader writes at a time; another one that comes meanwhile writes nothing and leaves its events to the
+next stop. What it does not see: an event further back than 4 MiB at the next stop, an agent that ended without its stop
+hook or while another reader was writing (a killed one counts for up to two minutes), an agent whose record takes longer
+than the 5 seconds to read, everything while `probes.apiThrottle` is false, and a `background_move` of a client that sets
+neither `timedOutAfterMs` nor `backgroundedToDeliverMessage: true`.
+
+`<repo>/.claude/.agent-terminations.jsonl` gets one row per ended agent whose worktree is removed (`lib/worktree-sweep.sh`): `agent`, `branch`,
+`commits_ahead`, `dirty_files`, `snapshot`, `head` (the branch's tip, after the snapshot) and `pushed` (`yes`, `no` or
+`unknown`: whether a remote-tracking ref on this machine holds `head`; no network call is made).
+
 ## Swarm targets (LOOP105)
 
 `/maxine-agents:plan` step 3 puts `impact: <kind>=<number>` on each leaf card
@@ -110,5 +159,6 @@ members' recorded tokens, `metric:<name>` = the latest `swarm_actual`. It reads
 
 ## See also
 
+- `${CLAUDE_PLUGIN_ROOT}/scripts/loop-telemetry.sh` — the emitter of the loop-telemetry events.
 - `${CLAUDE_PLUGIN_ROOT}/scripts/vsm.sh` — the emitter (header carries the CLI contract).
 - `${CLAUDE_PLUGIN_ROOT}/docs/kanban-schema.md` — the card/state model these phases track.
