@@ -107,8 +107,9 @@ the fact.
 tree:
 
 - Worktree still alive (`git worktree list` shows it) → `SendMessage`-revive (preserves everything,
-  cheapest, but re-assert the brief as above). Not once the agent is 24 h past its first spawn: the
-  watchdog keeps it `expired` after a nudge, so ack it `took-over` / `abandoned` and spawn fresh (LOOP266).
+  cheapest, but re-assert the brief as above). Not once the agent is 24 h past its first spawn and quiet: a
+  nudge does not end its `expired`, only new activity of the agent does, so ack it `took-over` / `abandoned`
+  and spawn fresh (LOOP266).
 - Worktree reaped but the branch survives → fresh spawn, explicitly briefed to `git fetch` and
   `git reset --hard refs/heads/<b>` (`refs/remotes/origin/<b>` when only the remote has the branch) as its
   first step, then verify `git branch --show-current` matches before doing anything else.

@@ -20,6 +20,7 @@ repo_root=$(cd "$script_dir/.." && pwd)
 hook="$repo_root/plugins/maxine-agents/hooks/check-still-actionable.sh"
 . "$script_dir/lib/hermetic-git.sh"
 . "$repo_root/plugins/maxine-agents/lib/session-id.sh"
+. "$repo_root/plugins/maxine-agents/lib/claims-summary.sh"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-still-claims-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
@@ -111,6 +112,8 @@ mkclaim OLD7 "claim OLD7 by oldhost3/olduser/s7 at $(iso_ago $((6 * DAY))) (leas
 # a claim whose message does not parse is shown, never silently folded away
 mkclaim ODD1 "hand-made claim, no holder or time"
 
+# folded -- what the hook makes of the real list, before it cuts it to three entries
+folded() { devloop_claims_summarize "$(cd "$work" && "$repo_root/plugins/maxine-agents/scripts/claim-card.sh" list 2>/dev/null)" "$reap_cmd"; }
 refs_before=$(git -C "$work" ls-remote origin 'refs/maxine-agents/claim/*' | sort)
 
 out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
@@ -119,9 +122,13 @@ printf '%s\n' "$out" | sed 's/^/  | /'
 
 report "stop with held claims still exits 0 (pull-mode off)" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 check_line "block header kept" "  - held claim(s):" "$out"
+report "the hook shows three entries, then the number of the rest and the command that lists them" "$(printf '%s\n' "$out" | grep -A4 'held claim(s):' | tail -1 \
+    | grep -qxF "      and 5 more: \"$repo_root/plugins/maxine-agents/scripts/claim-card.sh\" list" && echo 0 || echo 1)"
+hook_out="$out"
+out=$(folded)
 # own session: full
 for id in OWN1 OWN2 OWNLEG ODD1; do
-    if printf '%s\n' "$out" | grep -qE "^      $id: "; then
+    if printf '%s\n' "$out" | grep -qE "^$id: "; then
         report "own/unparseable claim $id is listed in full" 0
     else
         report "own/unparseable claim $id is listed in full" 1
@@ -129,21 +136,21 @@ for id in OWN1 OWN2 OWNLEG ODD1; do
 done
 # live holders: one line each
 check_line "live peer with two claims folds to one line" \
-    "      2 claims held by $peer (live)" "$out"
+    "2 claims held by $peer (live)" "$out"
 check_line "live holder with one claim folds to one singular line" \
-    "      1 claim held by solohost/solouser/solosess (live)" "$out"
+    "1 claim held by solohost/solouser/solosess (live)" "$out"
 check_line "same host+user but another sid is a foreign live holder" \
-    "      1 claim held by $host_user/othersess (live)" "$out"
+    "1 claim held by $host_user/othersess (live)" "$out"
 # expired foreign: one line, oldest age, the real reap command
 check_line "seven expired claims fold to one line with the oldest age and the reap command" \
-    "      7 expired claims on other hosts (oldest 5w) -- reap with $reap_cmd" "$out"
+    "7 expired claims on other hosts (oldest 5w) -- reap with $reap_cmd" "$out"
 # foreign ids never listed
 for id in PEER1 PEER2 SOLO1 SIB1 OLD1 OLD2 OLD3 OLD4 OLD5 OLD6 OLD7; do
-    check_absent "foreign claim $id is not listed" "$id" "$out"
+    check_absent "foreign claim $id is not listed" "$id" "$out$hook_out"
 done
-# the whole block is short: header + 4 full rows + 3 live + 1 expired
-block_lines=$(printf '%s\n' "$out" | sed -n '/held claim(s):/,$p' | grep -c .)
-report "block is 9 lines (got $block_lines)" "$([ "$block_lines" -eq 9 ] && echo 0 || echo 1)"
+# all of it is short: 4 full rows + 3 live + 1 expired; the block has a header, 3 of them and the rest's line
+block_lines=$(printf '%s\n' "$out" | grep -c .)/$(printf '%s\n' "$hook_out" | sed -n '/held claim(s):/,$p' | grep -c .)
+report "8 lines, of which the block shows 5 with its header (got $block_lines)" "$([ "$block_lines" = 8/5 ] && echo 0 || echo 1)"
 # reaping is an explicit act, never the hook's
 refs_after=$(git -C "$work" ls-remote origin 'refs/maxine-agents/claim/*' | sort)
 report "the hook releases nothing: every claim ref is still on origin" "$([ "$refs_before" = "$refs_after" ] && echo 0 || echo 1)"
@@ -153,9 +160,9 @@ mkclaim OLD1 "claim OLD1 by oldhost/olduser/s1 at $(iso_ago $((3 * DAY))) (lease
 for id in OLD2 OLD3 OLD4 OLD5 OLD6 OLD7 ODD1 OWN2; do
     rmclaim "$id"
 done
-out=$(printf '{}' | (cd "$work" && "$hook") 2>&1)
+out=$(folded)
 check_line "oldest age in days when under a week" \
-    "      1 expired claim on other hosts (oldest 3d) -- reap with $reap_cmd" "$out"
+    "1 expired claim on other hosts (oldest 3d) -- reap with $reap_cmd" "$out"
 
 # only own claims: no summary lines at all
 for id in OLD1 PEER1 PEER2 SOLO1 SIB1; do

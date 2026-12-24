@@ -1514,7 +1514,7 @@ grep -q 'fetch -q -- upstream +refs/heads/main:refs/remotes/upstream/main' "$mq2
 report "LOOP272: ...the default branch is fetched from upstream into refs/remotes/upstream/main" $?
 grep -q 'push --force-with-lease -- upstream HEAD:refs/heads/lane-272' "$mq272_calls"
 report "LOOP272: ...the lane is pushed to upstream" $?
-grep -Eq '(fetch|push)( -q| --force-with-lease| --delete)* (-- )?origin( |$)' "$mq272_calls" && r=1 || r=0
+grep -Eq '(fetch|push)( -q| --force-with-lease(=[^ ]*)?)* (-- )?origin( |$)' "$mq272_calls" && r=1 || r=0
 report "LOOP272: ...origin is never fetched or pushed" "$r"
 # branch.<lane>.pushRemote names the lane's push remote (a name starting with '-' holds the lane, never reaches git)
 git -C "$work" config "branch.lane-272p.pushRemote" "-oops"
@@ -1726,6 +1726,416 @@ _l670_run
 check_rc "LOOP670 (h): a pre-merge sha on the first read is read again and merges (exit 0)" 0 "$rc"
 [ -f "$work/kanban/done/FIXCH9-x.md" ] && report "LOOP670 (h): ...and ship-finish moved the card to done/" 0 || report "LOOP670 (h): FIXCH9 should be in kanban/done" 1
 rm -f "$origin/hooks/update" "$gh_state/squash-differs" "$gh_state/squash-sha" "$gh_state/squash-read-fail" "$gh_state/squash-extra" "$gh_state/squash-sha-once"
+
+# =============================================================================
+# 19. LOOP704: whose card is it (claim-card.sh guard; its own rows are in tests/check-claim-card.sh). `add` asks about
+# the claim and the branch's head on the remote, process-one asks about both once more directly before the push, and
+# about the claim directly before the merge.
+# Two sessions are two identities given by the environment.
+# =============================================================================
+_l704_as() { # _l704_as <home: a|b> <session id> <merge-queue args...> -- run as that session; sets out and rc
+    local h="$1" s="$2"
+    shift 2
+    out=$(cd "$work" && MAXINE_AGENTS_HOME_DIR="${tmp:?}/l704-home-$h" MAXINE_AGENTS_SESSION_ID="$s" _MAXINE_AGENTS_SESSION_NONCE_CACHE="" \
+        FAKE_GH_STATE_DIR="$gh_state" PATH="${l704_path:-}$gh_bin:$PATH" KANBAN_SOURCE=files \
+        MAXINE_AGENTS_GATE_TEST="${l704_gate:-true}" "$mq" "$@" 2>&1); rc=$?
+}
+_l704_plant() { git -C "$origin" update-ref "refs/maxine-agents/claim/$1" "$(git -C "$origin" commit-tree "$(git -C "$origin" hash-object -w -t tree /dev/null)" -m "$2")"; }
+_l704_lane() { # _l704_lane <card> <branch> -- a pushed lane and its card, claimed by session s1 of machine a; not added
+    _ci_reset
+    : > "$mq_qf"
+    printf -- '---\nid: %s\n---\n# %s -- whose card\n' "$1" "$1" > "$work/kanban/backlog/$1-x.md"
+    git -C "$work" add "kanban/backlog/$1-x.md" && git -C "$work" commit -q -m "$1 card"
+    git -C "$work" push -q origin main
+    git -C "$work" checkout -q -b "$2"
+    printf '%s\n' "$2" > "$work/src/$2.txt"; git -C "$work" add -- "src/$2.txt"; git -C "$work" commit -q -m "$2"
+    git -C "$work" push -q origin "$2"
+    git -C "$work" checkout -q main
+    (cd "$work" && MAXINE_AGENTS_HOME_DIR="$tmp/l704-home-a" MAXINE_AGENTS_SESSION_ID=s1 "$claim" claim "$1") >/dev/null 2>&1
+}
+_l704_merges() { grep -c "^pr merge $1 " "$gh_state/calls.log" 2>/dev/null || true; }
+_l704_not_queued() { # _l704_not_queued <card> <label> -- neither in the queue nor in the journal
+    [ ! -s "$mq_qf" ] && ! (cd "$work" && "$lane" get "$1") >/dev/null 2>&1
+    report "LOOP704 $2: ...and nothing is queued" $?
+}
+_l704_move() { # _l704_move <branch>: somebody else's commit lands on the remote's branch; sets l704_c
+    l704_c=$(git -C "$origin" commit-tree "refs/heads/$1^{tree}" -p "refs/heads/$1" -m "somebody else's, on $1")
+    git -C "$origin" update-ref "refs/heads/$1" "$l704_c"
+}
+_l704_remote() { git -C "$origin" rev-parse --verify -q "refs/heads/$1"; }
+_l704_checks() { printf '[{"name":"t","bucket":"%s"}]' "$1" > "$gh_state/pr-checks.json"; }
+_l704_main() { printf '%s\n' "$1" > "$work/src/main-$1.txt"; git -C "$work" add -- "src/main-$1.txt"; git -C "$work" commit -q -m "main: $1"; git -C "$work" push -q origin main; }
+_l704_stopped() { # _l704_stopped <card> <branch> <label>: the run just made refused the lane over the commit l704_c, which is still there
+    check_rc "LOOP704 $3: exits 19" 19 "$rc"
+    check_contains "LOOP704 $3: ...naming the commit" "merge-refused $1 $2 -- the head of $2 on the remote is $l704_c" "$out"
+    case "$out" in (*"changed hands"*) false ;; esac; report "LOOP704 $3: ...and not a claim that changed hands" $?
+    [ "$(_l704_remote "$2")" = "$l704_c" ]; report "LOOP704 $3: ...nothing was pushed: the commit is still the head on the remote" $?
+    [ "$(_l704_merges "$2")" = 0 ]; report "LOOP704 $3: ...nothing was merged" $?
+    check_contains "LOOP704 $3: ...the lane is in rework" '"state":"rework"' "$(cd "$work" && "$lane" get "$1")"
+    check_contains "LOOP704 $3: ...and says why" "merge refused: the head of $2 on the remote is $l704_c" "$(cd "$work" && "$lane" get "$1" progress)"
+}
+_l704_forget() { git -C "$work" reflog expire --expire=all "refs/remotes/origin/$1"; }   # no push of this clone is on record there any more
+# for the stand-ins of (h3) and (j), which move a branch in the middle of a run: they do it once, and leave the commit in the hit file
+L704_GIT=$(command -v git)
+export L704_GIT L704_HIT="$tmp/l704-hit" L704_ORIGIN="$origin" L704_WORK="$work" L704_GH="$gh_bin/gh"
+l704_now=$(date -u +%FT%TZ)
+l704_far="feedfacefeedface/agent/far"
+l704_gate=""; l704_path=""
+
+# (a) add: refused while another session holds the card
+_l704_lane FIXW1 lane-w1
+_l704_plant FIXW1 "claim FIXW1 by $l704_far at $l704_now (lease 6h)"
+_l704_as a s1 add FIXW1 lane-w1
+check_rc "LOOP704 (a): add of a card another session holds exits 19 [mutant: add-unasked]" 19 "$rc"
+check_contains "LOOP704 (a): ...naming the holder" "held by another session: $l704_far" "$out"
+_l704_not_queued FIXW1 "(a)"
+
+# (b) add: a claim that cannot be read is an infrastructure fault
+_l704_plant FIXW1 "no claim in here"
+_l704_as a s1 add FIXW1 lane-w1
+check_rc "LOOP704 (b): add with an unreadable claim exits 14 [mutant: unreadable-is-foreign]" 14 "$rc"
+check_contains "LOOP704 (b): ...saying it cannot tell" "cannot tell whose card FIXW1 is" "$out"
+_l704_not_queued FIXW1 "(b)"
+
+# (c) add: refused while the branch's head on the remote is somebody else's commit
+_l704_lane FIXW2 lane-w2
+l704_c=$(git -C "$origin" commit-tree "lane-w2^{tree}" -p lane-w2 -m "somebody else's")
+git -C "$origin" update-ref refs/heads/lane-w2 "$l704_c"
+_l704_as a s1 add FIXW2 lane-w2
+check_rc "LOOP704 (c): add of a branch another clone moved exits 19 [mutant: head-unasked]" 19 "$rc"
+check_contains "LOOP704 (c): ...naming the commit" "$l704_c" "$out"
+_l704_not_queued FIXW2 "(c)"
+_l704_as a s1 add FIXW2 lane-w2 --adopt
+check_rc "LOOP704 (c): --adopt lets the add through" 0 "$rc"
+check_contains "LOOP704 (c): ...recorded in the lane's journal as set aside [mutant: adopt-unrecorded]" "set aside the remote head $l704_c of lane-w2 by " "$(cd "$work" && "$lane" get FIXW2 progress)"
+_l704_as a s1 process-one
+check_rc "LOOP704 (c): ...and the queue goes on without it, with no fetch of it needed [mutant: lease-unpinned]" 0 "$rc"
+[ "$(_l704_merges lane-w2)" = 1 ]; report "LOOP704 (c): ...the local branch is merged" $?
+
+# (d) one session, its own claim: the output of before, one read of the remote, and the merge
+_l704_lane FIXW3 lane-w3
+mkdir -p "$tmp/l704-shim"
+printf '#!/bin/bash\ncase " $* " in *" ls-remote "*|*" fetch "*) echo "$*" >> "%s" ;; esac\nexec "%s" "$@"\n' "$tmp/l704-reads" "$(command -v git)" > "$tmp/l704-shim/git"
+chmod +x "$tmp/l704-shim/git"
+: > "$tmp/l704-reads"
+l704_path="$tmp/l704-shim:"; _l704_as a s1 add FIXW3 lane-w3; l704_path=""
+[ "$rc" -eq 0 ] && [ "$out" = "queued FIXW3 (lane-w3) -- position 1" ]
+report "LOOP704 (d): the add of an own card prints what it printed before ($out)" $?
+[ "$(grep -c . "$tmp/l704-reads")" = 1 ]
+report "LOOP704 (d): ...for one read of the remote [mutant: two-reads]" $?
+_l704_as a s1 process-one
+check_rc "LOOP704 (d): ...and it merges" 0 "$rc"
+[ ! -e "${mq_qf%/*}/held-FIXW3" ]; report "LOOP704 (d): ...leaving no record of the holder" $?
+
+# (e) the claim changes hands while the gate runs: no merge, the lane says why, the next lane stays queued
+_l704_lane FIXW4 lane-w4
+git -C "$work" branch -q lane-w5 lane-w4
+_l704_as a s1 add FIXW4 lane-w4
+_l704_as a s1 add FIXW5 lane-w5
+l704_other=$(cd "$work" && "$lane" get FIXW5)
+l704_new=$(git -C "$origin" commit-tree "$(git -C "$origin" hash-object -w -t tree /dev/null)" -m "claim FIXW4 by $l704_far at $l704_now (lease 6h)")
+l704_gate="git -C '$origin' update-ref refs/maxine-agents/claim/FIXW4 $l704_new"; _l704_as a s1 process-one; l704_gate=""
+check_rc "LOOP704 (e): a claim that changed hands after the add stops the merge with 19 [mutant: changed-hands-goes-on]" 19 "$rc"
+check_contains "LOOP704 (e): ...the last line names the new holder" "merge-refused FIXW4 lane-w4 -- the claim changed hands since the add: FIXW4 is held by another session: $l704_far" "$out"
+[ "$(_l704_merges lane-w4)" = 0 ]; report "LOOP704 (e): ...gh pr merge was NOT called" $?
+lane_line=$(cd "$work" && "$lane" get FIXW4)
+check_contains "LOOP704 (e): ...the lane is in rework" '"state":"rework"' "$lane_line"
+check_contains "LOOP704 (e): ...and says why" "merge refused: the claim changed hands since the add" "$lane_line"
+[ "$(cat "$mq_qf")" = "FIXW5	lane-w5" ] && [ "$(cd "$work" && "$lane" get FIXW5)" = "$l704_other" ]
+report "LOOP704 (e): ...the other lane is still queued, untouched" $?
+[ ! -d "$work/.claude/worktrees/mq-FIXW4" ]; report "LOOP704 (e): ...and the integration worktree is gone" $?
+# taken on with --adopt, it merges while that holder keeps the claim, which is never rewritten
+: > "$mq_qf"
+_l704_as a s1 add FIXW4 lane-w4 --adopt
+check_rc "LOOP704 (e): re-added with --adopt it is queued" 0 "$rc"
+check_contains "LOOP704 (e): ...recorded in the lane's journal" "adopted the claim of $l704_far by " "$(cd "$work" && "$lane" get FIXW4 progress)"
+_l704_as a s1 process-one
+[ "$(_l704_merges lane-w4)" = 1 ]; report "LOOP704 (e): ...and merges under the claim it was adopted from [mutant: holder-forgotten]" $?
+[ "$(git -C "$origin" rev-parse refs/maxine-agents/claim/FIXW4)" = "$l704_new" ]; report "LOOP704 (e): ...which still is that holder's" $?
+
+# (f) the claim cannot be read directly before the merge: deferred, not refused
+_l704_lane FIXW6 lane-w6
+_l704_as a s1 add FIXW6 lane-w6
+_l704_plant FIXW6 "no claim in here"
+_l704_as a s1 process-one
+check_rc "LOOP704 (f): a claim that cannot be read before the merge exits 14 [mutant: unread-goes-on]" 14 "$rc"
+check_contains "LOOP704 (f): ...as deferred" "merge-deferred FIXW6 lane-w6 -- the claim cannot be read" "$out"
+[ "$(_l704_merges lane-w6)" = 0 ]; report "LOOP704 (f): ...gh pr merge was NOT called" $?
+check_contains "LOOP704 (f): ...and the lane is queued, to be added again" '"state":"queued"' "$(cd "$work" && "$lane" get FIXW6)"
+
+# (g) the queue is the clone's: a lane one session added is merged by another one's run, or a person's, while the claim
+# is still the adder's
+_l704_lane FIXW7 lane-w7
+_l704_as a s1 add FIXW7 lane-w7
+_l704_as a s2 process-one
+[ "$(_l704_merges lane-w7)" = 1 ]; report "LOOP704 (g): another session's process-one merges a lane whose claim is still the adder's [mutant: holder-forgotten]" $?
+
+# (h) a lane the drain puts back is not asked about, and keeps the holder it was added under
+_l704_lane FIXW8 lane-w8
+_l704_as a s1 add FIXW8 lane-w8
+: > "$mq_qf"; l704_held=$(cat "${mq_qf%/*}/held-FIXW8")
+_l704_plant FIXW8 "claim FIXW8 by $l704_far at $l704_now (lease 6h)"
+_l704_as a s1 add FIXW8 lane-w8 --requeue
+check_rc "LOOP704 (h): the drain's own re-add reads no claim [mutant: requeue-asks]" 0 "$rc"
+[ -n "$l704_held" ] && [ "$(cat "${mq_qf%/*}/held-FIXW8")" = "$l704_held" ]; report "LOOP704 (h): ...and keeps the recorded holder" $?
+_l704_as a s1 process-one
+check_rc "LOOP704 (h): ...so the claim that changed hands meanwhile still stops the merge" 19 "$rc"
+
+# (h2) the branch, asked about once more directly before the push: a commit another session pushed while the lane waited
+# on CI is neither replaced nor merged
+_l704_lane FIXX1 lane-x1; _l704_checks pending
+_l704_as a s1 add FIXX1 lane-x1; _l704_as a s1 process-one
+check_rc "LOOP704 (h2): (fixture) the lane waits on CI" 17 "$rc"
+_l704_move lane-x1; _l704_checks pass
+_l704_as a s1 add FIXX1 lane-x1 --requeue
+check_rc "LOOP704 (h2): (fixture) the drain's re-add asks nothing" 0 "$rc"
+_l704_as a s1 process-one
+_l704_stopped FIXX1 lane-x1 "(h2) a branch moved during the CI wait [mutant: push-unasked]"
+check_contains "LOOP704 (h2): ...the way that keeps the commit is named" "to keep that commit, fetch it, bring it into the local lane-x1" "$out"
+[ "$(cd "$work" && "$lane" get FIXX1 pr)" = 42 ]; report "LOOP704 (h2): ...and the lane keeps its PR number" $?
+# taken in, as the message says, the lane goes on
+git -C "$work" fetch -q origin lane-x1; git -C "$work" branch -q -f lane-x1 "$l704_c"
+_l704_as a s1 add FIXX1 lane-x1; _l704_as a s1 process-one
+check_rc "LOOP704 (h2): with the commit in the local branch the lane merges" 0 "$rc"
+git -C "$work" merge-base --is-ancestor "$l704_c" "$(sed -n 's/^pr merge lane-x1 .*--match-head-commit \([0-9a-f]*\).*/\1/p' "$gh_state/calls.log" | tail -1)"
+report "LOOP704 (h2): ...and the merged head holds it" $?
+
+# (h3) the same through the drain itself: the commit lands while the drain reads the checks of the lane it then parks
+_l704_lane FIXX2 lane-x2; _l704_checks pending
+mkdir -p "$tmp/l704-gh"
+cat > "$tmp/l704-gh/gh" <<'EOS'
+#!/bin/bash
+case "$*" in (*/check-runs*)
+    if [ ! -e "$L704_HIT" ]; then
+        c=$(git -C "$L704_ORIGIN" commit-tree "refs/heads/lane-x2^{tree}" -p refs/heads/lane-x2 -m "somebody else's, during the wait")
+        git -C "$L704_ORIGIN" update-ref refs/heads/lane-x2 "$c"; printf '%s\n' "$c" > "$L704_HIT"
+    fi ;;
+esac
+exec "$L704_GH" "$@"
+EOS
+chmod +x "$tmp/l704-gh/gh"
+_l704_as a s1 add FIXX2 lane-x2
+l704_path="$tmp/l704-gh:"; _l704_as a s1 drain --poll-seconds 1 --max-minutes 5; l704_path=""
+l704_c=$(cat "$L704_HIT" 2>/dev/null)
+check_contains "LOOP704 (h3): (fixture) the drain parked the lane on CI first" "ci-pending FIXX2 lane-x2" "$out"
+_l704_stopped FIXX2 lane-x2 "(h3) the real drain, a branch moved during its wait [mutant: push-unasked]"
+
+# (i) a commit that this clone has fetched since the add: the fetch moves the ref a plain lease compares with
+_l704_lane FIXX3 lane-x3
+_l704_as a s1 add FIXX3 lane-x3
+_l704_move lane-x3; git -C "$work" fetch -q origin lane-x3
+_l704_as a s1 process-one
+_l704_stopped FIXX3 lane-x3 "(i) a branch moved after the add, and fetched [mutant: push-unasked]"
+
+# (j) a commit that lands, and is fetched, between the question and the push: the lease names the head that was judged
+_l704_lane FIXX4 lane-x4
+_l704_as a s1 add FIXX4 lane-x4
+mkdir -p "$tmp/l704-late"
+cat > "$tmp/l704-late/git" <<'EOS'
+#!/bin/bash
+b=refs/heads/$L704_LANE
+case " $* " in (*" ls-remote "*" $b "*)
+    "$L704_GIT" "$@"; rc=$?
+    if [ ! -e "$L704_HIT" ]; then
+        c=$("$L704_GIT" -C "$L704_ORIGIN" commit-tree "$b^{tree}" -p "$b" -m "somebody else's, after the question")
+        "$L704_GIT" -C "$L704_ORIGIN" update-ref "$b" "$c"; printf '%s\n' "$c" > "$L704_HIT"
+        "$L704_GIT" -C "$L704_WORK" fetch -q origin "$L704_LANE" >/dev/null 2>&1
+    fi
+    exit "$rc" ;;
+esac
+exec "$L704_GIT" "$@"
+EOS
+chmod +x "$tmp/l704-late/git"
+_l704_late() { # _l704_late <branch> <label>: the queued lane's run, with that commit landing in it
+    rm -f "$L704_HIT"
+    export L704_LANE="$1"
+    l704_path="$tmp/l704-late:"; _l704_as a s1 process-one; l704_path=""
+    check_rc "LOOP704 $2: exits 14" 14 "$rc"
+    l704_c=$(cat "$L704_HIT" 2>/dev/null)
+    [ -n "$l704_c" ] && [ "$(_l704_remote "$1")" = "$l704_c" ]; report "LOOP704 $2: ...it is still the head on the remote" $?
+    [ "$(_l704_merges "$1")" = 0 ]; report "LOOP704 $2: ...and nothing was merged" $?
+}
+_l704_late lane-x4 "(j) a commit that lands after the question is refused by the lease [mutant: lease-unpinned]"
+_l704_lane FIXXE lane-xe; _l704_as a s1 add FIXXE lane-xe
+export MAXINE_AGENTS_MERGE_GATEDREF=true
+_l704_late lane-xe "(j2) the same for the push that carries the gated ref (merge.gatedRef) [mutant: gated-lease-unpinned]"
+unset MAXINE_AGENTS_MERGE_GATEDREF
+
+# (k) the queue's own pushed head is ours, also where no reflog says so (it is emptied each time: only the journal is left)
+_l704_lane FIXX5 lane-x5; _l704_checks pending
+_l704_main x5a
+_l704_as a s1 add FIXX5 lane-x5; _l704_as a s1 process-one
+l704_h=$(_l704_remote lane-x5)
+[ "$rc" = 17 ] && [ "$l704_h" != "$(git -C "$work" rev-parse lane-x5)" ]; report "LOOP704 (k): (fixture) the lane waits on CI with a head the queue rebased (rc $rc)" $?
+_l704_main x5b; _l704_forget lane-x5
+_l704_as a s1 add FIXX5 lane-x5 --requeue; l704_gate=false; _l704_as a s1 process-one; l704_gate=""
+check_rc "LOOP704 (k): (fixture) rebuilt on the moved main, its gate is red" 11 "$rc"
+_l704_as a s1 add FIXX5 lane-x5
+check_rc "LOOP704 (k): the queue's rebased head goes on at the add after a red gate [mutant: head-cleared]" 0 "$rc"
+_l704_checks fail; _l704_as a s1 process-one
+check_rc "LOOP704 (k): ...and before the push that replaces it: the run gets to its checks, which are red" 18 "$rc"
+[ "$(_l704_remote lane-x5)" != "$l704_h" ]; report "LOOP704 (k): ...with the rebuilt head pushed" $?
+_l704_forget lane-x5
+_l704_as a s1 add FIXX5 lane-x5
+check_rc "LOOP704 (k): the head pushed by a run that ended red goes on at the next add [mutant: push-unrecorded]" 0 "$rc"
+_l704_checks pass; _l704_as a s1 process-one
+check_rc "LOOP704 (k): ...and the lane merges" 0 "$rc"
+
+# (k2) a head the queue built on another lane is ours when the lane is rebuilt; only its record is left to say so
+_l704_lane FIXX6 lane-x6; _l704_lane FIXX7 lane-x7; _l704_checks pending
+_l704_as a s1 add FIXX6 lane-x6; _l704_as a s1 process-one; _l704_as a s1 add FIXX7 lane-x7; _l704_as a s1 process-one
+l704_h=$(_l704_remote lane-x7)
+check_contains "LOOP704 (k2): (fixture) the second lane is built on the first" "is built on FIXX6, not merged yet" "$out"
+(cd "$work" && "$lane" set FIXX6 state=rework && "$lane" set FIXX7 src=- head=- base=-) >/dev/null; _l704_forget lane-x7
+_l704_checks pass; _l704_as a s1 add FIXX7 lane-x7 --requeue; _l704_as a s1 process-one
+check_rc "LOOP704 (k2): a speculative head is ours: the lane is rebuilt and merged [mutant: spec-unrecorded]" 0 "$rc"
+[ "$(sed -n 's/^pr merge lane-x7 .*--match-head-commit \([0-9a-f]*\).*/\1/p' "$gh_state/calls.log" | tail -1)" != "$l704_h" ]; report "LOOP704 (k2): ...with another head than the one it replaced" $?
+
+# (k3) a commit of the lane that the push timer published while the lane waited on CI
+_l704_lane FIXX8 lane-x8; _l704_checks pending
+_l704_as a s1 add FIXX8 lane-x8; _l704_as a s1 process-one
+git -C "$work" worktree add -q "$work/.claude/worktrees/x8" lane-x8
+printf 'more\n' > "$work/.claude/worktrees/x8/src/more-x8.txt"; git -C "$work/.claude/worktrees/x8" add -- src/more-x8.txt; git -C "$work/.claude/worktrees/x8" commit -q -m "x8: more"
+l704_out=$(cd "$work" && MAXINE_AGENTS_HOME_DIR="$tmp/l704-home-a" MAXINE_AGENTS_SESSION_ID=s1 "$plugin_root/scripts/branch-push.sh" final lane-x8 2>&1)
+l704_h=$(git -C "$work" rev-parse lane-x8)
+[ "$(_l704_remote lane-x8)" = "$l704_h" ]; report "LOOP704 (k3): (fixture) branch-push.sh published the new tip ($l704_out)" $?
+git -C "$work" worktree remove --force "$work/.claude/worktrees/x8"
+_l704_checks pass; _l704_as a s1 add FIXX8 lane-x8 --requeue; _l704_as a s1 process-one
+check_rc "LOOP704 (k3): a head the push timer published is ours: the lane merges" 0 "$rc"
+
+# (l) a lane queued before the queue kept the holder: the plain question decides, and no claim is said to have changed hands
+_l704_lane FIXX9 lane-x9
+_l704_as a s1 add FIXX9 lane-x9; rm -f "${mq_qf%/*}/held-FIXX9"
+_l704_plant FIXX9 "claim FIXX9 by $l704_far at $l704_now (lease 6h)"
+_l704_as a s1 process-one
+check_rc "LOOP704 (l): with no recorded holder another session's claim stops the merge" 19 "$rc"
+check_contains "LOOP704 (l): ...naming the holder" "merge-refused FIXX9 lane-x9 -- FIXX9 is held by another session: $l704_far" "$out"
+case "$out" in (*"changed hands"*) false ;; esac; report "LOOP704 (l): ...and does not say that the claim changed hands [mutant: always-changed-hands]" $?
+_l704_lane FIXXA lane-xa
+_l704_as a s1 add FIXXA lane-xa; rm -f "${mq_qf%/*}/held-FIXXA"
+_l704_as a s1 process-one
+check_rc "LOOP704 (l): with no recorded holder this session's own claim goes on" 0 "$rc"
+_l704_lane FIXXB lane-xb
+_l704_as a s1 add FIXXB lane-xb; rm -f "${mq_qf%/*}/held-FIXXB"; git -C "$origin" update-ref -d refs/maxine-agents/claim/FIXXB
+_l704_as a s1 process-one
+check_rc "LOOP704 (l): with no recorded holder and no claim it goes on" 0 "$rc"
+
+# (m) the claim directly before the merge: on the way back from the CI wait nothing is pushed, so this is the one question
+_l704_lane FIXXC lane-xc; _l704_checks pending
+_l704_as a s1 add FIXXC lane-xc; _l704_as a s1 process-one
+_l704_plant FIXXC "claim FIXXC by $l704_far at $l704_now (lease 6h)"
+_l704_checks pass; _l704_as a s1 add FIXXC lane-xc --requeue; _l704_as a s1 process-one
+check_contains "LOOP704 (m): (fixture) the lane re-entered from its CI wait" "FIXXC re-entered from ci-wait" "$out"
+check_rc "LOOP704 (m): a claim that changed hands during the CI wait stops the merge with 19 [mutant: merge-unasked]" 19 "$rc"
+check_contains "LOOP704 (m): ...naming the new holder" "the claim changed hands since the add: FIXXC is held by another session: $l704_far" "$out"
+_l704_plant FIXXC "no claim in here"
+_l704_as a s1 add FIXXC lane-xc --requeue; _l704_as a s1 process-one
+check_rc "LOOP704 (m): one that cannot be read there exits 14" 14 "$rc"
+check_contains "LOOP704 (m): ...as deferred [mutant: merge-unasked]" "merge-deferred FIXXC lane-xc -- the claim cannot be read" "$out"
+[ "$(_l704_merges lane-xc)" = 0 ]; report "LOOP704 (m): ...gh pr merge was NOT called [mutant: merge-unasked]" $?
+
+# (n) a commit taken into the local branch while the gate runs: the question counts it as this clone's own, but the head
+# that passed the gate was built before it
+_l704_lane FIXXD lane-xd
+_l704_as a s1 add FIXXD lane-xd
+l704_c=$(git -C "$origin" commit-tree "refs/heads/lane-xd^{tree}" -p refs/heads/lane-xd -m "somebody else's, during the gate")
+l704_gate="git -C '$origin' update-ref refs/heads/lane-xd $l704_c && git -C '$work' fetch -q origin lane-xd && git -C '$work' branch -q -f lane-xd $l704_c"
+_l704_as a s1 process-one; l704_gate=""
+check_rc "LOOP704 (n): a branch that moved here during the gate stops the push with 14 [mutant: moved-goes-on]" 14 "$rc"
+check_contains "LOOP704 (n): ...saying so" "merge-queue: lane-xd moved while FIXXD was in its gate -- nothing was pushed, add it again" "$out"
+[ "$(_l704_remote lane-xd)" = "$l704_c" ]; report "LOOP704 (n): ...the commit is still the head on the remote [mutant: moved-goes-on]" $?
+[ "$(_l704_merges lane-xd)" = 0 ]; report "LOOP704 (n): ...the head without it is not merged [mutant: moved-goes-on]" $?
+[ "$(git -C "$work" rev-parse --verify -q refs/heads/lane-xd)" = "$l704_c" ]; report "LOOP704 (n): ...the local branch still holds it" $?
+check_contains "LOOP704 (n): ...and the lane is queued, to be added again" '"state":"queued"' "$(cd "$work" && "$lane" get FIXXD)"
+_l704_as a s1 add FIXXD lane-xd; _l704_as a s1 process-one
+check_rc "LOOP704 (n): added again it merges" 0 "$rc"
+git -C "$work" merge-base --is-ancestor "$l704_c" "$(sed -n 's/^pr merge lane-xd .*--match-head-commit \([0-9a-f]*\).*/\1/p' "$gh_state/calls.log" | tail -1)"
+report "LOOP704 (n): ...with the commit" $?
+
+# (n1) the same beside a tag with the branch's name, at the lane's old tip: git reads the short name as the tag
+_l704_lane FIXXI lane-xi
+_l704_as a s1 add FIXXI lane-xi
+git -C "$work" tag lane-xi refs/heads/lane-xi
+l704_c=$(git -C "$origin" commit-tree "refs/heads/lane-xi^{tree}" -p refs/heads/lane-xi -m "somebody else's, during the gate")
+l704_gate="git -C '$origin' update-ref refs/heads/lane-xi $l704_c && git -C '$work' fetch -q origin lane-xi && git -C '$work' update-ref refs/heads/lane-xi $l704_c"
+_l704_as a s1 process-one; l704_gate=""
+git -C "$work" tag -d lane-xi >/dev/null
+check_rc "LOOP704 (n1): beside a tag of its name, a branch that moved during the gate stops the push with 14 [mutant: moved-by-short-name]" 14 "$rc"
+check_contains "LOOP704 (n1): ...saying so" "merge-queue: lane-xi moved while FIXXI was in its gate -- nothing was pushed, add it again" "$out"
+[ "$(_l704_remote lane-xi)" = "$l704_c" ]; report "LOOP704 (n1): ...the commit is still the head on the remote [mutant: moved-by-short-name]" $?
+
+# (n2) commits that reach the branch, here and on the remote, once the merge has landed: neither branch is deleted
+_l704_lane FIXXF lane-xf
+cat > "$gh_state/on-merge" <<'EOS'
+#!/bin/bash
+b=refs/heads/lane-xf
+c=$(git -C "$L704_ORIGIN" commit-tree "$b^{tree}" -p "$b" -m "somebody else's, after the merge")
+git -C "$L704_ORIGIN" update-ref "$b" "$c"; printf '%s\n' "$c" > "$L704_HIT"
+c=$(git -C "$L704_WORK" commit-tree "$b^{tree}" -p "$b" -m "one's own, after the merge")
+git -C "$L704_WORK" update-ref "$b" "$c"; printf '%s\n' "$c" >> "$L704_HIT"
+EOS
+chmod +x "$gh_state/on-merge"
+_l704_as a s1 add FIXXF lane-xf; _l704_as a s1 process-one
+rm -f "$gh_state/on-merge"
+check_rc "LOOP704 (n2): a branch that moved after the merge does not spoil it" 0 "$rc"
+[ -n "$(_l704_remote lane-xf)" ] && [ "$(_l704_remote lane-xf)" = "$(sed -n 1p "$L704_HIT")" ]; report "LOOP704 (n2): ...the remote branch with somebody else's commit is left [mutant: remote-deleted-by-name]" $?
+check_contains "LOOP704 (n2): ...with a warning" "could not delete remote branch lane-xf" "$out"
+[ "$(git -C "$work" rev-parse --verify -q refs/heads/lane-xf)" = "$(sed -n 2p "$L704_HIT")" ]; report "LOOP704 (n2): ...and so is the local one with a commit that was not merged [mutant: local-deleted-by-name]" $?
+check_contains "LOOP704 (n2): ...with a warning" "the local branch lane-xf moved" "$out"
+
+# (n3) the local branch was set to the head the queue pushed, a rebased one: all of it is in the merge
+_l704_lane FIXXJ lane-xj; _l704_main xj1
+printf '#!/bin/bash\nh=$(git -C "$L704_ORIGIN" rev-parse refs/heads/lane-xj)\ngit -C "$L704_WORK" update-ref refs/heads/lane-xj "$h"; printf "%%s\\n" "$h" > "$L704_HIT"\n' > "$gh_state/on-merge"
+chmod +x "$gh_state/on-merge"
+_l704_as a s1 add FIXXJ lane-xj; l704_h=$(git -C "$work" rev-parse refs/heads/lane-xj); _l704_as a s1 process-one
+rm -f "$gh_state/on-merge"
+[ "$rc" = 0 ] && [ -s "$L704_HIT" ] && [ "$(cat "$L704_HIT")" != "$l704_h" ]; report "LOOP704 (n3): (fixture) the lane merges, its branch set to the queue's rebased head (rc $rc)" $?
+! git -C "$work" rev-parse --verify -q refs/heads/lane-xj >/dev/null; report "LOOP704 (n3): ...that branch is deleted like one that did not move [mutant: rebased-head-kept]" $?
+case "$out" in (*"the local branch lane-xj moved"*) false ;; esac; report "LOOP704 (n3): ...without a warning [mutant: rebased-head-kept]" $?
+
+# (o) the connection drops after the remote took the queue's rebased head: git reports a failure and leaves the
+# remote-tracking ref alone, so only the queue's own record can say whose head that is
+_l704_lane FIXXG lane-xg; _l704_main xg1
+mkdir -p "$tmp/l704-drop"
+cat > "$tmp/l704-drop/git" <<'EOS'
+#!/bin/bash
+case " $* " in (*" push "*" HEAD:refs/heads/lane-xg "*)
+    [ "$L704_DROP" = before ] || "$L704_GIT" "$1" "$2" push -q --force "$L704_ORIGIN" HEAD:refs/heads/lane-xg
+    exit 1 ;;
+esac
+exec "$L704_GIT" "$@"
+EOS
+chmod +x "$tmp/l704-drop/git"
+_l704_as a s1 add FIXXG lane-xg
+export L704_DROP=after; l704_path="$tmp/l704-drop:"; _l704_as a s1 process-one; l704_path=""
+l704_h=$(_l704_remote lane-xg)
+[ "$rc" = 14 ] && [ "$l704_h" != "$(git -C "$work" rev-parse lane-xg)" ]; report "LOOP704 (o): (fixture) the push reports a failure, the remote has the rebased head (rc $rc)" $?
+_l704_as a s1 add FIXXG lane-xg
+check_rc "LOOP704 (o): that head is the queue's own at the next add [mutant: recorded-after-push]" 0 "$rc"
+_l704_main xg2
+export L704_DROP=before; l704_path="$tmp/l704-drop:"; _l704_as a s1 process-one; l704_path=""
+[ "$rc" = 14 ] && [ "$(_l704_remote lane-xg)" = "$l704_h" ]; report "LOOP704 (o): (fixture) the next push fails before the remote takes its head (rc $rc)" $?
+_l704_as a s1 add FIXXG lane-xg
+check_rc "LOOP704 (o): ...and it still is after a push of another head that never arrived [mutant: record-overwritten]" 0 "$rc"
+_l704_as a s1 process-one
+check_rc "LOOP704 (o): ...and the lane merges, its push leased on that head [mutant: unanswered-leased-on-tracking]" 0 "$rc"
+[ ! -e "${mq_qf%/*}/pushing-FIXXG" ]; report "LOOP704 (o): ...leaving no record behind" $?
+
+# (p) a clone whose one remote has another name (git clone -o upstream): the branch is asked about there
+_l704_lane FIXXH lane-xh; _l704_checks pending
+git -C "$work" remote rename origin upstream 2>/dev/null
+_l704_as a s1 add FIXXH lane-xh
+check_rc "LOOP704 (p): with no remote named origin an own branch is added" 0 "$rc"
+_l704_as a s1 process-one
+check_rc "LOOP704 (p): (fixture) the lane waits on CI" 17 "$rc"
+_l704_move lane-xh; _l704_checks pass
+_l704_as a s1 add FIXXH lane-xh --requeue; _l704_as a s1 process-one
+_l704_stopped FIXXH lane-xh "(p) a branch moved on a remote with another name [mutant: origin-only]"
+_l704_as a s1 add FIXXH lane-xh
+check_rc "LOOP704 (p): add stops over it too [mutant: add-asks-origin]" 19 "$rc"
+check_contains "LOOP704 (p): ...and names the remote to fetch from" "git fetch upstream lane-xh" "$out"
+git -C "$work" remote rename upstream origin 2>/dev/null
+unset L704_HIT L704_ORIGIN L704_GH L704_GIT L704_WORK L704_LANE L704_DROP
 
 if [ "$fail" -eq 0 ]; then
     echo "check-merge-queue: ok (all checks passed)"

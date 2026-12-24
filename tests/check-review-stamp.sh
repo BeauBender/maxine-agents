@@ -16,6 +16,12 @@ rs="$repo_root/plugins/maxine-agents/scripts/review-stamp.sh"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/devloop-review-stamp-test.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
 tmp=$(cd "${tmp:?}" && pwd -P) || exit 1
 trap 'rm -rf "${tmp:?}"' EXIT
+# no-tool-path.sh records each shadow dir it makes in this list; the trap removes exactly those, last, and the list lies outside $tmp for that
+shadow_list=$(mktemp "${TMPDIR:-/tmp}/devloop-shadow-list.XXXXXX") || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
+MAXINE_AGENTS_SHADOW_LIST="$shadow_list"
+export MAXINE_AGENTS_SHADOW_LIST
+. "$script_dir/lib/shadow-dirs.sh"
+trap 'rm -rf "${tmp:?}"; devloop_remove_shadows "$shadow_list"; command -p rm -f "$shadow_list"' EXIT
 
 # no fixture call may leave the machine: a gh shim answers every call for the whole test, and no repository override leaks in
 unset KANBAN_ISSUES_REPO MAXINE_AGENTS_PR_REPO
@@ -1388,10 +1394,10 @@ row_older_absent() {
     older_write "$1" || return 1
     printf '    {"name":"correctness","verdict":"CLEAN","blockers":0,"important":0,"notes":1,"important_ids":[],"report":".claude/.pr-checks/reviews/%s-correctness.md","sha256":"%s"}\n' \
         "$HO" "$(shasum -a 256 "$R/o-correctness.md" | awk '{print $1}')" > "$tmp/o.want"
-    grep '^    {"name":' "$ostamp" | sed 's/"older":0,//' | cmp -s - "$tmp/o.want" && [ "$(grep -c '"older":0,' "$ostamp")" -eq 1 ] \
+    grep '^    {"name":' "$ostamp" | sed 's/"older":0,//; s/,"source":"unknown"}$/}/' | cmp -s - "$tmp/o.want" && [ "$(grep -c '"older":0,' "$ostamp")" -eq 1 ] \
         && [ "$(grep -v '^    ' "$ostamp" | sed 's/": .*//' | tr -d ' "\n')" = '{headbasecardtierforkdforkdtiptsplugin_versionpasses],accepted],blockers_openimportant_open}' ]
 }
-older_row row_older_absent "a report without the section is stamped as before, apart from \"older\":0"
+older_row row_older_absent "a report without the section is stamped as before, apart from \"older\":0 and the mark of its source"
 older_mutant row_older_absent 's/"older":%s,/&"olds":0,/'
 
 # the reader the receipt uses: every line names its pass, an item's first line its id
@@ -1421,6 +1427,1001 @@ report "older: the contract's report shape holds the section" $?
 grep -nE 'Pre-existing problems|no proof needed' "$repo_root/plugins/maxine-agents/docs/review-contract.md" "$repo_root/plugins/maxine-agents/docs/reviewer-preamble.md" \
     "$repo_root"/plugins/maxine-agents/agents/review-*.md >/dev/null
 report "older: no file still calls such a fault a Note or lets it go unproven" "$([ $? -eq 1 ] && echo 0 || echo 1)"
+
+# --- whose words a stamped report holds: the spawn-ledger hook records the checksum of a handed-in report, write compares ------
+# Each row takes the root of a plugin copy, so that a mutant of any of the three scripts can be run through it.
+wh="$tmp/handed"; make_fixture_repo "$wh" '{"enabled": true}'; cd "$wh" || exit 1
+git commit -q -m config; git checkout -q -b lane
+commit_file src/h.c "int h;" "code h"
+HH=$(git rev-parse HEAD); SH=$(printf '%s' "$HH" | cut -c1-7); BH=$(git rev-parse main)
+hstamp="$wh/.claude/.pr-checks/review-$HH.json"; hled="$wh/.git/maxine-agents/agents"
+hp="$repo_root/plugins/maxine-agents"; hm="$tmp/handed-plugin"; cp -R "$hp" "$hm"
+hand_row() { if "$1" "$hp"; then report "handed-in: $2" 0; else report "handed-in: $2 ($1: $(head -c 400 "$tmp/h.out" | tr '\n' ' '))" 1; fi; }
+# hand_mutant <row> <file under the plugin> <sed program>
+hand_mutant() {
+    sed "$3" "$hp/$2" > "$hm/$2"
+    if cmp -s "$hp/$2" "$hm/$2"; then report "handed-in: mutant of $1 changes ${2##*/}" 1; return; fi
+    if "$1" "$hm"; then report "handed-in: $1 goes red on its mutant" 1; else report "handed-in: $1 goes red on its mutant" 0; fi
+    cp "$hp/$2" "$hm/$2"
+}
+# hand_json <file> [escaped]: the text as the inside of a JSON string, every sign outside ASCII as \u escapes with `escaped`
+hand_json() {
+    HJ_ESC="${2:-}" perl -MEncode -0777 -ne '$_ = decode("UTF-8", $_); s/(["\\])/\\$1/g; s/\n/\\n/g; s/\t/\\t/g; s/\r/\\r/g; s/\x00/\\u0000/g;
+        s/([^\x00-\x7f])/my $c = ord $1; $c > 0xffff ? sprintf("\\u%04x\\u%04x", 0xd800 + (($c - 0x10000) >> 10), 0xdc00 + (($c - 0x10000) & 0x3ff)) : sprintf("\\u%04x", $c)/ge if $ENV{HJ_ESC};
+        print encode("UTF-8", $_)' "$1"
+}
+# hand_in <plugin> <agent> <report file> [escaped]: a running agent hands the text in, the reviewer of the text's pass unless hand_type
+# names another type; rc 1 when the hook fails or prints
+hand_in() {
+    local type="${hand_type:-maxine-agents:review-$(sed -n 's/^ *## review-\([a-z]*\) -- .*/\1/p' "$3" | head -1)}"
+    mkdir -p "$hled"; [ -f "$hled/$2.json" ] || printf '{"agent":"%s","type":"%s","state":"running","spawn_ts":1}\n' "$2" "$type" > "$hled/$2.json"
+    printf '{"session_id":"s1","hook_event_name":"SubagentStop","agent_id":"%s","last_assistant_message":"%s","stop_reason":"end_turn"}' "$2" "$(hand_json "$3" "${4:-}")" \
+        | "$1/hooks/agent-spawn-ledger.sh" > "$tmp/h.hook" 2>&1 || return 1
+    [ ! -s "$tmp/h.hook" ]
+}
+hand_forget() { rm -rf "${hled:?}" "${hstamp:?}"; }
+hand_write() { rm -f "$hstamp"; MAXINE_AGENTS_REVIEW_SAMEPLACES=off "$1/scripts/review-stamp.sh" write --head "$HH" --base "$BH" --card LOOP1 --pass correctness="$2" > "$tmp/h.out" 2>&1; }
+hand_mark() { sed -n 's/^    {"name":"'"$1"'",.*"source":"\([a-z-]*\)"}.*/\1/p' "${2:-$hstamp}" 2>/dev/null; }
+hand_recorded() { grep -ho '[a-z]*@[0-9a-f]\{7\}=[0-9a-f]\{64\}' "$hled"/*.json 2>/dev/null; }
+
+hr="$R/h.md"
+{
+    printf '## review-correctness -- LOOP1 @ %s\nVerdict: CLEAN\n### Blockers\nnone\n### Important\nnone\n### Notes (max 5)\n' "$SH"
+    printf -- '- N1 a sign \342\200\224 and \360\237\230\200, a "quote", a back\\slash, \\n as text\n  second line of N1\n\n| a\tb | c |\n|---|---|\n'
+    printf 'Counted: 1 notes total, 0 unproven observations dropped\n'
+} > "$hr"
+
+row_hand_match() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    [ "$(hand_recorded)" = "correctness@$SH=$(shasum -a 256 "$hr" | cut -c1-64)" ] || return 1
+    ! grep -rq 'second line of N1' "$wh/.git/maxine-agents" "$wh/.claude" || return 1
+    hand_write "$1" "$hr" || return 1
+    [ "$(hand_mark correctness)" = handed-in ] && ! grep -q 'not the text' "$tmp/h.out"
+}
+hand_row row_hand_match "the hook records pass, commit and checksum of a report, not its text, and write marks the pass handed-in"
+hand_mutant row_hand_match scripts/review-stamp.sh 's/mark=handed-in/mark=not-matched/'
+
+row_hand_ways() {
+    local jqs form first="" sum
+    for jqs in 1 0; do for form in "" escaped; do
+        hand_forget; _MAXINE_AGENTS_HAS_JQ=$jqs hand_in "$1" a1 "$hr" $form || return 1
+        sum=$(hand_recorded); [ -n "$sum" ] && [ "$sum" = "${first:=$sum}" ] || return 1
+    done; done
+}
+hand_row row_hand_ways "a dash and an emoji as \\u escapes, a tab and a backslash give one checksum, with jq and without"
+hand_mutant row_hand_ways lib/devloop-json.awk 's/if (e == "t") { buf = buf "\\t" }/if (e == "t") { buf = buf " " }/'
+
+# hand_same <plugin> <file>...: each file is stamped as the report of the row above
+hand_same() {
+    local p="$1" f; shift
+    for f in "$@"; do hand_write "$p" "$f" && [ "$(hand_mark correctness)" = handed-in ] || return 1; done
+}
+sed "s/\$/$(printf '\r')/" "$hr" > "$R/h-crlf.md"
+{ sed 's/$/ 	/' "$hr"; printf '\n  \n'; } > "$R/h-trail.md"
+sed 's/^/  /' "$hr" > "$R/h-indent.md"
+row_hand_space() { hand_forget; hand_in "$1" a1 "$hr" || return 1; hand_same "$1" "$R/h-crlf.md" "$R/h-trail.md"; }
+hand_row row_hand_space "line endings and white space at the end of a line or of the text do not matter"
+hand_mutant row_hand_space scripts/agent-watchdog.sh 's/match(\$0, \/\.\*\[^ \\t\\r\\f\\v\]/match($0, \/.*[^\\r]/'
+row_hand_indent() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    hand_same "$1" "$R/h-indent.md" || return 1
+    "$1/scripts/review-stamp.sh" show --head "$HH" --findings | grep -q "^correctness${TAB}N1${TAB}- N1 a sign" || return 1
+    hand_forget; hand_in "$1" a1 "$R/h-indent.md" || return 1
+    hand_same "$1" "$hr"
+}
+hand_row row_hand_indent "one indentation that every line shares does not matter, in the file or in what the hook sees"
+hand_mutant row_hand_indent scripts/agent-watchdog.sh 's/length(ind) + 1)/1)/'
+
+sed 's/a sign/one sign/' "$hr" > "$R/h-word.md"
+grep -v 'second line' "$hr" > "$R/h-drop.md"
+awk '/^- N1/{held = $0; next} {print} held != "" {print held; held = ""}' "$hr" > "$R/h-move.md"
+sed 's/^  second/    second/' "$hr" > "$R/h-shift.md"
+row_hand_changed() {
+    local f
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    for f in word drop move shift; do
+        ! cmp -s "$hr" "$R/h-$f.md" || return 1
+        hand_write "$1" "$R/h-$f.md" || return 1
+        [ "$(hand_mark correctness)" = not-matched ] || return 1
+        [ "$(grep -c "pass 'correctness'.*save it.*handed in" "$tmp/h.out")" = 1 ] || return 1
+    done
+}
+hand_row row_hand_changed "a changed word, a dropped, a moved or a shifted line is not-matched: one line says so and what to do, and it is stamped"
+hand_mutant row_hand_changed scripts/review-stamp.sh 's/\*"=${sum:-none}"\*)/*=*)/'
+
+row_hand_unknown() {
+    hand_forget; hand_write "$1" "$hr" && [ "$(hand_mark correctness)" = unknown ] || return 1
+    # records of another pass and of another commit are none for this one
+    sed '1s/correctness/security/' "$hr" > "$R/h-other1.md"; sed "1s/$SH/0000000/" "$hr" > "$R/h-other2.md"
+    hand_in "$1" a1 "$R/h-other1.md" && hand_in "$1" a2 "$R/h-other2.md" && [ "$(hand_recorded | wc -l | tr -d ' ')" = 2 ] || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=block hand_write "$1" "$hr" || return 1
+    [ "$(hand_mark correctness)" = unknown ] && [ "$(wc -l < "$tmp/h.out" | tr -d ' ')" = 1 ]
+}
+hand_row row_hand_unknown "no record for the pass and the commit is unknown: nothing is said, and block stamps it"
+hand_mutant row_hand_unknown scripts/review-stamp.sh 's/"") mark=unknown ;;//'
+
+row_hand_block() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=block hand_write "$1" "$R/h-word.md"; [ $? -eq 2 ] || return 1
+    [ ! -f "$hstamp" ] && grep -q "pass 'correctness'.*save it.*handed in" "$tmp/h.out" || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=block hand_write "$1" "$hr" && [ "$(hand_mark correctness)" = handed-in ]
+}
+hand_row row_hand_block "block refuses a report that is not the one handed in, leaves no stamp, and stamps the right one"
+hand_mutant row_hand_block scripts/review-stamp.sh 's/"$source_mode" != block/"$source_mode" != never/'
+
+row_hand_off() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=off hand_write "$1" "$R/h-word.md" || return 1
+    [ "$(wc -l < "$tmp/h.out" | tr -d ' ')" = 1 ] && ! grep -q '"source"' "$hstamp"
+}
+hand_row row_hand_off "off says nothing and writes no mark"
+hand_mutant row_hand_off scripts/review-stamp.sh 's/"$source_mode" != off/"$source_mode" != never/'
+
+row_hand_value() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    sed '1s/correctness/spec/' "$hr" > "$R/h-spec.md"
+    printf '{"enabled": true, "review": {"reportSource": "Block"}}' > "$wh/.claude/maxine-agents.json"
+    "$1/scripts/review-stamp.sh" write --head "$HH" --base "$BH" --pass correctness="$R/h-word.md" --pass spec="$R/h-spec.md" > "$tmp/h.out" 2>&1; rc=$?
+    printf '{"enabled": true}' > "$wh/.claude/maxine-agents.json"
+    [ "$rc$(hand_mark correctness)$(hand_mark spec)" = 0not-matchedunknown ] && [ "$(grep -c "reportSource is 'Block'" "$tmp/h.out")" = 1 ]
+}
+hand_row row_hand_value "a value of the config that is none of the three is named once and read as report"
+hand_mutant row_hand_value scripts/review-stamp.sh 's/; m=report ;;/; m=block ;;/'
+
+row_hand_resumed() {
+    hand_forget; hand_in "$1" a1 "$hr" && hand_in "$1" a1 "$R/h-word.md" && hand_in "$1" a1 "$hr" || return 1
+    [ "$(hand_recorded | wc -l | tr -d ' ')" = 2 ] && [ "$(ls "$hled" | wc -l | tr -d ' ')" = 1 ] || return 1
+    hand_same "$1" "$hr" "$R/h-word.md"
+}
+hand_row row_hand_resumed "a resumed agent's second report is a second record, and either one matches"
+hand_mutant row_hand_resumed scripts/agent-watchdog.sh 's/"${had:+$had }/"/'
+
+row_hand_others() {
+    local f="$R/h-none.md" l
+    hand_forget
+    for l in "I looked at it" "## review-correctness -- LOOP1 @ ${SH}9" "## review-taste -- LOOP1 @ $SH" "## review-correctness: LOOP1 @ $SH" "# review-correctness -- LOOP1 @ $SH"; do
+        { printf '%s\n' "$l"; cat "$hr"; } > "$f"
+        hand_in "$1" a1 "$f" || return 1
+    done
+    printf '' > "$f"; hand_in "$1" a1 "$f" || return 1
+    [ -z "$(hand_recorded)" ] && grep -q '"state":"done"' "$hled/a1.json" || return 1
+    { printf '\n \n'; cat "$hr"; } > "$f"; hand_in "$1" a1 "$f" && [ -n "$(hand_recorded)" ] && hand_same "$1" "$hr" "$f" || return 1
+    hand_forget; hand_in "$1" a1 "$hr" && hand_same "$1" "$f"
+}
+hand_row row_hand_others "only a text whose first line that is not empty has the form write demands is recorded, and empty lines before it do not matter"
+hand_mutant row_hand_others scripts/agent-watchdog.sh 's/from = NR/from = 1/'
+hand_mutant row_hand_others scripts/agent-watchdog.sh 's/\[\[ "$first" =~ $re \]\] ||/[[ "$text" =~ ${re#^} ]] ||/'
+
+row_hand_reviewer() {
+    hand_forget; hand_in "$1" a1 "$hr" && hand_type=maxine-agents:swarm-implementer hand_in "$1" a2 "$R/h-word.md" || return 1
+    [ "$(hand_recorded | wc -l | tr -d ' ')" = 2 ] && hand_write "$1" "$R/h-word.md" && [ "$(hand_mark correctness)" = not-matched ] || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=block hand_write "$1" "$R/h-word.md"; [ $? -eq 2 ] || return 1
+    hand_same "$1" "$hr" || return 1
+    hand_forget; hand_type=general-purpose hand_in "$1" a1 "$hr" && [ -n "$(hand_recorded)" ] || return 1
+    MAXINE_AGENTS_REVIEW_REPORTSOURCE=block hand_write "$1" "$hr" && [ "$(hand_mark correctness)" = unknown ]
+}
+hand_row row_hand_reviewer "only what an agent of the type review-<pass> handed in counts: a helper's shortened copy is not-matched, a general agent's report unknown"
+hand_mutant row_hand_reviewer scripts/review-stamp.sh 's/\[^\\"\]\*review-$name/[^\\"]*/'
+
+perl -pe 's/a sign/a sign\0 as it was/' "$hr" > "$R/h-nul.md"; perl -pe 's/a sign/a sign\0 as it is not/' "$hr" > "$R/h-nul2.md"
+row_hand_nul() {
+    local jqs
+    for jqs in 1 0; do
+        hand_forget; _MAXINE_AGENTS_HAS_JQ=$jqs hand_in "$1" a1 "$R/h-nul.md" && hand_write "$1" "$R/h-nul2.md" || return 1
+        [ "$(hand_mark correctness)" = not-matched ] && grep -q 'a sign as it is not' "$wh/.claude/.pr-checks/reviews/$HH-correctness.md" || return 1
+        [ "$jqs" = 0 ] || hand_same "$1" "$R/h-nul.md" || return 1
+    done
+}
+hand_row row_hand_nul "the text behind a NUL byte is kept and compared"
+hand_mutant row_hand_nul scripts/agent-watchdog.sh "s/LC_ALL=C tr -d '.000' | //"
+
+# 1 MB is more than the pipes hold, so its writer comes to the end only when somebody reads it all
+row_hand_unread() {
+    hand_forget; rm -f "$tmp/h.all"; hand_in "$1" a1 "$R/h-other2.md" || return 1
+    { printf 'I looked at ## review-x\n' && awk 'BEGIN { for (i = 0; i < 16384; i++) printf "%063d\n", i }' && : > "$tmp/h.all"; } 2>/dev/null | "$1/scripts/agent-watchdog.sh" report a1
+    [ ! -e "$tmp/h.all" ]
+}
+hand_row row_hand_unread "a text whose first line is no review heading is not read to its end"
+hand_mutant row_hand_unread scripts/agent-watchdog.sh 's/) != want) exit/) != want) next/'
+
+# git worktree list is what the end beat runs between its read of the record and its save
+row_hand_meanwhile() {
+    hand_forget; hand_in "$1" a1 "$hr" || return 1
+    printf '#!/bin/bash\n[ "$1 $2" != "worktree list" ] || "%s" report a1 < "%s"\nexec "%s" "$@"\n' "$1/scripts/agent-watchdog.sh" "$R/h-word.md" "$hgit" > "$tmp/hgitbin/git"
+    PATH="$tmp/hgitbin:$PATH" "$1/scripts/agent-watchdog.sh" beat a1 end SubagentHandback || return 1
+    [ "$(hand_recorded | wc -l | tr -d ' ')" = 2 ] && grep -q '"state":"done"' "$hled/a1.json"
+}
+hgit=$(command -v git); mkdir -p "$tmp/hgitbin"; printf '' > "$tmp/hgitbin/git"; chmod +x "$tmp/hgitbin/git"
+hand_row row_hand_meanwhile "a checksum recorded while the end beat of the hand-back is at work stays in the record"
+hand_mutant row_hand_meanwhile scripts/agent-watchdog.sh 's/\[ -z "$sums" \] ||/true ||/'
+
+# the stand-in for shasum notes what the ledger holds when it is called, then fails; the arguments of every start are noted too
+mkdir -p "$tmp/hbin"
+printf '#!/bin/bash\ncat "%s"/a1.json > "%s"\nps -A -o args= | grep "second line of N1" | grep -v grep >> "%s"\ncat >/dev/null\nexit 1\n' "$hled" "$tmp/h.seen" "$tmp/h.ps" > "$tmp/hbin/shasum"
+chmod +x "$tmp/hbin/shasum"
+row_hand_best_effort() {
+    hand_forget; rm -f "$tmp/h.seen" "$tmp/h.ps"
+    PATH="$tmp/hbin:$PATH" hand_in "$1" a1 "$hr" || return 1
+    grep -q '"state":"done"' "$tmp/h.seen" && [ ! -s "$tmp/h.ps" ] && grep -q '"state":"done"' "$hled/a1.json" && [ -z "$(hand_recorded)" ]
+}
+hand_row row_hand_best_effort "the completion is on record before the checksum starts, no argument holds the text, and a failing checksum changes nothing"
+hand_mutant row_hand_best_effort hooks/agent-spawn-ledger.sh 's/"$wd" complete "$agent_id" --reason/"$wd" list "$agent_id" --reason/'
+hand_mutant row_hand_best_effort scripts/agent-watchdog.sh 's/| shasum -a 256 /| \/bin\/bash -c "shasum; true" "$text" /'
+
+commit_file src/h2.c "int h2;" "rework h"
+HH2=$(git rev-parse HEAD); hstamp2="$wh/.claude/.pr-checks/review-$HH2.json"
+mkreport "$R/h-imp.md" spec "$SH" ACCEPT-WITH-FINDINGS 0 I1
+sed '1s/correctness/security/' "$hr" > "$R/h-sec.md"; sed 's/a sign/one sign/' "$R/h-sec.md" > "$R/h-sec2.md"
+# hand_panel <plugin> [spec report] [accepted]: the panel's own stamp: correctness as handed in, security changed, spec without a record, I1 open
+hand_panel() {
+    hand_forget; rm -f "$hstamp2"
+    hand_in "$1" a1 "$hr" && hand_in "$1" a2 "$R/h-sec.md" || return 1
+    "$1/scripts/review-stamp.sh" write --head "$HH" --base "$BH" --card LOOP1 --pass correctness="$hr" --pass security="$R/h-sec2.md" --pass spec="${2:-$R/h-imp.md}" ${3:+--accepted "$3"} > "$tmp/h.out" 2>&1
+}
+row_hand_carried() {
+    local rs1="$1/scripts/review-stamp.sh"
+    hand_panel "$1" || return 1
+    "$rs1" amend --head "$HH2" --from "$HH" --accepted "spec:I1: fixed" > "$tmp/h.out" 2>&1 || return 1
+    [ "$(hand_mark correctness "$hstamp2") $(hand_mark security "$hstamp2") $(hand_mark spec "$hstamp2")" = "handed-in not-matched unknown" ] || return 1
+    "$rs1" check --head "$HH2" --tier H > "$tmp/h.out" 2>&1 || return 1
+    grep -q 'passes correctness,security,spec, reports handed-in,not-matched,unknown$' "$tmp/h.out" || return 1
+    # a stamp of an older version has no marks
+    sed 's/,"source":"[a-z-]*"//' "$hstamp2" > "$tmp/h.old" && cp "$tmp/h.old" "$hstamp2" && ! grep -q '"source"' "$hstamp2" || return 1
+    "$rs1" check --head "$HH2" --tier H > "$tmp/h.out" 2>&1 && grep -q ', reports unknown,unknown,unknown$' "$tmp/h.out"
+}
+hand_row row_hand_carried "amend carries the marks, check names them, and a stamp without marks checks clean and reads as unknown"
+hand_mutant row_hand_carried scripts/review-stamp.sh 's/^        nrp=/        pl=$(printf "%s" "$pl" | sed "s@,\\"source\\":\\"[a-z-]*\\"@@"); nrp=/'
+
+# --- a refused amend says why, which passes the change needs, and the write line for them ------
+rs_q=$(printf '%q' "$hp/scripts/review-stamp.sh")
+# amend_no <what is refused> <reason> <passes> <head, base and card of the write line> <amend arguments...>
+amend_no() {
+    local label="$1" why="$2" need="$3" want="$4" p; shift 4
+    want="  $rs_q write $want"
+    for p in $(printf '%s' "$need" | tr ',' ' '); do want="$want --pass $p=REPORT-$p"; done
+    out=$("$rs" amend "$@" 2>&1); rc=$?
+    if [ "$rc" -eq 2 ] && [ "$(has "$out" "$why")" = 0 ] && [ "$(has "$out" "needs the passes $need")" = 0 ] && printf '%s\n' "$out" | grep -qxF -- "$want"; then
+        report "refused amend: $label" 0
+    else
+        report "refused amend: $label (rc $rc: $(printf '%s' "$out" | tr '\n' ' ' | head -c 700))" 1
+    fi
+}
+hand_panel "$hp"
+"$rs" amend --head "$HH2" --from "$HH" --accepted "spec:I1: fixed" >/dev/null 2>&1
+commit_file defaults.json "{}" "a change of tier H"
+HH3=$(git rev-parse HEAD); SH3=$(printf '%s' "$HH3" | cut -c1-7)
+all=correctness,security,spec; two=correctness,spec
+at2="--head $HH2 --base $BH --card LOOP1"; at3="--head $HH3 --base $BH --card LOOP1"
+amend_no "no --from" "--from <old-sha> is required" "$two" "$at2" --head "$HH2" --card LOOP1 --accepted "spec:I1: x"
+amend_no "--from that is no commit" "--from 'nowhere' does not resolve" "$two" "$at2" --head "$HH2" --card LOOP1 --from nowhere --accepted "spec:I1: x"
+amend_no "no stamp for --from" "no stamp for $BH" "$two" "$at2" --head "$HH2" --card LOOP1 --from "$BH" --accepted "spec:I1: x"
+amend_no "--head that is no commit names all three passes" "--head 'nowhere' does not resolve" "$all" "--head HEAD-SHA --base $BH --card LOOP1" --head nowhere --from "$HH" --accepted "spec:I1: x"
+amend_no "--base that is no commit names all three passes" "--base 'nowhere' does not resolve" "$all" "--head $HH2 --base BASE-SHA --card LOOP1" --head "$HH2" --from "$HH" --base nowhere --accepted "spec:I1: x"
+amend_no "a malformed --accepted" "accepted entry 'I1 fixed' is not" "$two" "$at2" --head "$HH2" --from "$HH" --accepted "I1 fixed"
+amend_no "an --accepted that matches no Important" "matches no Important id" "$two" "$at2" --head "$HH2" --from "$HH" --accepted "spec:I7: x"
+amend_no "no --accepted, tier L" "at least one --accepted entry" "$two" "$at2" --head "$HH2" --from "$HH"
+report "refused amend: the panel's own stamp gets no advice to go back" "$([ "$(has "$out" "--from")" = 1 ] && echo 0 || echo 1)"
+amend_no "no --accepted on an amended stamp, tier H" "at least one --accepted entry -- nothing is open in the stamp for" "$all" "$at3" --head "$HH3" --from "$HH2"
+report "refused amend: ... and it names the panel's own stamp" "$(has "$out" "--from $HH")"
+cp "$hstamp2" "$tmp/h.keep2"
+row_back_closed() {
+    hand_panel "$1" "" "spec:I1: known" && cp "$tmp/h.keep2" "$hstamp2" || return 1
+    "$1/scripts/review-stamp.sh" amend --head "$HH3" --from "$HH2" > "$tmp/h.out" 2>&1; [ $? -eq 2 ] || return 1
+    grep -q 'at least one --accepted entry' "$tmp/h.out" && ! grep -q -- '--from' "$tmp/h.out"
+}
+hand_row row_back_closed "the way back names no panel stamp whose Importants were all accepted when it was written"
+hand_mutant row_back_closed scripts/review-stamp.sh 's/"${open:-0}" != 0/"$own" != "$1"/'
+mkreport "$R/h-imp2.md" spec "$SH" ACCEPT-WITH-FINDINGS 0 "I1 I2"
+row_back_open() {
+    local rs1="$1/scripts/review-stamp.sh"
+    hand_panel "$1" "$R/h-imp2.md" "spec:I1: known" && "$rs1" amend --head "$HH2" --from "$HH" --accepted "spec:I2: fixed" > "$tmp/h.out" 2>&1 || return 1
+    "$rs1" amend --head "$HH3" --from "$HH2" > "$tmp/h.out" 2>&1; [ $? -eq 2 ] || return 1
+    grep -q -- "--from $HH, .*each of its open Importants" "$tmp/h.out" && "$rs1" amend --head "$HH3" --from "$HH" --accepted "spec:I2: fixed" > "$tmp/h.out" 2>&1
+}
+hand_row row_back_open "the way back: with one Important accepted and one open, it asks for the open one, and works"
+rm -f "$wh/.claude/.pr-checks/review-$HH3.json"; hand_panel "$hp"; "$rs" amend --head "$HH2" --from "$HH" --accepted "spec:I1: fixed" >/dev/null 2>&1
+amend_no "an Important accepted before, tier H" "spec:I1 is already accepted in the stamp for" "$all" "$at3" --head "$HH3" --from "$HH2" --accepted "spec:I1: again"
+report "refused amend: ... and it names the panel's own stamp" "$(has "$out" "--from $HH")"
+amend_no "--rebased with --accepted" "--accepted is not allowed" "$two" "$at2" --rebased --head "$HH2" --from "$HH" --accepted "spec:I1: x"
+amend_no "--rebased with an open Important" "has open Importants" "$two" "$at2" --rebased --head "$HH2" --from "$HH"
+amend_no "--rebased of another change" "is not the old change replayed" "$all" "$at3" --rebased --head "$HH3" --from "$HH2"
+amend_no "--rebased with another --old-base" "is not the fork point" "$all" "$at3" --rebased --old-base "$HH" --head "$HH3" --from "$HH2"
+git checkout -q -b aside "$BH"; commit_file src/aside.c "int a;" "beside the lane"; HA=$(git rev-parse HEAD); git checkout -q lane
+amend_no "a head that is no descendant" "is not an ancestor of" "$two" "--head $HA --base $BH --card LOOP1" --head "$HA" --from "$HH" --accepted "spec:I1: x"
+cp "$hstamp" "$tmp/h.keep"; sed 's/"blockers_open": 0/"blockers_open": 1/' "$tmp/h.keep" > "$hstamp"
+amend_no "an open Blocker" "has open blockers" "$two" "$at2" --head "$HH2" --from "$HH" --accepted "spec:I1: x"
+cp "$tmp/h.keep" "$hstamp"
+echo tampered >> "$wh/.claude/.pr-checks/reviews/$HH-spec.md"
+amend_no "a damaged saved report" "is missing or does not match its hash" "$two" "$at2" --head "$HH2" --from "$HH" --accepted "spec:I1: x"
+report "refused amend: no way out of the amend arm goes past the helper" "$([ "$(sed -n '/^amend)$/,/^    ;;$/p' "$rs" | grep -v '^ *#' | grep -cw exit)" = 0 ] && echo 0 || echo 1)"
+# both ways on work as printed: the panel's own stamp, and the write line with a report in each place
+hand_panel "$hp"
+"$rs" amend --head "$HH3" --from "$HH" --accepted "spec:I1: fixed" >/dev/null 2>&1
+report "refused amend: the panel's own stamp is carried to the later head" $?
+out=$("$rs" amend --head "$HH3" --from "$HH3" 2>&1)
+for p in correctness security spec; do mkreport "$tmp/REPORT-$p" "$p" "$SH3" CLEAN; done
+printf '%s\n' "$out" | sed -n 's/^  //p' > "$tmp/h.line"
+sed "s#=REPORT-#=$tmp/REPORT-#g" "$tmp/h.line" > "$tmp/h.run"
+/bin/bash "$tmp/h.run" > "$tmp/h.out" 2>&1; rc=$?
+report "refused amend: the printed line stamps the head once the reports stand in it (rc $rc)" "$([ "$rc" -eq 0 ] && grep -q "wrote $SH3 passes $all blockers_open 0" "$tmp/h.out" && echo 0 || echo 1)"
+
+# --- the list of places: the search for the same fault elsewhere, an answer for each hit ----------------------------
+# Rows are functions of the plugin under test, as above. $wp: a card FIX1 of kind fix (cards as files), a branch that changes line 1 of a.c.
+wp="$tmp/places-work"; make_fixture_repo "$wp" '{"enabled": true, "kanban": {"source": "files"}}'; cd "$wp" || exit 1
+pdir="$wp/.claude/.pr-checks"
+mkdir -p src tests kanban/done
+for i in FIX1:fix FIX2:fix NEW1:feature ODD1:; do
+    printf -- '---\nid: %s\n%s---\n# %s\n' "${i%%:*}" "${i#*:}" "${i%%:*}" | sed 's/^\([a-z][a-z]*\)---$/kind: \1\n---/' > "kanban/done/${i%%:*}.md"
+done
+printf 'int one(char *s) { return s[4]; }\nint pad;\nint two(char *s) { return s[4]; }\nint two(char *s) { return s[4]; }\nint last;\n' > src/a.c
+printf '#!/bin/bash\n# row_cut_short asks for the length\n' > tests/check-cut.sh
+echo '.claude/.pr-checks/' > .gitignore; git add -A; git commit -q -m "the fault in four places"
+BP=$(git rev-parse HEAD)
+git checkout -q -b places
+sed '1s/.*/int one(char *s) { return len(s) > 4 ? s[4] : 0; }/' src/a.c > "$tmp/p.c" && cp "$tmp/p.c" src/a.c; git commit -q -a -m "FIX1: ask for the length"
+HP=$(git rev-parse HEAD)
+# what write calls beside the stamp itself has rows elsewhere: stand-ins that do nothing save the time
+pp="$tmp/places-plugin"; cp -R "$hp" "$pp"
+for i in risk-tier pr-progress worktree-sweep; do printf '#!/bin/bash\nexit 0\n' > "$pp/scripts/$i.sh"; done
+rm -rf "${tmp:?}/places-mutant"; cp -R "$pp" "$tmp/places-mutant"; pm="$tmp/places-mutant"
+places_row() { if "$1" "$pp"; then report "places: $2" 0; else report "places: $2 ($1: $(head -c 600 "$tmp/p.out" 2>/dev/null | tr '\n' ' '))" 1; fi; }
+# places_mutant <row> <sed program>
+places_mutant() {
+    sed "$2" "$hp/scripts/review-stamp.sh" > "$pm/scripts/review-stamp.sh"
+    if cmp -s "$hp/scripts/review-stamp.sh" "$pm/scripts/review-stamp.sh"; then report "places: a mutant of $1 changes the script ($2)" 1; return; fi
+    if "$1" "$pm"; then report "places: $1 goes red on its mutant ($2)" 1; else report "places: $1 goes red on its mutant" 0; fi
+    cp "$hp/scripts/review-stamp.sh" "$pm/scripts/review-stamp.sh"
+}
+p_reset() { rm -rf "${pdir:?}"; git checkout -q -f places 2>/dev/null; git reset -q --hard "$HP"; }
+p_run() { local p="$1"; shift; "$p/scripts/review-stamp.sh" "$@" > "$tmp/p.out" 2>&1; }
+p_places() { local p="$1"; shift; p_run "$p" places FIX1 --base "$BP" "$@"; }
+p_file() { printf '%s/reviews/%s-places.tsv' "$pdir" "${1:-$(git rev-parse HEAD)}"; }
+p_rows() { sed '1,/^file	line	text	answer$/d' "$(p_file "${1:-}")"; }
+# p_answer <n>=<answer>...: puts the answer behind the last tab of row n
+p_answer() {
+    local a f; f=$(p_file)
+    for a in "$@"; do
+        N="${a%%=*}" A="${a#*=}" perl -i -pe 'BEGIN { $in = 0 } if ($in) { if (++$r == $ENV{N}) { s/\t[^\t]*\n\z/\t$ENV{A}\n/ } } $in = 1 if $_ eq "file\tline\ttext\tanswer\n"' "$f"
+    done
+}
+p_write() { # <plugin> <card> [write options...]
+    local p="$1" c="$2" h; shift 2; h=$(git rev-parse HEAD)
+    mkreport "$R/pl.md" correctness "$(printf '%s' "$h" | cut -c1-7)" CLEAN
+    p_run "$p" write --head "$h" --base "$BP" --card "$c" --pass correctness="$R/pl.md" "$@"
+}
+# p_amend <plugin> <from> [--rebased]
+p_amend() { local p="$1" f="$2"; shift 2; [ $# -gt 0 ] || set -- --accepted "correctness:I1: fixed"; p_run "$p" amend --head "$(git rev-parse HEAD)" --from "$f" "$@"; }
+p_stamp() { cat "$pdir/review-$(git rev-parse HEAD).json" 2>/dev/null; }
+p_counts() { p_stamp | sed -n 's/^  "places": {"rows":\([0-9]*\),"fixed":\([0-9]*\),"safe":\([0-9]*\),"test":\([0-9]*\),"card":\([0-9]*\),"not_checked":\([0-9]*\),"open":\([0-9]*\),.*/\1 \2 \3 \4 \5 \6 \7/p'; }
+p_says() { grep -q -- "$1" "$tmp/p.out"; }
+p_silent() { ! grep -q 'same fault\|search' "$tmp/p.out"; }
+P4='s\[4\]'
+
+row_p_list() {
+    p_reset; p_places "$1" --search "$P4" -- src || return 1
+    printf 'src/a.c\t1\tint one(char *s) { return s[4]; }\t\nsrc/a.c\t3\tint two(char *s) { return s[4]; }\t\nsrc/a.c\t4\tint two(char *s) { return s[4]; }\t\n' > "$tmp/p.want"
+    p_rows > "$tmp/p.got"; cmp -s "$tmp/p.want" "$tmp/p.got" && p_says "3 place(s) with the same fault, 3 without an answer -> $(p_file)"
+}
+places_row row_p_list "the search runs on the commit the branch started from: a row per hit with file, line, text and no answer, beside the saved reports"
+places_mutant row_p_list 's/ -e "$search" "$start" -- / -e "$search" "$head" -- /'
+
+row_p_other() {
+    p_reset; p_places "$1" --search 'int (pad|last)' -- src; [ $? -eq 2 ] || return 1
+    p_says "none of its hits on .* lies on a line that the commits up to .* change" && [ ! -e "$(p_file)" ] || return 1
+    p_places "$1" --search 'no such text' -- src; [ $? -eq 2 ] && p_says 'none of its hits'
+}
+places_row row_p_other "a search without a hit on a line that the branch changes is refused, and so is one without a hit"
+places_mutant row_p_other 's/exit 3 unless $on;//'
+
+# a line that the branch only adds changes no old line: the two lines it stands between count, a line further away does not
+row_p_added() {
+    p_reset; git reset -q --hard "$BP"
+    awk 'NR == 3 { print "int check;" } { print }' src/a.c > "$tmp/p.c" && cp "$tmp/p.c" src/a.c; git commit -q -a -m "FIX1: a check before line 3"
+    p_places "$1" --search 'int two' -- src && p_places "$1" --search 'int pad' -- src || return 1
+    p_places "$1" --search 'int (one|last)' -- src; [ $? -eq 2 ] && p_says 'none of its hits'
+}
+places_row row_p_added "a hit beside an added line counts, one further away does not"
+places_mutant row_p_added 's/(\$n ? \$n - 1 : 1)/($n ? $n - 1 : 9)/'
+places_mutant row_p_added 's/(\$n ? \$n - 1 : 1)/($n ? $n - 1 : -1)/'
+
+row_p_renamed() {
+    p_reset; git reset -q --hard "$BP"; git mv src/a.c src/z.c
+    sed '3s/.*/int two(char *s) { return at(s, 4); }/' src/z.c > "$tmp/p.c" && cp "$tmp/p.c" src/z.c; git commit -q -a -m "FIX1: rename and fix"
+    p_places "$1" --search 'int two' -- src && [ "$(p_rows | cut -f1,2 | tr '\t\n' ': ')" = "src/a.c:3 src/a.c:4 " ] || return 1
+    p_places "$1" --search 'int one' -- src; [ $? -eq 2 ]
+}
+places_row row_p_renamed "a renamed file counts with its old name, and only its changed lines count"
+places_mutant row_p_renamed 's/ -M -U0 / --no-renames -U0 /'
+
+row_p_many() {
+    p_reset; git reset -q --hard "$BP"
+    git checkout -q -b many 2>/dev/null || git checkout -q many; git reset -q --hard "$BP"
+    awk 'BEGIN { for (i = 1; i <= 101; i++) print "row " i " s[9]" }' > src/m.c; git add src/m.c; git commit -q -m many
+    BM=$(git rev-parse HEAD); sed '1s/9/len/' src/m.c > "$tmp/p.c" && cp "$tmp/p.c" src/m.c; git commit -q -a -m "FIX1: one of them"
+    p_run "$1" places FIX1 --base "$BM" --search 's\[9\]' -- src; rc=$?
+    [ "$rc" -eq 2 ] && p_says "more than 100 places: narrow the search or cut the card" && [ ! -e "$(p_file)" ] || return 1
+    p_run "$1" places FIX1 --base "$BM" --search '^row .* s\[9\]' -- src ':!src/none.c'; [ $? -eq 2 ] || return 1
+    p_run "$1" places FIX1 --base "$BM" --search 'row ([1-9]|[1-9][0-9]|100) s\[9\]' -- src && [ "$(p_rows | wc -l | tr -d ' ')" = 100 ]
+}
+places_row row_p_many "101 hits are refused, 100 are not"
+places_mutant row_p_many 's/ if @hit > 100/ if @hit > 101/'
+
+row_p_refused() {
+    p_reset; rm -f "$tmp/p.ran"
+    p_places "$1" --search 's[4' -- src; [ $? -eq 2 ] && p_says "fatal: .*'s\[4': ." || return 1
+    p_places "$1" --search "x\$(touch $tmp/p.ran)\`touch $tmp/p.ran\`" -- "\$(touch $tmp/p.ran)" '*'; [ $? -eq 2 ] || return 1
+    p_places "$1" --search '--open-files-in-pager=touch' -- --help; [ $? -eq 2 ] && p_says 'none of its hits' || return 1
+    [ ! -e "$tmp/p.ran" ] && [ ! -e "$(p_file)" ]
+}
+places_row row_p_refused "an expression that git refuses is refused with git's words, and no expression or path runs or reads as an option"
+places_mutant row_p_refused 's/RS_WHY=$(LC_ALL=C tr/RS_WHY=x; : $(LC_ALL=C tr/'
+places_mutant row_p_refused 's/ -e "$search" "$start" -- / "$start" "$search" -- /'
+
+row_p_usage() {
+    p_reset; local nl=$'\n'
+    p_run "$1" places; [ $? -eq 2 ] && p_says usage || return 1
+    p_places "$1" -- src; [ $? -eq 2 ] && p_says "is required" || return 1
+    p_places "$1" --search "a${nl}int" -- src; [ $? -eq 2 ] && p_says 'one line' || return 1
+    p_places "$1" --search "$P4" -- "src${nl}x"; [ $? -eq 2 ] && p_says 'one line'
+}
+places_row row_p_usage "no card, no search and a line break in the search or a path are refused"
+places_mutant row_p_usage 's/\*\[\[:cntrl:\]\]\*)/*nothing*)/'
+
+pgit=$(command -v git); mkdir -p "$tmp/pgitbin"
+printf '#!/bin/bash\n[ -z "${PGIT_LOG:-}" ] || printf "%%s\\n" "$*" >> "$PGIT_LOG"\ncase " $* " in *" ${PGIT_SLOW:-grep} "*) sleep 30 ;; esac\nexec "%s" "$@"\n' "$pgit" > "$tmp/pgitbin/git"; chmod +x "$tmp/pgitbin/git"
+# an awk that ends the look-up of test names, and only that, as the time limit does
+printf '#!/bin/bash\ncase "${PAWK_LATE:-}$*" in (yes*"want["*) exit 124 ;; esac\nexec "%s" "$@"\n' "$(command -v awk)" > "$tmp/pgitbin/awk"; chmod +x "$tmp/pgitbin/awk"
+row_p_slow() {
+    p_reset
+    ( PATH="$tmp/pgitbin:$PATH"; REVIEW_STAMP_PLACES_TIMEOUT=1 p_places "$1" --search "$P4" -- src ); [ $? -eq 2 ] && p_says 'did not finish in time' && [ ! -e "$(p_file)" ]
+}
+places_row row_p_slow "a search that does not end is stopped and refused"
+
+# every kind of text: a tab, a CR, bytes that are no UTF-8, an umlaut, a long line, an answer and a credential as text; a name with a blank, a dash, an umlaut
+row_p_text() {
+    local long f; long=$(awk 'BEGIN { for (i = 0; i < 400; i++) printf "\303\244" }')
+    p_reset; git reset -q --hard "$BP"; git checkout -q -B texts
+    f="$(printf '\303\274ber mein.c')"
+    printf '\ts[5]\tsafe: it says so\r\ns[5] \377\376\ns[5] %s\ns[5] %sx\ns[5] \303\274\nfixed s[5]\ns[5] a\rb \033[31m\n' "$long" "$long" > "$f"
+    printf 's[5]\n' > ./-dash.c; git add -A; git commit -q -m texts; BT=$(git rev-parse HEAD)
+    printf 'len(5)\n' > ./-dash.c; git commit -q -a -m "FIX1: one"
+    p_run "$1" places FIX1 --base "$BT" --search 's\[5\]' -- "$f" -dash.c || return 1
+    [ "$(p_rows | wc -l | tr -d ' ')" = 8 ] && [ "$(p_rows | awk -F '\t' 'NF != 4 || $4 != "" { b++ } END { print b + 0 }')" = 0 ] || return 1
+    p_rows > "$tmp/p.got"; perl -ne 'exit 1 unless utf8::decode($_); exit 1 if /[\x00-\x08\x0b-\x1f\x7f]/' "$tmp/p.got" || return 1
+    grep -qxF -- "$(printf -- '-dash.c\t1\ts[5]\t')" "$tmp/p.got" && grep -qF "$(printf '%s\t1\t' "$f")"'\ts[5]\tsafe: it says so'"$(printf '\t')" "$tmp/p.got" \
+        && grep -qF 's[5] \xff\xfe' "$tmp/p.got" && grep -qF "$(printf 's[5] \303\274')" "$tmp/p.got" && grep -qF 's[5] a\x0db \x1b[31m' "$tmp/p.got" || return 1
+    [ "$(grep -c 'cut: [0-9]* bytes, checksum' "$tmp/p.got")" = 2 ] && [ "$(grep 'cut: ' "$tmp/p.got" | cut -f3 | sort -u | wc -l | tr -d ' ')" = 2 ] \
+        && [ "$(awk '{ print length($0) }' "$tmp/p.got" | sort -n | tail -1)" -lt 400 ] || return 1
+    # the same again: each row finds its answer, whatever its text
+    p_answer 1="safe: a" 2="safe: b" 3="safe: c" 4="safe: d" 5="safe: e" 6="safe: f" 7="safe: g" 8="safe: h"; p_rows > "$tmp/p.want"
+    p_run "$1" places FIX1 --base "$BT" --search 's\[5\]' -- "$f" -dash.c && p_rows > "$tmp/p.got" && cmp -s "$tmp/p.want" "$tmp/p.got"
+}
+places_row row_p_text "each kind of text and of file name gives one row of four fields, readable, and is found again"
+places_mutant row_p_text 's/ unless utf8::decode($u);/;/'
+places_mutant row_p_text 's/s\/\\t\/\\\\t\/g; //'
+places_mutant row_p_text 's/$s .= sprintf .*/;/'
+
+row_p_asked() {
+    local m
+    for m in report ""; do
+        p_reset; MAXINE_AGENTS_REVIEW_SAMEPLACES=$m p_write "$1" FIX1 || return 1
+        p_says "FIX1 is a fix, and nothing shows the search" && p_says 'places FIX1 --search' && p_says -- '--no-search' && [ -z "$(p_counts)" ] && [ -n "$(p_stamp)" ] || return 1
+    done
+    p_reset; MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1; [ $? -eq 2 ] && p_says "nothing shows the search" && [ -z "$(p_stamp)" ] || return 1
+    p_reset; MAXINE_AGENTS_REVIEW_SAMEPLACES=off p_write "$1" FIX1 && p_silent && [ -n "$(p_stamp)" ] || return 1
+    p_places "$1" --search "$P4" -- src && MAXINE_AGENTS_REVIEW_SAMEPLACES=off p_write "$1" FIX1 && p_silent && [ -z "$(p_counts)" ] || return 1
+    MAXINE_AGENTS_REVIEW_SAMEPLACES=off p_write "$1" FIX1 --no-search 'one text' && [ -z "$(p_stamp | jq -r '.no_search // ""')" ] \
+        && [ "$(grep -c 'is off, so the reason given with --no-search is not recorded' "$tmp/p.out")" = 1 ] && ! p_says 'say so for'
+}
+places_row row_p_asked "without a list, report says what is missing and stamps, block refuses, off is silent"
+places_mutant row_p_asked 's/\[ "$mode" != block \] ||/true ||/'
+places_mutant row_p_asked 's/\[ "$mode" != off \] \&\& //'
+places_mutant row_p_asked 's/^    if \[ -n "$no_search" \] \&\& \[ "$places_mode" = off \]; then/    if false; then/'
+
+# off, by amend: no list and no reason in the new stamp, and the tracker is not asked, whatever the old stamp has
+row_p_off_amend() {
+    local with
+    for with in list reason; do
+        p_reset; mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+        p_places "$1" --search "$P4" -- src && p_answer 1="card: FIX2" 2=fixed && cp "$(p_file)" "$tmp/p.full" || return 1
+        if [ "$with" = reason ]; then set -- "$1" --no-search 'one text'; else set -- "$1"; fi
+        p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" "${@:2}" && git commit -q --allow-empty -m "FIX1: rework" || return 1
+        : > "$tmp/pgh.log"; cp "$tmp/p.full" "$(p_file "$HP")"
+        ( export PATH="$tmp/pghbin:$PATH" GH_LOG="$tmp/pgh.log" PGH_ISSUES="$tmp/pissues.json" KANBAN_SOURCE=issues KANBAN_ISSUES_REPO=o/r MAXINE_AGENTS_REVIEW_SAMEPLACES=off; p_amend "$1" "$HP" ) || return 1
+        [ -n "$(p_stamp)" ] && [ -z "$(p_counts)" ] && [ -z "$(p_stamp | jq -r '.no_search // ""')" ] && [ "$(p_lists)" = 0 ] && p_silent && [ ! -e "$(p_file)" ] && cmp -s "$tmp/p.full" "$(p_file "$HP")" || return 1
+    done
+}
+
+row_p_value() {
+    p_reset; MAXINE_AGENTS_REVIEW_SAMEPLACES=Block p_write "$1" FIX1 && [ "$(grep -c "samePlaces is 'Block', not report, block or off" "$tmp/p.out")" = 1 ] && p_says 'nothing shows the search'
+}
+places_row row_p_value "any other value is named once and read as report"
+
+row_p_kinds() {
+    export MAXINE_AGENTS_REVIEW_SAMEPLACES=block
+    p_reset; p_write "$1" NEW1 && p_silent && p_run "$1" write --head "$HP" --base "$BP" --pass correctness="$R/pl.md" && p_silent || return 1
+    for c in ODD1 GONE1; do
+        p_write "$1" "$c" && p_says "the kind of $c could not be read, so no list" && [ "$(grep -c 'same fault' "$tmp/p.out")" = 1 ] || return 1
+    done
+    # tests and documents only: nobody is asked, whatever the kind
+    git reset -q --hard "$BP"; echo '# more' >> tests/check-cut.sh; mkdir -p docs FooTests; echo x > docs/a.md; echo x > FooTests/Cut.swift; git add -A; git commit -q -m "FIX1: tests"
+    p_write "$1" FIX1 && p_silent && p_write "$1" GONE1 && p_silent || return 1
+    # an instruction of an agent is no document, and a name that only holds the word is no test
+    mkdir -p .claude/agents; echo x > .claude/agents/a.md; git add -f .claude/agents/a.md; git commit -q -m "FIX1: an agent"; p_write "$1" FIX1; [ $? -eq 2 ] || return 1
+    git reset -q --hard HEAD~1; echo x > src/latest.c; git add -A; git commit -q -m "FIX1: code"; p_write "$1" FIX1; [ $? -eq 2 ]
+}
+row_p_kinds_env() { local rc; row_p_kinds "$1"; rc=$?; unset MAXINE_AGENTS_REVIEW_SAMEPLACES; return "$rc"; }
+places_row row_p_kinds_env "only a card of kind fix with a change to more than tests and documents is asked; a kind that cannot be read is named and not asked"
+places_mutant row_p_kinds_env 's/^        "$card fix") ;;/        "$card "*) ;;/'
+places_mutant row_p_kinds_env 's/ || return 0$/ || true/'
+
+row_p_answers() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2=fine || return 1
+    p_write "$1" FIX1 && p_says "2 of the places with the same fault have no answer that holds (the first is src/a.c:3): answer them in $(p_file)" && [ "$(p_counts)" = "3 1 0 0 0 0 2" ] || return 1
+    MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1; [ $? -eq 2 ] || return 1
+    p_answer 2="safe:" ; p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 0 0 0 0 2" ] || return 1
+    p_answer 2="safe: only called with the header" 3="card: FIX2"
+    MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1 && p_silent && [ "$(p_counts)" = "3 1 1 0 1 0 0" ] || return 1
+    [ "$(p_stamp | sed -n 's/^  "places": .*"sha256":"\([0-9a-f]*\)"},$/\1/p')" = "$(shasum -a 256 "$(p_file)" | cut -c1-64)" ] || return 1
+    p_stamp | jq -e '.places.rows == 3 and .places.report == ".claude/.pr-checks/reviews/'"$HP"'-places.tsv"' > /dev/null && p_run "$1" check --head "$HP" --base "$BP" --tier L; p_says 'needs passes'
+}
+places_row row_p_answers "write asks for every row, takes the four answers, and the stamp holds the counts, the path and the checksum"
+places_mutant row_p_answers 's/^        \$4 == "fixed" { f++; next }/        $4 != "" { f++; next }/'
+
+row_p_names() {
+    p_reset; p_places "$1" --search "$P4" -- src || return 1
+    p_answer 1="test: tests/check-cut.sh" 2="test: row_cut_short" 3="test: row_cut"
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 2 0 0 1" ] && [ "$(p_rows | cut -f4 | tail -1)" = "test: row_cut (not in the tree)" ] || return 1
+    # the word stands in the code, not in a test; a folder is no test either
+    p_answer 1="test: tests" 2="test: last" 3="test: src/a.c"; p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 0 0 0 3" ] || return 1
+    p_answer 1="test: .gitignore" 2="test: kanban/done/FIX1.md" 3="test: tests/none.sh"; p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 0 0 0 3" ] || return 1
+    # the tree is that of the head: a test that the branch adds counts, and the mark goes once the answer holds
+    p_answer 1=fixed 2="test: row_new" 3="test: row_new"; p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 0 0 0 0 2" ] || return 1
+    echo 'row_new' >> tests/check-cut.sh; git commit -q -a -m "FIX1: its test"; p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 0 2 0 0 0" ] && p_silent
+}
+places_row row_p_names "test: names a test file, or a word in one, that the tree of the head has; the faulty file itself is none, and a row that names another is marked"
+places_mutant row_p_names 's/tested ? " (not in the tree)"/tested ? ""/'
+places_mutant row_p_names 's/^            case "$n" in (${g#":(top)"}) /            case "$n" in (*) /'
+
+# one look answers for every name, also when one name stands inside another or runs into it; when it does not end, the rows are marked and stay
+row_p_lookup() {
+    p_reset; printf 'a long name of it\n' >> tests/check-cut.sh; git commit -q -a -m "FIX1: names"
+    p_places "$1" --search 'int (one|two)' -- src || return 1
+    p_answer 1="test: long name" 2="test: name of it" 3="test: name"; : > "$tmp/pgit.log"
+    PATH="$tmp/pgitbin:$PATH" PGIT_SLOW=nothing PGIT_LOG="$tmp/pgit.log" p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 3 0 0 0" ] && [ "$(grep -c '^grep .*F' "$tmp/pgit.log")" = 1 ] || return 1
+    PATH="$tmp/pgitbin:$PATH" PGIT_SLOW=-hIwF REVIEW_STAMP_PLACES_TIMEOUT=1 p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 3 0 3 0" ] && [ "$(p_rows | cut -f4 | grep -c 'name.* (not checked)$')" = 3 ] || return 1
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 3 0 0 0" ] || return 1
+    # the lines are there, but going through them reached the limit
+    PATH="$tmp/pgitbin:$PATH" PGIT_SLOW=nothing PAWK_LATE=yes p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 3 0 3 0" ]
+}
+places_row row_p_lookup "one look finds every named test; one that does not end leaves the rows answered and marked as not checked"
+places_mutant row_p_lookup 's/ git grep -hIwF / git grep -ohIwF /'
+places_mutant row_p_lookup 's/^    \[ "$rc" -le 1 \]$/    true/'
+places_mutant row_p_lookup 's/ "$tmpd\/test_lines" || return 1$/ "$tmpd\/test_lines"/'
+
+row_p_cards() {
+    p_reset; p_places "$1" --search "$P4" -- src || return 1
+    p_answer 1="card: FIX2" 2="card: FIX3" 3="card: *"
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 0 1 0 2" ] && [ "$(p_rows | cut -f4 | tr '\n' '|')" = "card: FIX2|card: FIX3 (no such card)|card: * (no such card)|" ]
+}
+places_row row_p_cards "card: names a card that the tracker has"
+places_mutant row_p_cards 's/looked ? " (no such card)"/looked ? ""/'
+
+# the tracker on GitHub: this stand-in answers the one list call with every card, and notes each call
+mkdir -p "$tmp/pghbin"
+cat > "$tmp/pghbin/gh" <<'PGH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$*" in *"/issues?"*) ;; *) exit 1 ;; esac
+[ -z "${GH_HANG:-}" ] || sleep "$GH_HANG"
+[ -z "${GH_FAIL:-}" ] || exit 1
+while [ $# -gt 0 ]; do case "$1" in --jq) q="$2"; shift 2 ;; *) url="$1"; shift ;; esac; done
+[ "$url" = "${url#*labels=id%3A}" ] || sel="${url#*labels=id%3A}"; sel="${sel%%&*}"
+jq --arg s "${sel:-}" '[.[] | select($s == "" or any(.labels[]; .name == "id:" + $s))]' "$PGH_ISSUES" | jq -r "$q"
+PGH
+chmod +x "$tmp/pghbin/gh"
+for i in FIX1:fix FIX2:fix FIX3:chore FIX4:docs; do
+    printf '{"number":%s,"title":"t","body":"b","state":"open","labels":[{"name":"kind:%s"},{"name":"id:%s"}]}\n' "${i#FIX}" "${i#*:}" "${i%%:*}" | sed 's/"number":\([0-9]\)[^,]*/"number":\1/'
+done | jq -s . > "$tmp/pissues.json"
+p_hub() { # <plugin> [VAR=value...]: write for FIX1 with the cards on GitHub
+    local p="$1"; shift; : > "$tmp/pgh.log"
+    # shellcheck disable=SC2163 # each further argument is NAME=value
+    ( export PATH="$tmp/pghbin:$PATH" GH_LOG="$tmp/pgh.log" PGH_ISSUES="$tmp/pissues.json" KANBAN_SOURCE=issues KANBAN_ISSUES_REPO=o/r "$@"; p_write "$p" FIX1 )
+}
+p_lists() { grep -c '"kind:"' "$tmp/pgh.log" || true; }
+places_row row_p_off_amend "off: amend records neither a list nor a reason, asks nobody, and leaves the list where it is"
+places_mutant row_p_off_amend 's/^    if \[ "$(_rs_mode samePlaces)" != off \]; then/    if true; then/'
+row_p_hub() {
+    p_reset; p_hub "$1" && p_says 'FIX1 is a fix, and nothing' && [ "$(p_lists)" = 1 ] || return 1
+    p_places "$1" --search "$P4" -- src && p_answer 1="card: FIX2" 2="card: FIX3" 3="card: FIX4" && p_hub "$1" || return 1
+    [ "$(p_counts)" = "3 0 0 0 3 0 0" ] && [ "$(p_lists)" = 1 ] && p_silent || return 1
+    p_answer 3="card: FIX9"; p_hub "$1" && [ "$(p_counts)" = "3 0 0 0 2 0 1" ] && p_says 'the first is src/a.c:4'
+}
+places_row row_p_hub "with the cards on GitHub one read answers for all rows"
+
+# the cards as refs on a bare repository: the kind and the ids come from there
+git init -q --bare "$tmp/ptracker.git"
+row_p_refs() {
+    printf '{"enabled": true, "kanban": {"source": "refs"}, "tracker": {"remote": "%s"}}' "$tmp/ptracker.git" > "$tmp/p.json"
+    p_reset; cp "$tmp/p.json" "$wp/.claude/maxine-agents.json"
+    for i in FIX1 FIX2; do "$hp/scripts/kanban.sh" stage "$wp/kanban/done/$i.md" > "$tmp/p.out" 2>&1 || return 1; done
+    p_write "$1" FIX1 && p_says 'FIX1 is a fix, and nothing' && p_places "$1" --search "$P4" -- src && p_answer 1="card: FIX2" 2="card: NEW1" 3="card: FIX1" || return 1
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 0 2 0 1" ] && [ "$(p_rows | cut -f4 | sed -n 2p)" = "card: NEW1 (no such card)" ]
+}
+places_row row_p_refs "with the cards as refs the kind and the cards are read from the tracker"
+row_p_unread() {
+    local v
+    for v in GH_FAIL=1 GH_HANG=30; do
+        p_reset; p_places "$1" --search "$P4" -- src && p_answer 1="card: FIX2" 2="card: FIX3" 3=fixed || return 1
+        p_hub "$1" "$v" REVIEW_STAMP_PLACES_TIMEOUT=2 MAXINE_AGENTS_REVIEW_SAMEPLACES=block || return 1
+        [ "$(p_counts)" = "3 1 0 0 2 2 0" ] && p_silent && [ "$(p_rows | cut -f4 | head -1)" = "card: FIX2 (not checked)" ] || return 1
+        # the next write looks again, and the mark goes
+        p_hub "$1" && [ "$(p_counts)" = "3 1 0 0 2 0 0" ] || return 1
+        p_reset; p_hub "$1" "$v" REVIEW_STAMP_PLACES_TIMEOUT=2 MAXINE_AGENTS_REVIEW_SAMEPLACES=block && p_says 'the kind of FIX1 could not be read' || return 1
+    done
+}
+places_row row_p_unread "a tracker that fails or hangs leaves the row answered and marked as not checked, and the card is not asked for a list"
+places_mutant row_p_unread 's/ (no such card)" : " (not checked)"/ (no such card)" : " (no such card)"/'
+
+# the answers go along: to a later commit without a new run of places, and over a merge of the default branch that moves, changes and adds lines
+row_p_later() {
+    p_reset; git checkout -q --detach; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" || return 1
+    echo 'int more;' >> src/a.c; git commit -q -a -m "FIX1: rework"
+    MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1 && p_silent && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] && [ "$(p_rows | cut -f4 | tr '\n' '|')" = "fixed|safe: a|safe: b|" ] || return 1
+    p_places "$1" --search 'char \*s' -- src && [ "$(p_rows | cut -f4 | tr '\n' '|')" = "fixed|safe: a|safe: b|" ] || return 1
+    # a row that was taken out of the list is back, without an answer
+    grep -v 'int one' "$(p_file)" > "$tmp/p.c"; cp "$tmp/p.c" "$(p_file)"; p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 2 0 0 0 1" ] && p_says 'the first is src/a.c:1)'
+}
+places_row row_p_later "a later commit of the branch takes the list over, also with a wider search, and a row that was taken out is back"
+places_mutant row_p_later 's/merge-base --is-ancestor "${s%-places.tsv}" "$head"/merge-base --is-ancestor "$head" "${s%-places.tsv}"/'
+
+row_p_merged() {
+    local keep="$BP" rc
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" || return 1
+    git checkout -q -B moved "$BP"
+    awk '/^int pad/ { print; print "int top;"; print "int mid;"; next } /^int last/ { $0 = "int new(char *s) { return s[4]; }" } { print }' src/a.c > "$tmp/p.c"; cp "$tmp/p.c" src/a.c
+    git commit -q -a -m "main moves the lines and adds one"; BP=$(git rev-parse HEAD); git checkout -q places
+    git merge -q --no-edit moved > /dev/null 2>&1; p_write "$1" FIX1; rc=$?
+    [ "$rc" -eq 0 ] && [ "$(p_rows | cut -f2,4 | tr '\t\n' ' |')" = "1 fixed|5 safe: a|6 safe: b|7 |" ] || { BP="$keep"; return 1; }
+    # one more line with the text of two others: nobody can tell which answer was whose
+    git checkout -q moved; awk '{ print } /^int two/ && !n++ { print }' src/a.c > "$tmp/p.c"; cp "$tmp/p.c" src/a.c; git commit -q -a -m "main adds a twin"; BP=$(git rev-parse HEAD)
+    git checkout -q places; git merge -q --no-edit moved > /dev/null 2>&1; p_write "$1" FIX1; rc=$?
+    BP="$keep"; [ "$rc" -eq 0 ] && [ "$(p_rows | cut -f2,4 | tr '\t\n' ' |')" = "1 fixed|5 |6 |7 |8 |" ]
+}
+places_row row_p_merged "after a merge of the default branch the search runs on the new start: moved lines keep their answers, new ones have none, and a new twin costs the twins theirs"
+places_mutant row_p_merged 's/ == $now{$k} / /'
+
+row_p_rebased() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" && git commit -q --amend -m "FIX1: the same, another commit" || return 1
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] || return 1
+    # another branch, and another card, start without an answer
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed && git checkout -q -B second "$BP" || return 1
+    echo 'int s4;' >> src/a.c; git commit -q -a -m "FIX1: another try"; p_write "$1" FIX1 && p_says 'nothing shows the search' || return 1
+    git checkout -q places; p_write "$1" FIX2 && p_says 'FIX2 is a fix, and nothing shows' || return 1
+    p_run "$1" places FIX2 --base "$BP" --search "$P4" -- src; [ $? -eq 2 ] && p_says 'has the list of FIX1 already' && [ "$(p_rows | cut -f4 | head -1)" = fixed ] || return 1
+    # nor does amend: the new head has the list of another card
+    git checkout -q -B third places; p_run "$1" places FIX2 --base "$BP" --search "$P4" -- src; git commit -q --allow-empty -m "FIX1: rework"
+    mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && p_run "$1" places FIX2 --base "$BP" --search "$P4" -- src && p_answer 1="safe: of FIX2" || return 1
+    p_amend "$1" "$HP" && p_says 'no list of places: .* has the list of FIX2 already' && [ -z "$(p_counts)" ] && [ "$(p_rows | cut -f4 | head -1)" = "safe: of FIX2" ]
+}
+places_row row_p_rebased "a rebased branch keeps its list; another branch and another card do not get it, nor write over it"
+places_mutant row_p_rebased 's/|| { \[ -n "$b" \]/|| { false/'
+places_mutant row_p_rebased 's/^        elif \[ "$(_rs_places_field "$own" card)" != "$1" \]; then/        elif false; then/'
+
+row_p_changed() {
+    # the search that the list names finds nothing on a changed line any more: said, stamped with the list as it was; block refuses
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" || return 1
+    git checkout -q "$BP" -- src/a.c; echo 'int else_;' > src/c.c; git add -A; git commit -q -m "FIX1: take it back"
+    p_write "$1" FIX1 && p_says 'could not be run again for .*: none of its hits' && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] || return 1
+    MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1; [ $? -eq 2 ]
+}
+places_row row_p_changed "a search that no longer fits the change is said in report and refused in block, and the answers stay"
+
+# the answers count only when they were looked at for this head, also when the search cannot be run for it
+. "$script_dir/lib/no-tool-path.sh"
+pnoperl=$(devloop_path_sans_tool perl)
+row_p_unrun() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1="test: no_such_test" 2="card: NOPE9" 3="card: NOPE8" || return 1
+    PATH="$tmp/pgitbin:$PATH" PGIT_SLOW=-nzIE REVIEW_STAMP_PLACES_TIMEOUT=1 p_write "$1" FIX1 && p_says 'could not be run again for .*: it did not finish in time.*; 3 of the places' || return 1
+    [ "$(p_counts)" = "3 0 0 0 0 0 3" ] && [ "$(p_stamp | jq -c .places.searched)" = false ] && p_run "$1" show --head "$HP" --findings && p_says "	S	the search was not run again for this head\$" || return 1
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 0 0 0 0 0 3" ] && [ "$(p_stamp | jq -c .places.searched)" = true ] && p_run "$1" show --head "$HP" --findings && ! p_says 'not run again'
+}
+places_row row_p_unrun "when the search cannot be run again the answers are judged all the same, and the stamp and the receipt's text say so"
+places_mutant row_p_unrun 's/^        _rs_places_judge "$tmpd\/places" > /        cp "$tmpd\/places" "$tmpd\/places_judged"; : > /'
+places_mutant row_p_unrun 's/searched=false; //'
+row_p_noperl() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="test: row_cut_short" 3="safe: a" || return 1
+    PATH="$pnoperl" p_write "$1" FIX1 && p_says 'perl is not on PATH' && [ "$(p_counts)" = "3 1 1 1 0 0 0" ] && [ "$(p_stamp | jq -c .places.searched)" = false ] || return 1
+    git commit -q --allow-empty -m "FIX1: rework"; mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && PATH="$pnoperl" p_amend "$1" "$HP" && [ "$(p_counts)" = "3 1 1 1 0 0 0" ]
+}
+places_row row_p_noperl "without perl write and amend go on, look at the answers and keep them"
+
+# the answers were written by hand: an edited line of column names and CRLF do not lose them
+row_p_header() {
+    local how
+    for how in columns crlf both; do
+        p_reset; p_places "$1" --search "$P4" -- src || return 1
+        p_answer 1="safe: a" 2="safe: b" 3="card: FIX2"
+        case "$how" in
+            (columns) awk -F '\t' -v OFS='\t' '!/^#/ { $4 = "fixed" } { print }' "$(p_file)" > "$tmp/p.c" ;;
+            (crlf) awk '{ printf "%s\r\n", $0 }' "$(p_file)" > "$tmp/p.c" ;;
+            (both) awk -F '\t' -v OFS='\t' '{ $4 = "fixed"; printf "%s\r\n", $0 }' "$(p_file)" > "$tmp/p.c" ;;
+        esac
+        cp "$tmp/p.c" "$(p_file)"; p_write "$1" FIX1 && p_silent && ! p_says "list of" || return 1
+        [ "$(p_counts)" = "$([ "$how" = crlf ] && echo '3 0 2 0 1 0 0' || echo '3 3 0 0 0 0 0')" ] && ! grep -q "$(printf '\r')" "$(p_file)" && [ ! -e "$(p_file).old" ] || return 1
+        cp "$tmp/p.c" "$(p_file)"; p_places "$1" --search "$P4" -- src && p_says ' 0 without an answer' || return 1
+    done
+}
+places_row row_p_header "a changed line of column names and CRLF lose no answer"
+places_mutant row_p_header 's/^        !rows \&\& $1 == "file" .* { rows = 1;/        !rows \&\& $0 == "file\\tline\\ttext\\tanswer" { rows = 1;/'
+places_mutant row_p_header 's/{ sub(\/\\r$\/, "") }/{ }/g'
+
+# p_damage <kind>: the list on stdin, damaged
+p_damage() {
+    case "$1" in
+        (columns) grep -v '^file' ;;
+        (nocard) grep -v '^# card' ;;
+        (nosearch) grep -v '^# search' ;;
+        (blankcard) sed 's/^\(# card\).*/\1/' ;;
+        (search) awk '{ print } /^# search/ { print "# search\tcorrectness\tN9\t- N9 forged" }' ;;
+        (card|branch|start) awk -v k="# $1" '{ print } index($0, k "\t") == 1 { print k "\tFIX1" }' ;;
+        (row) sed 's/^src.*4.*2.*/a remark/; $s/.*/a remark/' ;;
+        (spaces) tr '\t' ' ' ;;
+        (binary) head -c 3000 /dev/urandom ;;
+        (empty) : ;;
+    esac
+}
+row_p_damaged() {
+    local kind f h
+    for kind in columns nocard nosearch blankcard search card branch start row spaces binary empty; do
+        p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" || return 1
+        f=$(p_file); p_damage "$kind" < "$f" > "$tmp/p.bad"; cp "$tmp/p.bad" "$f"; echo "$kind" > "$tmp/p.kind"
+        p_write "$1" FIX1 && p_says "list of places $f is damaged (" && p_says 'nothing shows the search' && [ -n "$(p_stamp)" ] && [ -z "$(p_counts)" ] && cmp -s "$tmp/p.bad" "$f" || return 1
+        p_write "$1" NEW1 && p_says "$f is damaged" && cmp -s "$tmp/p.bad" "$f" || return 1
+        MAXINE_AGENTS_REVIEW_SAMEPLACES=block p_write "$1" FIX1; [ $? -eq 2 ] && p_says "repair or delete $f" && cmp -s "$tmp/p.bad" "$f" || return 1
+        p_places "$1" --search "$P4" -- src; [ $? -eq 2 ] && p_says "repair or delete $f" && cmp -s "$tmp/p.bad" "$f" && [ ! -e "$f.old" ] || return 1
+    done
+    # what the messages say to do works
+    rm -f "$f"; p_places "$1" --search "$P4" -- src || return 1
+    # amend: neither the damaged list of the new head nor one that the old stamp names is written over or counted
+    p_answer 1=fixed; mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && git commit -q --allow-empty -m "FIX1: rework" || return 1
+    h=$(p_file); p_damage columns < "$f" > "$h"; cp "$h" "$tmp/p.bad"; p_amend "$1" "$HP" && p_says "$h is damaged" && cmp -s "$tmp/p.bad" "$h" && [ -n "$(p_stamp)" ] && [ -z "$(p_counts)" ] || return 1
+    rm -f "$h"; cp "$tmp/p.bad" "$f"; p_amend "$1" "$HP" && p_says "$f is damaged" && cmp -s "$tmp/p.bad" "$f" && [ ! -e "$h" ] && [ -z "$(p_counts)" ]
+}
+places_row row_p_damaged "a damaged list is named, neither counted nor written over by write, places and amend, and the stamp is written without it"
+places_mutant row_p_damaged 's/^            if (why == "" \&\& !rows) .*//'
+places_mutant row_p_damaged 's/if (seen\[$1\]++) { why = .*; exit }/if (seen[$1]++) next;/'
+places_mutant row_p_damaged 's/^    \[ -z "$RS_KEEP" \] || die "places: .*/    :/'
+
+row_p_damaged_before() {
+    # the newest list of the branch is damaged: it is named, and the one before it counts
+    local old; p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" || return 1
+    old=$(p_file); touch -t 202512010000 "$old"; git commit -q --allow-empty -m "FIX1: more"; p_damage nocard < "$old" > "$(p_file)"; old=$(p_file); cp "$old" "$tmp/p.bad"
+    git commit -q --allow-empty -m "FIX1: and more"; p_write "$1" FIX1 && p_says "$old is damaged" && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] && cmp -s "$tmp/p.bad" "$old"
+}
+places_row row_p_damaged_before "a damaged list of an earlier commit is named and left, and the last sound one counts"
+
+# fewer answers than before: how many is said, and the list as it was stays beside the new one
+row_p_lost() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" && cp "$(p_file)" "$tmp/p.full" || return 1
+    p_places "$1" --search 'int one' -- src && p_says "2 answer(s) of the list of places could not be taken over" && p_says "$(p_file).old\$" && cmp -s "$tmp/p.full" "$(p_file).old" || return 1
+    [ "$(p_rows | cut -f4)" = fixed ] || return 1
+    # nothing more is lost: nothing is said, and what is kept stays
+    p_write "$1" FIX1 && ! p_says 'taken over' && cmp -s "$tmp/p.full" "$(p_file).old" || return 1
+    # by write, in a row whose text was changed by hand: a copy of its own, and the first one stays
+    sed 's/^\(src.*1\).*\(fixed\)$/\1\tint uno;\t\2/' "$tmp/p.full" > "$tmp/p.uno"; cp "$tmp/p.uno" "$(p_file)"
+    p_write "$1" FIX1 && p_says "1 answer(s) of the list" && p_says "$(p_file).old2\$" && cmp -s "$tmp/p.uno" "$(p_file).old2" && cmp -s "$tmp/p.full" "$(p_file).old" && [ "$(p_counts)" = "3 0 2 0 0 0 1" ]
+}
+places_row row_p_lost "answers that cannot be taken over are counted in the message, and the list as it was is kept"
+places_mutant row_p_lost 's/ || cp "$RS_OLD" "$keep" || return 1$/ || :/'
+places_mutant row_p_lost 's/^    if \[ "$lost" -gt 0 \]; then$/    if false; then/'
+
+# a second and a third expression at one head, each with answers written by hand in between
+row_p_lost_again() {
+    local f; p_reset; f=$(p_file)
+    p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: reason A, by hand" 3="safe: reason B, by hand" || return 1
+    p_places "$1" --search 'int one' -- src && p_says "2 answer(s) .*$f.old\$" && p_places "$1" --search 'int (one|pad)' -- src && p_answer 2="safe: reason C, by hand" && cp "$f" "$tmp/p.c" || return 1
+    p_places "$1" --search 'int one' -- src && p_says "1 answer(s) .*$f.old2\$" && [ "$(cat "$f".old* | grep -c 'safe: reason [ABC], by hand$')" = 3 ] || return 1
+    # the same list lost once more needs no further copy; another one gets the next name
+    cp "$tmp/p.c" "$f"; p_places "$1" --search 'int one' -- src && p_says "1 answer(s) .*$f.old2\$" && [ ! -e "$f.old3" ] || return 1
+    sed 's/reason C/reason D/' "$tmp/p.c" > "$f"; p_places "$1" --search 'int one' -- src && p_says "1 answer(s) .*$f.old3\$" && [ "$(cat "$f".old* | grep -c 'safe: reason [ABCD], by hand$')" = 4 ]
+}
+places_row row_p_lost_again "each list whose answers are lost keeps a copy of its own, and the message names it"
+places_mutant row_p_lost_again 's/^        while \[ -e "$keep" \]; do .*/        :/'
+places_mutant row_p_lost_again 's/ cmp -s "$RS_OLD" "$last" / false /'
+
+row_p_nosearch() {
+    export MAXINE_AGENTS_REVIEW_SAMEPLACES=block; p_reset
+    p_write "$1" FIX1 --no-search 'a wrong "word"	in one text' && p_says 'the stamps of the last 7 days on this machine say so for 1 card' && ! p_says 'nothing shows' || return 1
+    [ "$(p_stamp | jq -r .no_search)" = 'a wrong "word"	in one text' ] && p_run "$1" show --head "$HP" --findings && p_says '	R	no search: a wrong "word" in one text$' || return 1
+    p_write "$1" FIX1 --no-search again && p_says 'say so for 1 card' && p_write "$1" FIX2 --no-search 'the text of one message' && p_says 'say so for 1 card' || return 1
+    echo 'int more;' >> src/a.c; git commit -q -a -m "FIX2: more"; p_write "$1" FIX1 --no-search 'x' && p_says 'say so for 2 card' || return 1
+    p_write "$1" FIX1 --no-search '  '; [ $? -eq 2 ] && p_says 'needs a reason'
+}
+row_p_nosearch_env() { local rc; row_p_nosearch "$1"; rc=$?; unset MAXINE_AGENTS_REVIEW_SAMEPLACES; return "$rc"; }
+places_row row_p_nosearch_env "--no-search needs a reason, the stamp shows it, and the cards that said so are counted"
+places_mutant row_p_nosearch_env 's/^    \[ -z "$no_search" \] || STAMP_PLACES=.*/    :/'
+
+row_p_reason_bytes() {
+    p_reset; p_write "$1" FIX1 --no-search "$(printf 'bad \377 byte')" && [ "$(p_stamp | jq -r .no_search)" = 'bad ? byte' ] && p_run "$1" show --head "$HP" --findings && p_says 'no search: bad ? byte$' || return 1
+    p_write "$1" FIX1 --no-search "$(printf 'f\303\274r \001alle')" && [ "$(p_stamp | jq -r .no_search)" = "$(printf 'f\303\274r alle')" ] || return 1
+    rm -f "$pdir"/review-*.json; p_write "$1" FIX1 --no-search "$(printf '\001 \033\n')"; [ $? -eq 2 ] && p_says 'needs a reason' && [ -z "$(p_stamp)" ]
+}
+places_row row_p_reason_bytes "a reason with a byte that is no UTF-8 stays, and one that holds only control bytes is refused"
+
+row_p_options() {
+    p_reset; mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && git commit -q --allow-empty -m "FIX1: rework" || return 1
+    p_amend "$1" "$HP" --accepted "correctness:I1: fixed" --no-search 'one text'; [ $? -eq 2 ] && p_says "only for 'write'" && [ -z "$(p_stamp)" ] || return 1
+    p_run "$1" check --head "$HP" --no-search 'one text'; [ $? -eq 2 ] && p_says "only for 'write'" || return 1
+    p_places "$1" --search "$P4" --no-search x -- src; [ $? -eq 2 ] || return 1
+    p_write "$1" FIX1 --search "$P4"; [ $? -eq 2 ] && p_says "only for 'places'" || return 1
+    # the paths are read from the root, wherever the command runs, and both texts say so
+    ( cd src && p_places "$1" --search "$P4" -- a.c ); p_says 'paths are read from the root of the repository' && p_run "$1" places && return 1
+    p_says '<paths from the root of the repository>' && ( cd src && p_places "$1" --search "$P4" -- src/a.c )
+}
+places_row row_p_options "--no-search belongs to write and --search to places; the paths of places are read from the root, and the texts say so"
+places_mutant row_p_options 's/^            \[ "$cmd" = write \] || die .*/            :/'
+
+row_p_amended() {
+    local first
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="card: FIX9" || return 1
+    mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && [ "$(p_counts)" = "3 1 1 0 0 0 1" ] || return 1
+    first=$(p_file)
+    echo 'int more;' >> src/a.c; git commit -q -a -m "FIX1: rework"; H=$(git rev-parse HEAD)
+    p_amend "$1" "$HP" && cmp -s "$first" "$(p_file)" && [ "$(p_counts)" = "3 1 1 0 0 0 1" ] && p_stamp | grep -q "^  \"places\": .*$H-places.tsv" || return 1
+    # answered further after the stamp: the new answers count, and are looked at
+    rm -f "$(p_file)" "$pdir/review-$H.json"; sed 's/card: FIX9 (no such card)/card: FIX8/' "$first" > "$tmp/p.c"; cp "$tmp/p.c" "$first"
+    p_amend "$1" "$HP" && [ "$(p_counts)" = "3 1 1 0 0 0 1" ] && p_rows | grep -q 'card: FIX8 (no such card)$' || return 1
+    # the head's own list is not written over
+    p_places "$1" --search "$P4" -- src && p_answer 3="safe: c" && p_amend "$1" "$HP" && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] && p_rows | grep -q 'safe: c$' || return 1
+    # a list made on a commit between the two is the newer one
+    rm -f "$pdir/review-$H.json"; echo 'int last_;' >> src/a.c; git commit -q -a -m "FIX1: one more"; p_amend "$1" "$HP" && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] || return 1
+    # a list that is gone: said, no refusal
+    rm -f "$pdir"/reviews/*-places.tsv; p_amend "$1" "$HP" && p_says 'is gone, so the new stamp has none' && [ -z "$(p_counts)" ]
+}
+places_row row_p_amended "amend takes the list along, looks again at its answers, keeps the head's own, and says when it is gone"
+places_mutant row_p_amended 's/^        _rs_places_old "$(_devloop_getpath "$oj" card)"$/        _rs_places_old none/'
+places_mutant row_p_amended 's/^            _rs_places_judge "$tmpd\/read" > "$tmpd\/places" /            cp "$tmpd\/read" "$tmpd\/places" /'
+row_p_test_removed() {
+    # nobody touched the list, but the rework took the test out that an answer names
+    p_reset; echo 'row_new' >> tests/check-cut.sh; git commit -q -a -m "FIX1: its test"; local h; h=$(git rev-parse HEAD)
+    p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="test: row_new" 3="safe: a" || return 1
+    mkreport "$R/pl1.md" correctness "$(printf '%s' "$h" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$h" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" && [ "$(p_counts)" = "3 1 1 1 0 0 0" ] || return 1
+    git checkout -q "$HP" -- tests/check-cut.sh; git commit -q -m "FIX1: rework"
+    p_amend "$1" "$h" && [ "$(p_counts)" = "3 1 1 0 0 0 1" ] && p_rows | grep -q 'row_new (not in the tree)$' && [ "$(p_stamp | jq -c .places.searched)" = false ]
+}
+places_row row_p_test_removed "a test that the rework removed does not count after amend, and the stamp says that the search was not run again"
+places_mutant row_p_test_removed 's/^            _rs_places_judge "$tmpd\/read" > "$tmpd\/places" /            cp "$tmpd\/read" "$tmpd\/places" /'
+places_mutant row_p_test_removed 's/STAMP_PLACES=$(_rs_places_json false)/STAMP_PLACES=$(_rs_places_json true)/'
+
+# the write line that a refused amend prints has the reason of the old stamp, quoted for the shell
+row_p_next_line() {
+    local why="it's \"one\" text \$(touch $tmp/p.ran) \`touch $tmp/p.ran\`; \\ *"; rm -f "$tmp/p.ran"
+    p_reset; mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" BLOCK 1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" --no-search "$why" && git commit -q --allow-empty -m "FIX1: rework" || return 1
+    p_amend "$1" "$HP" --base "$BP" --accepted "correctness:B1: fixed"; [ $? -eq 2 ] && p_says ' --no-search ' || return 1
+    for i in correctness security spec; do mkreport "$R/pn-$i.md" "$i" "$(git rev-parse HEAD | cut -c1-7)" CLEAN; done
+    grep '^  .* write ' "$tmp/p.out" | sed "s#=REPORT-#=$R/pn-#g; s#\$#.md#" | sed 's/\(pn-[a-z]*\) /\1.md /g' > "$tmp/p.line"
+    sed "s# --no-search .*#&#; s#\.md\$##" "$tmp/p.line" > "$tmp/p.run"; /bin/bash "$tmp/p.run" > "$tmp/p.out" 2>&1 || return 1
+    [ "$(p_stamp | jq -r .no_search)" = "$why" ] && [ ! -e "$tmp/p.ran" ]
+}
+places_row row_p_next_line "the write line of a refused amend carries the reason, and the shell reads it as one word"
+places_mutant row_p_next_line 's/ --no-search $(printf .%q. "$reason")/ --no-search "$reason"/'
+
+row_p_carried() {
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" && p_write "$1" FIX1 || return 1
+    git checkout -q -B queue "$BP"; echo x > src/other.c; git add -A; git commit -q -m "main moves on"; Q=$(git rev-parse HEAD); git update-ref refs/heads/main "$Q"
+    git cherry-pick "$HP" > /dev/null 2>&1; p_amend "$1" "$HP" --rebased; rc=$?; git update-ref refs/heads/main "$BP"
+    [ "$rc" -eq 0 ] && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] && cmp -s "$(p_file)" "$(p_file "$HP")" || return 1
+    p_run "$1" show --head "$(git rev-parse HEAD)" --findings && p_says '	S	3 place(s): 1 fixed, 2 safe, 0 held by a test, 0 with a card, 0 without an answer; not checked: 0$' || return 1
+    # and the reason for having no search
+    git checkout -q places; p_write "$1" FIX1 --no-search 'one word' || return 1
+    git checkout -q queue; git commit -q --amend --allow-empty -m "FIX1: again"; rm -f "$(p_file)"; git update-ref refs/heads/main "$Q"; p_amend "$1" "$HP" --rebased; rc=$?; git update-ref refs/heads/main "$BP"
+    [ "$rc" -eq 0 ] && [ "$(p_stamp | jq -r .no_search)" = 'one word' ]
+}
+row_p_marks() {
+    # a list that already has marks is edited after its stamp: amend looks at each answer afresh and puts no mark behind a mark
+    p_reset; p_places "$1" --search "$P4" -- src && p_answer 1="test: no_such_test" 2="safe: a" 3="card: FIX2" || return 1
+    mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --pass correctness="$R/pl1.md" || return 1
+    p_rows | grep -q 'test: no_such_test (not in the tree)$' || return 1
+    sed -e 's/card: FIX2$/card: FIX2 (not checked)/' -e 's/safe: a$/safe: b (not checked)/' "$(p_file)" > "$tmp/p.c"; cp "$tmp/p.c" "$(p_file)"
+    echo 'int more;' >> src/a.c; git commit -q -a -m "FIX1: rework"; p_amend "$1" "$HP" || return 1
+    p_rows > "$tmp/p.marks"; [ "$(p_counts)" = "3 0 1 0 1 0 1" ] || { cat "$tmp/p.marks" >> "$tmp/p.out"; return 1; }
+    [ "$(p_rows | cut -f4 | tr '\n' '|')" = 'test: no_such_test (not in the tree)|safe: b (not checked)|card: FIX2|' ]
+}
+places_row row_p_marks "amend looks afresh at an answer that has a mark already, and leaves a reason as it was written"
+places_mutant row_p_marks 's/^            if (a ~ .* sub(.*not in the tree.*/            ;/'
+places_mutant row_p_marks 's/if (a ~ \/^(test|card):\/) sub/sub/'
+row_p_reason_stays() {
+    # no search for a reason, although the branch has a list from before: amend keeps the reason
+    p_reset; p_places "$1" --search "$P4" -- src || return 1
+    mkreport "$R/pl1.md" correctness "$(printf '%s' "$HP" | cut -c1-7)" ACCEPT-WITH-FINDINGS 0 I1
+    p_run "$1" write --head "$HP" --base "$BP" --card FIX1 --no-search 'one word' --pass correctness="$R/pl1.md" || return 1
+    echo 'int more;' >> src/a.c; git commit -q -a -m "FIX1: rework"; p_amend "$1" "$HP" && [ "$(p_stamp | jq -r .no_search)" = 'one word' ] && [ -z "$(p_counts)" ]
+}
+places_row row_p_reason_stays "amend keeps the reason for having no search, whatever list the branch had before"
+places_row row_p_carried "a head that the merge queue rebuilds keeps the list or the reason"
+
+row_p_shown() {
+    p_reset; p_places "$1" --search "$P4" -- src tests && p_answer 1=fixed 2="safe: the secret reason" 3="card: FIX2" && p_write "$1" FIX1 && p_run "$1" show --head "$HP" --findings || return 1
+    printf 'same places\tS\t3 place(s): 1 fixed, 1 safe, 0 held by a test, 1 with a card, 0 without an answer; not checked: 0\nsame places\tQ\tsearch on %s: s\\[4\\]\nsame places\tQ\tin: src\nsame places\tQ\tin: tests\n' \
+        "$(printf '%s' "$BP" | cut -c1-7)" > "$tmp/p.want"
+    cmp -s "$tmp/p.want" "$tmp/p.out" || return 1
+    echo x >> "$(p_file)"; p_run "$1" show --head "$HP" --findings && p_says 'the saved list is missing or does not match its hash' && ! p_says 'search on'
+}
+places_row row_p_shown "show --findings gives the search, its paths and the counts, no text of a row, and says when the list is not the stamped one"
+
+# p_age <file>...: more than 7 days old
+p_age() { touch -t "$(perl -MPOSIX -e 'print strftime "%Y%m%d%H%M", localtime(time - 9 * 86400)')" "$@"; }
+p_other() { MAXINE_AGENTS_REVIEW_SAMEPLACES=off p_run "$1" write --head "$BP" --base "$BP" --card NEW1 --pass correctness="$R/pl0.md"; }
+row_p_waits() {
+    # nine days in the queue before the first review: neither another card's write nor its own takes the answers
+    p_reset; mkreport "$R/pl0.md" correctness "$(printf '%s' "$BP" | cut -c1-7)" CLEAN
+    p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" && p_age "$(p_file)" || return 1
+    p_other "$1" && [ -e "$(p_file)" ] && p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] || return 1
+    # the stamp of an old head goes, the list stays for the late rework
+    p_age "$(p_file)" "$pdir/review-$HP.json"; git commit -q --allow-empty -m "FIX1: late rework"
+    p_other "$1" && [ ! -e "$pdir/review-$HP.json" ] && [ -e "$(p_file "$HP")" ] && p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 2 0 0 0 0" ] || return 1
+    # without a branch it is found all the same by the write it was made for
+    p_reset; git checkout -q --detach; p_places "$1" --search "$P4" -- src && p_answer 1=fixed 2="safe: a" 3="safe: b" && p_age "$(p_file)" || return 1
+    p_write "$1" FIX1 && [ "$(p_counts)" = "3 1 2 0 0 0 0" ]
+}
+places_row row_p_waits "a list that waits longer than 7 days stays while its branch exists, also when the stamp of its head goes"
+places_mutant row_p_waits 's/^        \[ -z "$b" \] || ! git show-ref .*/        :/'
+places_mutant row_p_waits 's/^    _rs_same_places "$places_mode"$/    _rs_places_prune; rm -f "$(_rs_places_path "$head")"; _rs_same_places "$places_mode"/'
+row_p_pruned() {
+    local gone young stamped
+    p_reset; mkreport "$R/pl0.md" correctness "$(printf '%s' "$BP" | cut -c1-7)" CLEAN
+    gone="$pdir/reviews/0000000000000000000000000000000000000001-places.tsv"; young="${gone%1-places.tsv}2-places.tsv"; stamped="${gone%1-places.tsv}3-places.tsv"
+    git checkout -q --detach; p_places "$1" --search "$P4" -- src && cp "$(p_file)" "$gone" && cp "$gone" "$gone.old" && cp "$gone" "$gone.old2" && cp "$gone" "$young" && cp "$gone" "$stamped" || return 1
+    printf '{}' > "$pdir/review-0000000000000000000000000000000000000003.json"; p_age "$gone" "$stamped"
+    # what a run that was killed left behind is no list: only its age counts
+    cp "$gone" "$young.new"; cp "$gone" "$stamped.new"; p_age "$stamped.new"
+    p_other "$1" && [ ! -e "$gone" ] && [ ! -e "$gone.old" ] && [ ! -e "$gone.old2" ] && [ -e "$young" ] && [ -e "$stamped" ] && [ -e "$young.new" ] && [ ! -e "$stamped.new" ] && ! p_says removed || return 1
+    # its branch is gone, and so is the list whose copies are left
+    git checkout -q -B short; p_places "$1" --search "$P4" -- src || return 1
+    git commit -q --allow-empty -m "FIX1: more"; p_places "$1" --search "$P4" -- src && cp "$(p_file)" "$young.old" && mv "$(p_file)" "$young.old2" && p_age "$(p_file "$HP")" "$young.old" "$young.old2"; rm -f "$young"
+    git checkout -q places; p_other "$1" && [ -e "$(p_file "$HP")" ] && [ -e "$young.old" ] && [ -e "$young.old2" ] && git branch -q -D short && p_other "$1" && [ ! -e "$(p_file "$HP")" ] && [ ! -e "$young.old" ] && [ ! -e "$young.old2" ]
+}
+places_row row_p_pruned "without a stamp and a branch a list goes after 7 days, not before, and its copies with it"
+places_mutant row_p_pruned 's/ \&\& \[ -n "$(find "$f" -mtime +7)" \] || continue/ || continue/'
+places_mutant row_p_pruned 's/ \&\& \[ ! -f "$(_rs_stamp_path "$s")" \]//'
+places_mutant row_p_pruned 's/-places.tsv.old\*; do$/-places.tsv.old; do/'
+places_mutant row_p_pruned 's/ in "$f" "$f".old\*; do$/ in "$f" "$f.old"; do/'
+places_mutant row_p_pruned "s/ -name '\\*-places.tsv.new' / -name none /"
+row_p_told() {
+    # answers go with a list that is due: how many, and of which file; also when the list lost its line of column names, and has CRLF
+    local gone; p_reset; mkreport "$R/pl0.md" correctness "$(printf '%s' "$BP" | cut -c1-7)" CLEAN
+    gone="$pdir/reviews/0000000000000000000000000000000000000001-places.tsv"
+    git checkout -q --detach; p_places "$1" --search "$P4" -- src && cp "$(p_file)" "$gone.old2" && p_answer 1=fixed 2="safe: a" && cp "$(p_file)" "$gone" && p_answer 3="safe: b" && cp "$(p_file)" "$gone.old" || return 1
+    p_age "$gone"; p_other "$1" && p_says "removed .* 2 answer(s).*: $gone\$" && p_says "removed .* 3 answer(s).*: $gone.old\$" && [ "$(grep -c removed "$tmp/p.out")" = 2 ] && [ ! -e "$gone" ] || return 1
+    sed '/^file/d' "$(p_file)" | awk '{ printf "%s\r\n", $0 }' > "$gone"; p_age "$gone"; p_other "$1" && p_says "removed .* 3 answer(s).*: $gone\$" && [ ! -e "$gone" ]
+}
+places_row row_p_told "a list that goes with its answers is named with their number, one without goes silently"
+places_mutant row_p_told 's/^            \[ "$n" = 0 \] || echo .*/            :/'
+
+# the texts that ask for the search, and the two sentences of the card word for word
+places_text() { report "places: ${1##*/} says: $(printf '%s' "$2" | cut -c1-60)..." "$(has "$(tr '\n' ' ' < "$hp/$1" | tr -s ' ')" "$2")"; }
+places_text docs/implementer-preamble.md "before the first test, search for the same fault elsewhere"
+places_text docs/implementer-preamble.md "review-stamp.sh places <card id> --search '<expression>' -- <paths>"
+places_text agents/review-correctness.md "is its search too narrow to find the same fault elsewhere?"
+places_text docs/implementer-preamble.md "If the change reads a setting, a device feature or a file, list what it must work with (each look, a device without the feature, an empty file, every other copy of the rule), and let one test walk the list."
+places_text commands/arch-review.md "A line that sets something aside names, in the document's watch line, the file its reason rests on. When the staleness check names the document, read those lines again; do not have it rewritten."
+
+# places_overdue <today> <default>: the default may stay "report" until 2027-03-01; then the rule is switched on or removed
+places_overdue() { [ "$2" = report ] && [ "$1" \> 2027-03-01 ]; }
+places_overdue 2027-03-02 report && ! places_overdue 2027-03-01 report && ! places_overdue 2027-03-02 block; report "places: the deadline is 2027-03-01, and only for report" $?
+places_default=$(jq -r '.review.samePlaces' "$hp/defaults.json")
+case "$places_default" in (report|block|off) report "places: defaults.json holds review.samePlaces ($places_default)" 0 ;; (*) report "places: defaults.json holds review.samePlaces (got $places_default)" 1 ;; esac
+! places_overdue "$(date -u +%Y-%m-%d)" "$places_default"
+report "places: review.samePlaces is still \"report\" after 2027-03-01: read the receipts of the fixes, then switch the rule on (\"block\") or remove it" $?
 
 cd "$tmp" || exit 1
 

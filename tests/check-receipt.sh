@@ -162,8 +162,19 @@ rsx="$plugin_root/scripts/review-stamp.sh"
 printf '## review-correctness -- FIX7 @ %s\nVerdict: ACCEPT-WITH-FINDINGS\n### Blockers\n### Important\n- I1 thing -- a:1 -- Proof: x -- Fix: y\n### Notes (max 5)\n- N1 nit\n' "$(printf '%s' "$l_sha" | cut -c1-7)" > "$tmp/rv.md"
 (cd "$work" && "$rsx" write --head "$l_sha" --base main --card FIX7 --pass correctness="$tmp/rv.md" --accepted "correctness:I1: tracked") >/dev/null 2>&1
 out=$(run build FIX7 --pr 42 --branch lane-l --head "$l_sha" --check "review=free-text" --md)
-check_contains "review stamp: Checks row quotes the stamp" "review stamp: correctness=ACCEPT-WITH-FINDINGS, blockers_open 0, important_open 0, accepted 1" "$out"
+check_contains "review stamp: Checks row quotes the stamp and whose text the report is" "review stamp: correctness=ACCEPT-WITH-FINDINGS (unknown), blockers_open 0, important_open 0, accepted 1" "$out"
 check_contains "review stamp: --check still accepted alongside" "review=free-text" "$out"
+# mark_shown <what the stamp holds as the mark> <what the row shows behind the verdict>
+cp "$work/.claude/.pr-checks/review-$l_sha.json" "$tmp/rs.json"
+mark_shown() {
+    sed "s/,\"source\":\"unknown\"/$1/" "$tmp/rs.json" > "$work/.claude/.pr-checks/review-$l_sha.json"
+    out=$(run build FIX7 --pr 42 --branch lane-l --head "$l_sha" --md)
+    check_contains "review stamp: the mark '$1' is shown as '$2'" "review stamp: correctness=ACCEPT-WITH-FINDINGS$2, blockers_open 0" "$out"
+}
+mark_shown ',"source":"handed-in"' " (handed-in)"
+mark_shown ',"source":"not-matched"' " (not-matched)"
+mark_shown '' ""
+mark_shown ',"source":"handed-in | x"' ""
 rm -f "$work/.claude/.pr-checks/review-$l_sha.json"
 
 # 2c. The words of every older fault and Note stand below the table, as text GitHub renders nothing in. Each row takes the
@@ -569,9 +580,94 @@ findings_mutant row_reviewed_only 's/_rc_findings "$rs_text" "$rs_head" "$rs_not
 row_reviewed_both() {
     rh_build "$1" "on the reviewed head" "on its own head" && f_has '- O1 on its own head' && ! f_has 'on the reviewed head' && ! f_has 'From the review of' && f_has 'review stamp: correctness=CLEAN'
 }
+# 2f. The search for the same fault elsewhere: the receipt shows the search and the number of rows for each answer, never a row. The fixture's
+# line 1 of src/a.txt is `a`; lane-l adds a line behind it, so a hit on it counts.
+places_build() { # <receipt.sh> <search> [build options...]; $places_old: the words of an older fault
+    local at="$1" find="$2" words="${places_old:-}" h="$l_sha"; shift 2
+    rm -f "$work/.claude/.pr-checks/review-$l_sha.json" "$work/.claude/.pr-checks/review-$h_sha.json" "$work/.claude/.pr-checks/reviews/"*-places.tsv
+    (cd "$work" && "$rsx" places FIX7 --head "$l_sha" --base main --search "$find" -- src kanban) > "$tmp/f.md" 2>&1 || return 1
+    sed 's/^\(src.*\)$/\1safe: ROWWORD acme\/secret-app/' "$work/.claude/.pr-checks/reviews/$l_sha-places.tsv" > "$tmp/pl.tsv" && cp "$tmp/pl.tsv" "$work/.claude/.pr-checks/reviews/$l_sha-places.tsv"
+    printf '## review-correctness -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n%s\n' "$rv7" "${words:+### Older faults
+- O1 $words -- a.c:1 -- Proof: x -- Fix: y}" > "$tmp/rv.md"
+    (cd "$work" && "$rsx" write --head "$l_sha" --base main --card FIX7 --pass correctness="$tmp/rv.md") > "$tmp/f.md" 2>&1 || return 1
+    case "$*" in (*--reviewed-head*) h="$h_sha" ;; esac
+    (cd "$work" && KANBAN_SOURCE=files "$at" build FIX7 --pr 42 --branch lane-l --head "$h" --md "$@") > "$tmp/f.md" 2>&1
+}
+places_words="Older faults and Notes, and the search for the same fault elsewhere"
+places_part() { sed -n "/^### $places_words\$/,\$p" "$tmp/f.md" | sed 1d; }
+row_places_shown() {
+    f_with=places_build findings_to acme/privrepo "$1" '^a$|#.*own card' || return 1
+    places_part > "$tmp/f.part"
+    grep -qxF '    same places:' "$tmp/f.part" && grep -qxF "    search on $(git -C "$work" rev-parse main | cut -c1-7): ^a\$|#.*own card" "$tmp/f.part" && grep -qxF '    in: src' "$tmp/f.part" && grep -qxF '    in: kanban' "$tmp/f.part" \
+        && grep -qxF '    2 place(s): 0 fixed, 1 safe, 0 held by a test, 0 with a card, 1 without an answer; not checked: 0' "$tmp/f.part" && ! f_has ROWWORD && ! f_has "the receipt's own card'"
+}
+findings_row row_places_shown "in a repository known to be private the receipt holds the search, its paths and the number of rows for each answer, and no text of a row"
+findings_mutant row_places_shown 's/^        (\*"same places".*/        (nothing) ;;/'
+# a private name written as an expression passes the check for names, so where everybody may read it only the counts are shown
+row_places_public() {
+    local to
+    for to in acme/pubrepo acme/unknown; do
+        places_old="acme/secret-app#4 loses its file" f_with=places_build findings_to "$to" "$1" '^a$|acme/secret.app|secret\-app' || return 1
+        places_part > "$tmp/f.part"
+        f_has '- O1 [redacted]#4 loses its file' && grep -qxF '    same places:' "$tmp/f.part" && grep -qF '    1 place(s): 0 fixed, 1 safe' "$tmp/f.part" \
+            && [ "$(grep -cxF '    the search stands in the stamp on the machine that wrote it' "$tmp/f.part")" = 1 ] || return 1
+        ! f_has '^a$' && ! f_has 'search on' && ! f_has 'in: src' && ! f_has 'in: kanban' && ! grep -q 'secret.*app' "$tmp/f.md" || return 1
+    done
+}
+findings_row row_places_public "unless the repository is known to be private the receipt shows the counts and where the search stands, neither the expression nor its paths"
+findings_mutant row_places_public 's/^            $1 == "same places" \&\& $2 != "S" {/            0 {/'
+row_places_checked() {
+    # a pattern of risk.secretPatterns; a private key's header does not take the lines behind it along
+    f_with=places_build findings_to acme/privrepo "$1" '^a$|acme/secret-app|AKIA''ABCDEFGHIJKLMNOP|-----BEGIN RSA PRIVATE'' KEY-----' || return 1
+    f_has ': ^a$|acme/secret-app|[redacted]' && ! f_has AKIA && ! f_has 'BEGIN RSA' && f_has '    in: src' && f_has '    1 place(s): 0 fixed, 1 safe' || return 1
+    # the same behind the syntax of an expression: no pattern finds it there, so the whole search goes; the counts and the paths stay
+    local find
+    for find in 'password *= *' 'password[[:space:]]*=[[:space:]]*' 'password\s*=\s*' 'password {0,2}= ?' 'password\ \=\ '; do
+        f_with=places_build findings_to acme/privrepo "$1" "^a\$|${find}Tr0ub4dor3""xyzzy" || return 1
+        grep -qxE '    search on [0-9a-f]{7}: \[redacted\]' "$tmp/f.md" && ! f_has Tr0ub && ! f_has '^a$' && f_has '    in: src' && f_has '    1 place(s): 0 fixed, 1 safe' || return 1
+    done
+    MAXINE_AGENTS_RISK_SECRETPATTERNS='[]' f_with=places_build findings_to acme/privrepo "$1" '^a$|-----BEGIN\ RSA\ PRIVATE'' KEY-----' && f_has ': [redacted]' && ! f_has 'BEGIN' || return 1
+    # an expression without one stays as it was written
+    f_with=places_build findings_to acme/privrepo "$1" '^a$|password *= *[A-Z]|x\.y' && f_has ': ^a$|password *= *[A-Z]|x\.y'
+}
+findings_row row_places_checked "a credential in the search is replaced, also one that stands behind the syntax of an expression"
+findings_mutant row_places_checked 's/ s\/\\\\(\.)\/$1\/g;//'
+findings_mutant row_places_checked 's/ s\/ (?:\[.*\/ \/g }$/ }/'
+findings_mutant row_places_checked 's/ = grep { $bare.*PRIVATE KEY.*/;/'
+row_places_inert() {
+    rm -f "$tmp/ran"
+    f_with=places_build findings_to acme/privrepo "$1" "^a\$|\`touch $tmp/ran\`|</sub> \$(touch $tmp/ran) @octocat | [|] | <img src=x>|### x" || return 1
+    [ ! -e "$tmp/ran" ] && [ "$(grep -c '^### ' "$tmp/f.md")" = 1 ] && ! places_part | grep -v '^$' | grep -qv '^    ' && f_has '@ octocat | [|] | <img'
+}
+findings_row row_places_inert "a hostile search runs nothing and stays one line of the indented block"
+row_places_unchecked() {
+    PATH="$rdbin:$PATH" f_with=places_build findings_to acme/pubrepo "$1" '^a$' || return 1
+    ! f_has '^a$' && ! f_has '### ' && tail -1 "$tmp/f.md" | grep -q "^$places_words are left out: .*exit code 3"
+}
+findings_row row_places_unchecked "a check that fails leaves the search out as well, and says so"
+row_places_reviewed() {
+    places_build "$1" '^a$' --reviewed-head "$l_sha" && [ "$(places_part | grep -v '^$' | head -1)" = "From the review of $rv7, before the merge queue rebuilt this change." ] && f_has '    1 place(s): 0 fixed, 1 safe'
+}
+none_build() { # <receipt.sh> <reason>
+    printf '## review-correctness -- FIX7 @ %s\nVerdict: CLEAN\n### Blockers\n### Important\n' "$rv7" > "$tmp/rv.md"
+    (cd "$work" && "$rsx" write --head "$l_sha" --base main --card FIX7 --no-search "$2" --pass correctness="$tmp/rv.md") > "$tmp/f.md" 2>&1 || return 1
+    (cd "$work" && KANBAN_SOURCE=files "$1" build FIX7 --pr 42 --branch lane-l --head "$l_sha" --md) > "$tmp/f.md" 2>&1
+}
+row_places_none() {
+    local to
+    f_with=none_build findings_to acme/privrepo "$1" 'the `text` of | one message' && f_has '    no search: the `text` of | one message' && f_has "### $places_words" && ! f_has 'place(s)' || return 1
+    f_with=none_build findings_to acme/privrepo "$1" 'password\ = Tr0ub4dor3''xyzzy' && f_has '    no search: [redacted]' && ! f_has Tr0ub || return 1
+    for to in acme/pubrepo acme/unknown; do
+        f_with=none_build findings_to "$to" "$1" 'only in secret.app' && ! f_has 'only in' && f_has '    no search was made: a reason was given, and it stands in the stamp on the machine that wrote it' || return 1
+    done
+}
 git -C "$work" remote set-url origin "$origin"
 findings_row row_reviewed_both "a head with a stamp of its own shows its own words, not the reviewed head's"
 findings_mutant row_reviewed_both 's/if \[ -z "$rsj" \] \&\& \[ -n "$reviewed" \]/if [ -n "$reviewed" ]/'
+findings_row row_places_reviewed "a head that the queue built on another lane shows the search of the reviewed head"
+findings_row row_places_none "a change stamped without a search shows the reason in a repository known to be private, elsewhere only that one was given"
+findings_mutant row_places_none 's/^            $1 == "same places" \&\& $2 != "S" {/            $1 == "same places" \&\& $2 == "Q" {/'
+git -C "$work" remote set-url origin "$origin"
 row_reviewed_neither() {
     rh_build "$1" "" && [ "$(tail -1 "$tmp/f.md")" = 'No review stamp for this head, so no older faults or Notes are shown.' ] && ! f_has 'From the review of' && ! f_has '### '
 }

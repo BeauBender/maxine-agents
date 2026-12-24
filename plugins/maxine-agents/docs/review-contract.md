@@ -169,11 +169,17 @@ The panel's durable output is a **review stamp**, written by
 `scripts/review-stamp.sh write` as the last act of `/maxine-agents:review`
 (the orchestrator, never a reviewer). It lives in the main checkout:
 `.claude/.pr-checks/review-<head-sha>.json`, with each pass's report saved
-verbatim at `.claude/.pr-checks/reviews/<head-sha>-<pass>.md` (both gitignored).
+at `.claude/.pr-checks/reviews/<head-sha>-<pass>.md` (both gitignored), word for word: only white
+space at the end of a line or of the text, empty lines before its first line, NUL bytes and an indentation that all its
+lines share are taken off.
 
 Fields: `head`, `base`, `card`, `ts`, `plugin_version`, `passes[]` (per
 pass: `name`, `verdict`, `blockers`, `important`, `notes`, `older` (older
-faults, never an open finding), `report`, `sha256` of the saved report), `tier`, `fork` (see the amend rule), `dfork`
+faults, never an open finding), `report`, `sha256` of the saved report, `source`: `handed-in`, `not-matched` or
+`unknown`, see `review.reportSource` in `docs/config-spec.md`; a stamp without it reads as `unknown`), for a card whose fix shows
+its search for the same fault elsewhere `places` (`rows`, the counts `fixed`, `safe`, `test`, `card`, `not_checked` and `open`,
+`searched`: `false` when the search was not run again for this head, `report` and `sha256` of the list) or `no_search` (the
+reason given for having none; see `review.samePlaces` in `docs/config-spec.md`), `tier`, `fork` (see the amend rule), `dfork`
 (the head's fork from the default branch, LOOP204), `dtip` (LOOP156: the
 default branch's tip at write, plus each earlier recorded tip an amend found
 it no longer contains, space-separated; a stamp without it still checks),
@@ -195,7 +201,8 @@ hash-match, that covers the passes the tier requires (L: correctness, plus
 spec with a card; M/H: all three), with no open Blocker and no unaccepted
 Important, and whose recorded `fork` has not moved (see the fork point below). `receipt.sh` quotes the stamp in the
 Checks row and prints every older fault and Note below the table (`review-stamp.sh show --head <sha> --findings`),
-or one line that says the head has no stamp. Unless the repository is known to be private, the receipt only counts the
+or one line that says the head has no stamp. The counts of `places` stand there too, with the search and its paths, or the
+reason in `no_search`, only when the repository is known to be private. Unless the repository is known to be private, the receipt only counts the
 security pass's items and names the command that prints them. For a head the queue built on another lane waiting for
 CI, which has none yet, it prints those of the reviewed commit and names it (`receipt.sh build --reviewed-head <sha>`).
 
@@ -206,13 +213,22 @@ resolve, or a diff `risk-tier.sh` cannot classify, is tier H. Stamps
 (`review-<sha>.json`) are pruned after 7 days by `write`; the saved reports
 live under `.claude/.pr-checks/reviews/` and are pruned only once their stamp
 is gone (`amend` re-copies the reports it carries to the new head's name).
+The list of places with the same fault stands beside them as `<head>-places.tsv`. Its answers are written by
+hand and before the stamp, so it has rules of its own: `write` prunes it once it is older than 7 days, has no
+stamp and the branch it was made on is gone (a list made on no branch goes without that last condition). When
+answers cannot be taken over into a new list of a head, the list as it was is kept as `<head>-places.tsv.old`,
+further copies as `.old2`, `.old3` and so on, and the copies are pruned with it. A damaged list is named and left as it is, and the stamp is written without it.
 
 **The amend rule.** A rework round that fixed only Importants carries the
 stamp forward with `review-stamp.sh amend --head <new> --from <old>
 --accepted "<pass>:<Ix>: fixed in <sha7> | <reason>"` (the new stamp
 records `amended_from` and the `git diff --shortstat`). `amend` refuses a
 stamp with `blockers_open > 0`: a BLOCK verdict needs a fresh panel on the
-new head.
+new head. Both forms of `amend` take the branch's newest list of places along and look at its answers again (`searched` is
+`false`, since the search is not run), or the reason in `no_search`; with `review.samePlaces` `off` they take neither. Each refusal of `amend` also names the passes that the change at the new
+head needs and prints the `write` line for their reports. For a card reviewed against a parent, called without
+`--base`, that line has the base its stamp records, or `BASE-SHA` once the parent is merged or no longer under the head.
+A reason in `no_search` stands in that line too.
 
 **The fork point.** `write` records `fork`, the merge-base of the head and
 the base the panel reviewed against. A rework `amend` moves it to the new
@@ -292,9 +308,12 @@ carried derives it from its base sha, any other needs a fresh panel.
 
 - The stamp stops forgetting, not a hostile session. The cheapest
   circumvention: an orchestrator can write three two-line `Verdict: CLEAN`
-  reports itself and call `review-stamp.sh write`. Nothing here proves a
-  reviewer agent actually ran; that is exactly as strong as the tests-green
-  stamp (any session can write that marker too). Only branch protection
+  reports itself and call `review-stamp.sh write`. `write` does compare each
+  report with the checksums of the reports that agents of the type `review-<pass>` handed in on this machine, so a report that
+  was shortened, merged or written from memory shows as `not-matched` (`review.reportSource: block`
+  refuses it). That is no proof: a session that means to deceive can write the record itself or have such an agent
+  hand in the text, and `unknown`, which `block` does not refuse, says only that there is no record: a reviewer that
+  was started as a general agent leaves none that counts. Only branch protection
   and required checks stop a hostile writer.
 - Grace path 2 of the tests-green gate (a whole-branch doc-only diff
   accepted without any stamp) is deliberately **not** offered for review

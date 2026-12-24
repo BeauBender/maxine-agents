@@ -4,7 +4,7 @@
 # scripts/receipt.sh quotes it. Everything lives under the MAIN checkout's .claude/ (via `git rev-parse --git-common-dir`), so writer and readers agree
 # from any worktree. The stamp records the tier computed at write time (`tier`); check takes the HIGHER of that and a fresh classification, so
 # repointing the base cannot lower it; a tier that cannot be classified (risk-tier.sh gives nothing) is H (all three passes): the check fails closed.
-#   write --head <sha> --base <sha> [--card <id>] --pass <name>=<report-file> ... [--accepted "<pass>:<Ix>: <reason>" ...]
+#   write --head <sha> --base <sha> [--card <id>] --pass <name>=<report-file> ... [--accepted "<pass>:<Ix>: <reason>" ...] [--no-search "<reason>"]   |   places <card> --search '<regular expression>' [--head <ref>] [--base <ref>] -- <paths from the root of the repository>   (the list of every place with the same fault)
 #   amend --head <new> --from <old> --accepted "<pass>:<Ix>: fixed in <sha7> | <reason>" ...
 #   amend --rebased --from <old> --head <new> [--base <ref>]   |   amend --rebased --old-base <sha> --from <old> --head <new> [--base <ref>]
 #   check --head <sha> [--base <ref>] [--card <id>] [--tier L|M|H]   |   show --head <sha> [--findings]   (print the stamp JSON, or the text of its older faults and Notes; rc 1 if none)   |   heading --head <sha> --pass <pass>:<id>   |   rounds <card>   (panels with findings since the last merge; rc 3 at the cap, rc 4 at the uncounted cap)
@@ -21,7 +21,10 @@ _rs_dir=$(cd "$(dirname "$0")" && pwd)
 # the committed-config memo is plain variables; none inherited from the environment may plant a "hit"
 ! command -v devloop_committed_memo_reset >/dev/null 2>&1 || devloop_committed_memo_reset
 
-die() { echo "review-stamp: $*" >&2; exit 2; }
+cmd=""
+# every refusal ends in _rs_stop: one of amend goes on to say what to run instead
+_rs_stop() { [ "$cmd" != amend ] || _rs_next_panel; exit 2; }
+die() { echo "review-stamp: $*" >&2; _rs_stop; }
 
 gc=$(git rev-parse --git-common-dir 2>/dev/null) || die "not in a git repo"
 gc_abs=$(cd "$gc" 2>/dev/null && pwd) || die "not in a git repo"
@@ -83,6 +86,52 @@ _rs_tier_max() {
     [ -n "$b" ] && [ "$(_rs_tier_rank "$b")" -eq 0 ] && b=H
     ra=$(_rs_tier_rank "$a"); rb=$(_rs_tier_rank "$b")
     if [ "$ra" -ge "$rb" ]; then printf '%s' "$a"; else printf '%s' "$b"; fi
+}
+
+# _rs_need <tier> <card> -- the passes the tier needs
+_rs_need() { case "$1" in L) printf 'correctness%s' "${2:+,spec}" ;; *) printf 'correctness,security,spec' ;; esac; }
+# _rs_next_panel -- the way on after a refused amend: the passes that the tier of the change at the head needs (all three when
+# it cannot be computed) and the write line for their reports, with capitals in place of what is not known. Without --base, a
+# change that was reviewed against a parent (its two recorded forks differ) keeps the base its stamp records while the head stands
+# on that parent and the default branch does not hold it; after that its base is not known, and the default branch is no guess for it
+_rs_next_panel() {
+    local h b c="$card" j fork dfork parent="" need line p reason
+    j=$(cat "$(_rs_stamp_path "$(_rs_resolve "$from")")" 2>/dev/null)
+    [ -n "$c" ] || c=$(_devloop_getpath "$j" card)
+    h=$(git rev-parse --verify -q "$head^{commit}" 2>/dev/null)
+    fork=$(_devloop_getpath "$j" fork); dfork=$(_devloop_getpath "$j" dfork)
+    [ -z "$base" ] && [ -n "$dfork" ] && [ "$fork" != "$dfork" ] && parent=$(_devloop_getpath "$j" base)
+    b=$(git rev-parse --verify -q "${base:-${parent:-$(devloop_default_base_ref)}}^{commit}" 2>/dev/null)
+    if [ -n "$parent" ]; then
+        ! git merge-base --is-ancestor "$b" "$(devloop_default_base_ref)" 2>/dev/null && git merge-base --is-ancestor "$fork" "$h" 2>/dev/null || b=""
+    fi
+    RS_TIER=H; RS_TIER_NOTE=" (--head does not resolve: tier forced to H)"
+    [ -z "$h" ] || _rs_compute_tier "$b" "$h" "$c"
+    [ -z "$parent" ] || [ -n "$b" ] \
+        || RS_TIER_NOTE=" (the change was reviewed against a parent that is merged, gone or no longer under the head: put the commit it stands on now in place of BASE-SHA; the tier counts as H without it)"
+    need=$(_rs_need "$RS_TIER" "$c")
+    line="$(printf '%q' "$_rs_dir/review-stamp.sh") write --head ${h:-HEAD-SHA} --base ${b:-BASE-SHA}"
+    [ -z "$c" ] || line="$line --card $(printf '%q' "$c")"
+    for p in $(printf '%s' "$need" | tr ',' ' '); do line="$line --pass $p=REPORT-$p"; done
+    reason=$(_devloop_getpath "$j" no_search)
+    [ -z "$reason" ] || line="$line --no-search $(printf '%q' "$reason")"
+    echo "review-stamp: the change is tier $RS_TIER and needs the passes $need$RS_TIER_NOTE; once /maxine-agents:review has run them on that head, stamp it with this line, each REPORT-<pass> replaced by the file of that pass's report:" >&2
+    printf '  %s\n' "$line" >&2
+}
+# _rs_go_back <from> <head> -- for a stamp with nothing open: the advice to amend from the panel's own stamp behind it; nothing
+# when the one behind it is gone, has no open Important to accept (as that stamp itself), or is no ancestor of the head
+_rs_go_back() {
+    local own="$1" p n=0 open
+    [ "$(_devloop_getpath "$(cat "$(_rs_stamp_path "$own")")" important_open)" = 0 ] || return 0
+    while [ "$n" -lt 50 ]; do
+        p=$(_devloop_getpath "$(cat "$(_rs_stamp_path "$own")" 2>/dev/null)" amended_from)
+        [ -n "$p" ] || break
+        own="$p"; n=$((n + 1))
+    done
+    open=$(_devloop_getpath "$(cat "$(_rs_stamp_path "$own")" 2>/dev/null)" important_open)
+    [ "${open:-0}" != 0 ] && git merge-base --is-ancestor "$own" "$2" 2>/dev/null || return 0
+    printf ' -- nothing is open in the stamp for %s, which was amended itself: amend from the stamp of the panel, --from %s, with an --accepted entry for each of its open Importants' \
+        "$(printf '%s' "$1" | cut -c1-7)" "$own"
 }
 
 # _rs_pass_lines <stamp-file> -- the passes[] entries, one per line
@@ -481,6 +530,353 @@ _rs_dtips() {
     printf '%s' "$out"
 }
 
+# --- the list of places: every hit of one search on the commit the branch started from, a row each (file, line, text, answer).
+# It stands beside the reports of its head, as <head>-places.tsv: "# <key><TAB><value>" lines, the line $_rs_cols, then the rows.
+# write runs the search again, so a row that was taken out or changed by hand comes back without an answer. The answers were written by
+# hand: no command loses one without saying so and without leaving it where it was.
+_rs_cols="file${_rs_tab}line${_rs_tab}text${_rs_tab}answer"
+_rs_test_globs='test/* */test/* tests/* */tests/* Tests/* */Tests/* *Tests/* spec/* */spec/* __tests__/* */__tests__/* test_* */test_* *_test.* *.test.* *_spec.* *.spec.* *-test.* *Test.* *Tests.*'
+_rs_places_path() { printf '%s/%s-places.tsv' "$reviews_dir" "$1"; }
+# _rs_places_field <list> <key> -- the values of a key, one per line
+_rs_places_field() {
+    LC_ALL=C awk -F '\t' -v k="# $2" '{ sub(/\r$/, "") } $1 == "file" && $2 == "line" && $3 == "text" { exit } $1 == k { print $2 }' "$1" 2>/dev/null
+}
+_rs_places_rows() { LC_ALL=C sed "1,/^$_rs_cols\$/d" "$1"; }
+_rs_places_answers() { _rs_places_rows "$1" | LC_ALL=C awk -F '\t' '$4 != "" { n++ } END { print n + 0 }'; }
+
+# _rs_places_read <list> -- the list as write and places make it, in $tmpd/read: an editor may have left CRLF, and a command that answers every
+# row may have changed the line of column names too, so its first three fields are enough. The mark of an earlier look goes. rc 1 and a line that
+# names the file (once) when it is damaged: nobody can tell then which answers it holds, and it is left as it is.
+_rs_places_read() {
+    local why
+    : > "$tmpd/read"
+    why=$(RS_OUT="$tmpd/read" LC_ALL=C awk -F '\t' '
+        BEGIN { out = ENVIRON["RS_OUT"] }
+        { sub(/\r$/, "") }
+        !rows && $1 == "file" && $2 == "line" && $3 == "text" { rows = 1; print "file\tline\ttext\tanswer" > out; next }
+        !rows {
+            if ($1 ~ /^# (card|branch|start|search)$/) { if (seen[$1]++) { why = "it has a second line \"" $1 "\""; exit } val[$1] = $2 }
+            print > out; next
+        }
+        /^[ \t]*$/ { next }
+        NF < 3 { why = "line " NR " is no row"; exit }
+        {
+            a = $4; for (i = 5; i <= NF; i++) a = a " " $i
+            gsub(/[\001-\037\177]+/, " ", a); gsub(/^ +| +$/, "", a)
+            if (a ~ /^(test|card):/) sub(/ \((not in the tree|no such card|not checked)\)$/, "", a)
+            if (match(a, /^(safe|test|card): */)) a = substr(a, 1, 5) " " substr(a, RLENGTH + 1)
+            sub(/ $/, "", a); print $1 "\t" $2 "\t" $3 "\t" a > out
+        }
+        END {
+            if (why == "" && !rows) why = "it has no line of column names (file, line, text, answer)"
+            if (why == "" && val["# card"] == "") why = "it does not name its card"
+            if (why == "" && val["# search"] == "") why = "it does not name its search"
+            print why
+        }' "$1" 2>/dev/null) || why="it cannot be opened"
+    [ -n "$why" ] || return 0
+    : > "$tmpd/read"
+    [ "${RS_SAID:-}" = "$1" ] || echo "review-stamp: the list of places $1 is damaged ($why): its answers do not count, and it is left as it is. Repair it, or delete it and run places again" >&2
+    RS_SAID="$1"
+    return 1
+}
+
+# _rs_box <cmd> [args...] -- the command under the time limit of the list of places, 124 when it is reached
+_rs_box() {
+    # shellcheck source=/dev/null
+    command -v devloop_bounded >/dev/null 2>&1 || . "$_rs_dir/../lib/bounded.sh"
+    case "${REVIEW_STAMP_PLACES_TIMEOUT:-}" in (''|*[!0-9]*|0*|????*) set -- 20 "$@" ;; (*) set -- "$REVIEW_STAMP_PLACES_TIMEOUT" "$@" ;; esac
+    devloop_bounded "$@"
+}
+
+# _rs_mode <key> -- review.<key> (environment, main checkout, defaults): report, block or off; any other value is named and read as report
+# devloop-config-key: review.reportSource review.samePlaces
+_rs_mode() {
+    local m
+    m=$(devloop_config "review.$1" report)
+    case "$m" in
+        report|block|off) ;;
+        *) echo "review-stamp: review.$1 is '$m', not report, block or off -- read as report" >&2; m=report ;;
+    esac
+    printf '%s' "$m"
+}
+
+# _rs_tracker <id>... -- "<id> <kind>" for each of the cards that the tracker holds, with one read for all of them; rc 1 when it could not
+# be read in the time limit. The kind is empty when none is recorded.
+_rs_tracker() {
+    _rs_box /bin/bash -c '
+        cd "$1" || exit 1; d="$2"; shift 2; unset _MAXINE_AGENTS_ROOT_CACHE; export KANBAN_ROOT="${KANBAN_ROOT:-$PWD}"
+        . "$d/kanban-lib.sh" && . "$d/kanban-issues-lib.sh" && . "$d/../lib/ref-store.sh" && . "$d/../lib/session-id.sh" && . "$d/kanban-refs-lib.sh" || exit 1
+        src=$(_kanban_effective_source "") || exit 1
+        case "$src" in
+            issues)
+                repo=$(_kanban_issues_repo) || exit 1
+                if [ $# -eq 1 ]; then label="id:$1"; n=1; else label=""; n=$(_issues_rest_all_limit); fi
+                rows=$(_issues_rest_list "$repo" all "$label" "$n" "[.labels[].name] | [(.[] | select(startswith(\"id:\")) | .[3:]), (.[] | select(startswith(\"kind:\")) | .[5:])] | join(\" \")") || exit 1 ;;
+            refs) rows=$(refs_all_card_ids) || exit 1 ;;
+            *) rows="" ;;
+        esac
+        for id in "$@"; do
+            case "$src" in
+                issues) printf "%s\n" "$rows" | awk -v id="$id" "\$1 == id { print id, \$2; exit }" ;;
+                refs) if printf "%s\n" "$rows" | grep -qxF -- "$id"; then f=$(mktemp) && _refs_show_payload "$id" > "$f"; echo "$id $(card_field "$f" kind)"; rm -f "$f"; fi ;;
+                *) if f=$(card_file "$id"); then echo "$id $(card_field "$f" kind)"; fi ;;
+            esac
+        done
+        exit 0' _ "$main_root" "$_rs_dir" "$@" 2>/dev/null </dev/null
+}
+
+# _rs_places_old <card> -- sets RS_OLD to the newest list of the card that belongs to the branch of $head, and reads it into $tmpd/read; both are
+# empty when there is none. It is the head's own, that of an earlier commit of the branch, or one made on a branch that now holds the head (its
+# commits were rebased since). RS_KEEP is not empty when the head has a list that nothing may write over: a damaged one, or another card's.
+_rs_places_old() {
+    local own f s b
+    RS_OLD=""; RS_KEEP=""; : > "$tmpd/read"
+    own=$(_rs_places_path "$head")
+    if [ -e "$own" ]; then
+        if ! _rs_places_read "$own"; then RS_KEEP="the list of $head7 is damaged: repair or delete $own"
+        elif [ "$(_rs_places_field "$own" card)" != "$1" ]; then
+            RS_KEEP="$head7 has the list of $(_rs_places_field "$own" card) already: $own"; : > "$tmpd/read"
+        else RS_OLD="$own"; fi
+        return 0
+    fi
+    # shellcheck disable=SC2012 # by age, and the names are a sha and a suffix
+    ls -t "$reviews_dir"/*-places.tsv > "$tmpd/lists" 2>/dev/null
+    while IFS= read -r f; do
+        s=$(_rs_places_field "$f" card | sed -n 1p)
+        [ "$s" = "$1" ] || [ -z "$s" ] || continue
+        s=${f##*/}; b=$(_rs_places_field "$f" branch | grep '^refs/heads/' | sed -n 1p)
+        git merge-base --is-ancestor "${s%-places.tsv}" "$head" 2>/dev/null \
+            || { [ -n "$b" ] && git merge-base --is-ancestor "$head" "$b" 2>/dev/null; } || continue
+        if _rs_places_read "$f"; then RS_OLD="$f"; return 0; fi
+    done < "$tmpd/lists"
+}
+
+# _rs_places_save <list> -- the list becomes that of $head. When it has fewer answers than the one it was made from ($RS_OLD, in $tmpd/read),
+# that one is kept beside it as it was, and the message says how many are missing. Each copy has a name of its own (.old, .old2, .old3 ...): the
+# answers in an earlier one are in no other file
+_rs_places_save() {
+    local own lost keep last="" i=1
+    own=$(_rs_places_path "$head")
+    lost=$(( $(_rs_places_answers "$tmpd/read") - $(_rs_places_answers "$1") ))
+    if [ "$lost" -gt 0 ]; then
+        keep="$own.old"
+        while [ -e "$keep" ]; do last="$keep"; i=$((i + 1)); keep="$own.old$i"; done
+        { [ -n "$last" ] && cmp -s "$RS_OLD" "$last" && keep="$last"; } || cp "$RS_OLD" "$keep" || return 1
+        echo "review-stamp: $lost answer(s) of the list of places could not be taken over, because their lines changed or are not among the hits any more; the list as it was: $keep" >&2
+    fi
+    # by a rename, so that a full disk does not leave half a list
+    cp "$1" "$own.new" && mv -f "$own.new" "$own" || { rm -f "$own.new"; return 1; }
+}
+
+# _rs_places_prune -- a list without a stamp goes after 7 days, and its copies with it, but not while the branch it was made on exists: a lane can
+# wait longer than that for its review. Copies whose list is gone go by the same rule. A file that goes with answers in it is named, with their
+# number, counted without the line of column names: a damaged list may have lost it. What a killed run left as .new is a copy: its age is enough.
+_rs_places_prune() {
+    local f s b n
+    find "$reviews_dir" -type f -name '*-places.tsv.new' -mtime +7 -exec rm -f {} + 2>/dev/null
+    for f in "$reviews_dir"/*-places.tsv "$reviews_dir"/*-places.tsv.old*; do
+        [ -f "$f" ] || continue
+        s="${f%-places.tsv*}-places.tsv"
+        [ "$s" = "$f" ] || [ ! -f "$s" ] || continue
+        s=${f##*/}; s=${s%-places.tsv*}
+        [ "$s" != "$head" ] && [ ! -f "$(_rs_stamp_path "$s")" ] && [ -n "$(find "$f" -mtime +7)" ] || continue
+        b=$(_rs_places_field "$f" branch | grep '^refs/heads/' | sed -n 1p)
+        [ -z "$b" ] || ! git show-ref --verify -q "$b" || continue
+        for s in "$f" "$f".old*; do
+            [ -f "$s" ] || continue
+            n=$(LC_ALL=C awk -F '\t' '{ sub(/\r$/, "") } $2 ~ /^[0-9]+$/ && $4 != "" { n++ } END { print n + 0 }' "$s")
+            rm -f "$s" || continue
+            [ "$n" = 0 ] || echo "review-stamp: removed a list of places with $n answer(s), because it is older than 7 days, its head has no stamp and it names no branch that still exists: $s" >&2
+        done
+    done
+}
+
+# _rs_places_make -- runs $search over ${paths[@]} (from the root of the repository) on the merge base of $head and
+# $base, and writes the list to $tmpd/places, with the answers of the old list ($tmpd/read): by file and text, the same text twice in a file in its
+# order; when the number of such lines changed, nobody can tell which is which, and they lose their answers. rc 1 + RS_WHY when it is refused:
+# no hit on a line that the branch changes (the old side of its diff, so a renamed file counts with its old name), too many hits, a failure.
+# Added lines change no old line; they count for the two they stand between, since a check put before a faulty line leaves the line as it is.
+_rs_places_make() {
+    local start top b p
+    local -a st=()
+    RS_WHY=""
+    command -v perl >/dev/null 2>&1 || { RS_WHY="perl is not on PATH"; return 1; }
+    start=$(git merge-base "$head" "$base" 2>/dev/null) || { RS_WHY="$head7 and '$base' have no commit in common"; return 1; }
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || top=.
+    _rs_box git -C "$top" diff --no-ext-diff --no-textconv --no-color --no-relative --ignore-submodules=none -M -U0 \
+        --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ "$start" "$head" > "$tmpd/places_diff" 2>/dev/null \
+        || { RS_WHY="the diff from $(printf '%s' "$start" | cut -c1-7) could not be read in time"; return 1; }
+    # bytes, not letters: in another locale a line that is no valid text is no hit
+    LC_ALL=C _rs_box git -C "$top" grep -nzIE --full-name --no-color --no-column --no-recurse-submodules -e "$search" "$start" -- \
+        ${paths[@]+"${paths[@]}"} 2> "$tmpd/places_err" | LC_ALL=C perl -e '
+        my ($start, $diff, $old, $cols) = @ARGV; my (@hit, %ch, %was, %now, %at); my ($f, $skip, $in, $on) = ("", 0, 0, 0);
+        sub clean {
+            my $s = shift; $s =~ s/\r\z//; my $all = $s; my $u = $s;
+            $s =~ s/([\x80-\xff])/sprintf "\\x%02x", ord $1/ge unless utf8::decode($u);
+            $s =~ s/\t/\\t/g; $s =~ s/([\x00-\x1f\x7f])/sprintf "\\x%02x", ord $1/ge;
+            if (length $s > 300) {
+                my $h = 7; $h = ($h * 31 + $_) % 4294967291 for unpack "C*", $all;
+                $s = substr($s, 0, 300); $s =~ s/[\xc0-\xff][\x80-\xbf]*\z//; $s .= sprintf " [cut: %d bytes, checksum %08x]", length $all, $h;
+            }
+            return $s;
+        }
+        while (<STDIN>) {
+            /\A\Q$start\E:([^\0]*)\0([0-9]+)[\0:](.*?)\n?\z/s or exit 4;   # older git ends the number with a colon
+            push @hit, [$1, $2, clean($3)]; exit 5 if @hit > 100;
+        }
+        exit 3 unless @hit;
+        open(my $d, "<", $diff) or exit 4;
+        while (<$d>) {
+            if ($skip) { $skip-- unless /^\\/ }
+            elsif (/^--- (.*?)\t?\n/) {
+                $f = $1;
+                $f =~ s/\\([0-7]{3}|.)/my $c = $1; $c =~ m{^[0-7]{3}} ? chr oct $c : ({a => "\a", b => "\b", t => "\t", n => "\n", v => "\x0b", f => "\f", r => "\r"}->{$c} || $c)/ge if $f =~ s/^"(.*)"\z/$1/;
+                $f =~ s{^a/}{};
+            }
+            elsif (/^\@\@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? \@\@/) {
+                my ($a, $n, $m) = ($1, defined $2 ? $2 : 1, defined $3 ? $3 : 1);
+                $skip = $n + $m; $ch{$f}{$_} = 1 for $a .. $a + ($n ? $n - 1 : 1);
+            }
+        }
+        $on ||= $ch{$_->[0]}{$_->[1]} for @hit; exit 3 unless $on;
+        open(my $o, "<", $old) or exit 4;
+        while (<$o>) {
+            chomp; if (!$in) { $in = $_ eq $cols; next }
+            my ($p, $l, $t, $a) = split /\t/, $_, 4; push @{$was{"$p\t$t"}}, $a;
+        }
+        $_->[0] = clean($_->[0]), $now{"$_->[0]\t$_->[2]"}++ for @hit;
+        for (@hit) {
+            my $k = "$_->[0]\t$_->[2]"; my $w = $was{$k}; my $i = $at{$k}++;
+            print join("\t", @$_, $w && @$w == $now{$k} ? $w->[$i] : ""), "\n";
+        }' "$start" "$tmpd/places_diff" "$tmpd/read" "$_rs_cols" > "$tmpd/places_rows"
+    st=("${PIPESTATUS[@]}")
+    case "${st[1]}:${st[0]}" in
+        5:*) RS_WHY="it finds more than 100 places: narrow the search or cut the card"; return 1 ;;
+        *:124) RS_WHY="it did not finish in time: narrow the search or its paths"; return 1 ;;
+        0:0) ;;
+        3:0|3:1) RS_WHY="none of its hits on $(printf '%s' "$start" | cut -c1-7) lies on a line that the commits up to $head7 change, so it does not describe the fault that was fixed (a change that is not committed does not count, and the paths are read from the root of the repository)"; return 1 ;;
+        *) RS_WHY=$(LC_ALL=C tr -d '\000-\010\013-\037\177' < "$tmpd/places_err" | sed -n 1p); RS_WHY="${RS_WHY:-its hits could not be read (git grep ${st[0]}, perl ${st[1]})}"; return 1 ;;
+    esac
+    b=$(git symbolic-ref -q HEAD 2>/dev/null)
+    [ "$(git rev-parse HEAD 2>/dev/null)" = "$head" ] || b=""
+    [ -n "$b" ] || b=$(_rs_places_field "$tmpd/read" branch)
+    {
+        printf '# Each row is a place with the same fault, as it stood where the branch started. Put an answer behind the last tab of every row: fixed, safe: <reason>, test: <name of a test> or card: <ID>\n'
+        printf '# %s\t%s\n' card "$card" branch "$b" start "$start" search "$search"
+        for p in ${paths[@]+"${paths[@]}"}; do printf '# path\t%s\n' "$p"; done
+        printf '%s\n' "$_rs_cols"
+        cat "$tmpd/places_rows"
+    } > "$tmpd/places"
+}
+
+# _rs_places_tests <file of names> -- those of the names that the tree of $head has as a test: the path of a test file, or a word in one. One
+# look for all the words; rc 1 when it could not be made in the time limit
+_rs_places_tests() {
+    local n g rc
+    local -a specs=()
+    while IFS= read -r g; do specs+=(":(top)$g"); done <<RSG
+$(printf '%s' "$_rs_test_globs" | tr ' ' '\n')
+RSG
+    while IFS= read -r n; do
+        [ "$(git cat-file -t "$head:$n" 2>/dev/null)" = blob ] || continue
+        for g in "${specs[@]}"; do
+            # shellcheck disable=SC2254 # the glob is meant as one
+            case "$n" in (${g#":(top)"}) printf '%s\n' "$n"; break ;; esac
+        done
+    done < "$1"
+    [ -s "$1" ] || return 0
+    LC_ALL=C _rs_box git grep -hIwF --no-line-number --no-column --no-color --no-recurse-submodules -f "$1" "$head" -- "${specs[@]}" > "$tmpd/test_lines" 2>/dev/null
+    rc=$?
+    # the whole lines, since -o gives only the first of two names that overlap
+    LC_ALL=C _rs_box awk '
+        FILENAME == ARGV[1] { want[$0]; next }
+        { for (n in want) for (at = 0; i = index(substr($0, at + 1), n); at += i) {
+            if (at + i > 1 && substr($0, at + i - 1, 1) ~ /[A-Za-z0-9_]/ || substr($0, at + i + length(n), 1) ~ /[A-Za-z0-9_]/) continue
+            print n; delete want[n]; break
+        } }' "$1" "$tmpd/test_lines" || return 1
+    [ "$rc" -le 1 ]
+}
+
+# _rs_places_judge <list> -- the list on stdout with a mark behind each answer that does not hold: a test that the tree of $head does not have, a
+# card that the tracker does not have. One that could not be looked up is marked as not checked, and that row stays answered.
+_rs_places_judge() {
+    local ids looked=1 tested=1
+    : > "$tmpd/known"
+    _rs_places_rows "$1" | LC_ALL=C awk -F '\t' '$4 ~ /^test: ./ { print substr($4, 7) }' | LC_ALL=C sort -u > "$tmpd/names"
+    _rs_places_tests "$tmpd/names" > "$tmpd/held" || tested=0
+    ids=$(_rs_places_rows "$1" | sed -n "s/^.*${_rs_tab}card: //p" | grep -xE '[A-Za-z0-9][A-Za-z0-9._-]*' | sort -u)
+    # shellcheck disable=SC2086 # split on purpose: each id is one word of letters, digits, ".", "_" and "-"
+    [ -z "$ids" ] || _rs_tracker $ids > "$tmpd/known" || looked=0
+    LC_ALL=C awk -F '\t' -v OFS='\t' -v cols="$_rs_cols" -v tested="$tested" -v looked="$looked" '
+        FILENAME == ARGV[1] { held[$0]; next }
+        FILENAME == ARGV[2] { sub(/ .*/, ""); known[$0]; next }
+        !rows { rows = ($0 == cols); print; next }
+        $4 ~ /^test: ./ && !(substr($4, 7) in held) { $4 = $4 (tested ? " (not in the tree)" : " (not checked)") }
+        $4 ~ /^card: ./ && (!looked || !(substr($4, 7) in known)) { $4 = $4 (looked ? " (no such card)" : " (not checked)") }
+        { print }' "$tmpd/held" "$tmpd/known" "$1"
+}
+
+# _rs_places_count <list> -- "<rows> <fixed> <safe> <test> <card> <not checked> <without an answer that holds> <file:line of the first of those>"
+_rs_places_count() {
+    _rs_places_rows "$1" | LC_ALL=C awk -F '\t' '
+        { n++ }
+        $4 == "fixed" { f++; next }
+        $4 ~ /^safe: ./ { s++; next }
+        $4 ~ /^test: ./ && $4 !~ / \(not in the tree\)$/ { t++; if ($4 ~ / \(not checked\)$/) u++; next }
+        $4 ~ /^card: ./ && $4 !~ / \(no such card\)$/ { c++; if ($4 ~ / \(not checked\)$/) u++; next }
+        { if (!o++) first = $1 ":" $2 }
+        END { printf "%d %d %d %d %d %d %d %s\n", n, f, s, t, c, u, o, first }'
+}
+
+# _rs_places_json <searched: true|false> -- the stamp's line for the list of $head; false when the search was not run again for it
+_rs_places_json() {
+    local f n fixed safe tested carded unread open first
+    f=$(_rs_places_path "$head")
+    read -r n fixed safe tested carded unread open first <<RSC
+$(_rs_places_count "$f")
+RSC
+    printf '  "places": {"rows":%s,"fixed":%s,"safe":%s,"test":%s,"card":%s,"not_checked":%s,"open":%s,"searched":%s,"report":".claude/.pr-checks/reviews/%s","sha256":"%s"},' \
+        "$n" "$fixed" "$safe" "$tested" "$carded" "$unread" "$open" "$1" "${f##*/}" "$(_rs_sha "$f")"
+}
+
+# _rs_same_places <mode> -- write's part: sets STAMP_PLACES, and says what is missing for a card of `kind: fix` whose change touches more than
+# tests and documents. review.samePlaces: report (the default) stamps all the same, block refuses, off looks nothing up.
+_rs_same_places() {
+    local mode="$1" why="" n start kind globs searched=true
+    [ "$mode" != off ] && [ -n "$card" ] && [ -z "$no_search" ] || return 0
+    _rs_places_old "$card"
+    if [ -z "$RS_OLD" ]; then
+        why="nothing shows the search for the same fault elsewhere: ${RS_KEEP:-run 'review-stamp.sh places $card --search <regular expression> -- <paths>' and answer its rows}, or give write --no-search \"<reason>\""
+    else
+        search=$(_rs_places_field "$tmpd/read" search); paths=()
+        while IFS= read -r n; do [ -z "$n" ] || paths+=("$n"); done <<RSP
+$(_rs_places_field "$tmpd/read" path)
+RSP
+        if ! _rs_places_make; then
+            searched=false; cp "$tmpd/read" "$tmpd/places"
+            why="the search for the same fault elsewhere could not be run again for $head7: $RS_WHY"
+        fi
+        _rs_places_judge "$tmpd/places" > "$tmpd/places_judged" && _rs_places_save "$tmpd/places_judged" || die "cannot save the list of places to $(_rs_places_path "$head")"
+        read -r _ _ _ _ _ _ n start <<RSF
+$(_rs_places_count "$tmpd/places_judged")
+RSF
+        [ "$n" = 0 ] || why="${why:+$why; }$n of the places with the same fault have no answer that holds (the first is $start): answer them in $(_rs_places_path "$head") and run write again"
+        STAMP_PLACES=$(_rs_places_json "$searched")
+    fi
+    [ -n "$why" ] || return 0
+    start=$(git merge-base "$head" "$base" 2>/dev/null) || start="$base"
+    globs="$(devloop_config gate.docOnlyGlobs '["docs/*", "*.md", ".gitignore", ".gitattributes"]') $(printf '%s' "$_rs_test_globs" | tr ' ' '\n' | sed 's/.*/"&"/')"
+    [ -n "$(_devloop_first_non_doc_with "$start" "$head" "$globs" "$(devloop_config gate.docOnlyExclude "$(devloop_doc_only_exclude_default)")")" ] || return 0
+    kind=$(_rs_tracker "$card") || kind=""
+    case "$kind" in
+        "$card fix") ;;
+        "$card "?*) return 0 ;;
+        *) echo "review-stamp: the kind of $card could not be read, so no list of places with the same fault is asked for" >&2; return 0 ;;
+    esac
+    [ "$mode" != block ] || die "$card is a fix, and $why (review.samePlaces is block)"
+    echo "review-stamp: $card is a fix, and $why; stamped all the same" >&2
+}
+
 _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <amended_from> <diffstat>
     local out="$1" head="$2" base="$3" card="$4" pf="$5" af="$6" from="$7" ds="$8"
     # shellcheck disable=SC2034 # declared local and unread; the declaration keeps a callee's io out of the global scope
@@ -504,6 +900,7 @@ _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <am
         [ -n "$STAMP_DTIP" ] && printf '  "dtip": "%s",\n' "$STAMP_DTIP"
         printf '  "ts": "%s",\n  "plugin_version": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ver"
         [ -n "$from" ] && printf '  "amended_from": "%s",\n  "amend_diffstat": "%s",\n' "$from" "$(_rs_json_str "$ds")"
+        [ -z "$STAMP_PLACES" ] || printf '%s\n' "$STAMP_PLACES"
         printf '  "passes": [\n'
         n=$(grep -c . "$pf"); i=0
         while IFS= read -r p; do
@@ -523,8 +920,9 @@ _rs_emit_json() { # <out> <head> <base> <card> <passes-file> <accepted-file> <am
     } > "$out"
 }
 
+head=""; base=""; card=""; from=""
 cmd="${1:-}"
-[ -n "$cmd" ] || die "usage: review-stamp.sh {write|amend|check|show|heading|rounds} ..."
+[ -n "$cmd" ] || die "usage: review-stamp.sh {write|places|amend|check|show|heading|rounds} ..."
 shift
 
 # rounds <card>: the card's panels (an amend is not a panel) written after the card's last commit on the default branch's first-parent
@@ -575,13 +973,19 @@ if [ "$cmd" = "rounds" ]; then
     exit 0
 fi
 
-head=""; base=""; card=""; from=""; tier=""; STAMP_TIER=""; STAMP_FORK=""; STAMP_DFORK=""; STAMP_DTIP=""; rebased=0; findings=0; old_base=""; union_relaxed=0; version_paths=""
+if [ "$cmd" = "places" ]; then
+    case "${1:-}" in (''|-*) die "usage: review-stamp.sh places <card> --search '<regular expression>' [--head <ref>] [--base <ref>] -- <paths from the root of the repository>" ;; esac
+    card="$1"; shift
+    head=HEAD; base=$(devloop_default_base_ref)
+fi
+search=""; no_search=""; paths=()
+tier=""; STAMP_TIER=""; STAMP_FORK=""; STAMP_DFORK=""; STAMP_DTIP=""; STAMP_PLACES=""; rebased=0; findings=0; old_base=""; union_relaxed=0; version_paths=""
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/review-stamp-XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$tmpd"' EXIT
 : > "$tmpd/pass_args"; : > "$tmpd/accepted"
 while [ $# -gt 0 ]; do
     case "$1" in
-        --head|--base|--card|--from|--tier|--pass|--accepted|--old-base)
+        --head|--base|--card|--from|--tier|--pass|--accepted|--old-base|--search|--no-search)
             [ $# -ge 2 ] || die "$1 needs a value" ;;
     esac
     case "$1" in
@@ -595,6 +999,15 @@ while [ $# -gt 0 ]; do
         --old-base) old_base="${2:-}"; [ -n "$old_base" ] || die "--old-base needs a commit"; shift 2 ;;
         --pass) printf '%s\n' "${2:-}" >> "$tmpd/pass_args"; shift 2 ;;
         --accepted) printf '%s\n' "${2:-}" >> "$tmpd/accepted"; shift 2 ;;
+        --search) [ "$cmd" = places ] || die "--search is only for 'places'"; search="$2"; shift 2 ;;
+        --no-search)
+            [ "$cmd" = write ] || die "--no-search is only for 'write'"
+            # the stamp holds valid text: control bytes go, and so do bytes above ASCII when they are no UTF-8
+            no_search=$(printf '%s' "$2" | LC_ALL=C tr -d '\000-\010\013-\037\177')
+            printf '%s' "$no_search" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || no_search=$(printf '%s' "$no_search" | LC_ALL=C tr '\200-\377' '?')
+            [[ "$no_search" =~ [^[:space:]] ]] || die "--no-search needs a reason"
+            shift 2 ;;
+        --) [ "$cmd" = places ] || die "unknown argument '--'"; shift; paths=("$@"); break ;;
         *) die "unknown argument '$1'" ;;
     esac
 done
@@ -612,7 +1025,7 @@ case "$cmd" in
         ;;
 esac
 case "$cmd" in
-    write|amend|check)
+    write|amend|check|places)
         rh=$(git rev-parse --verify -q "$head^{commit}" 2>/dev/null) || die "--head '$head' does not resolve to a commit"
         head="$rh"
         ;;
@@ -622,8 +1035,12 @@ head7=$(printf '%s' "$head" | cut -c1-7)
 
 case "$cmd" in
 # write: validate each report (the first non-empty line must be `## review-<name> -- <anything> @ <head7>`, plus a `Verdict:` line), count
-# Blocker/Important/Note bullets and older faults (each needs an id and a proof line; none is an open finding), save the report verbatim to
+# Blocker/Important/Note bullets and older faults (each needs an id and a proof line; none is an open finding), save the report to
 # <main>/.claude/.pr-checks/reviews/<head>-<name>.md with its sha256, and write <main>/.claude/.pr-checks/review-<head>.json. rc 2 on a bad report.
+# A report is read and saved as `agent-watchdog.sh report` prints it (white space at the ends and a shared indentation gone), and its checksum is
+# looked for among those the spawn-ledger hook recorded for that pass and commit from an agent whose type ends in review-<pass> (any other agent can
+# hand in a report that it condensed): the pass is marked handed-in, not-matched, or unknown when there is no such record. review.reportSource (read
+# like every review.* key: environment, main checkout, defaults): block refuses not-matched, off looks nothing up.
 write)
     [ -n "$base" ] || die "write: --base is required"
     base=$(_rs_resolve "$base")
@@ -638,12 +1055,15 @@ write)
         b=$(basename "$f" .md)
         [ -f "$(_rs_stamp_path "${b%-*}")" ] || rm -f "$f"
     done
+    source_mode=$(_rs_mode reportSource)
     : > "$tmpd/passes"
     while IFS= read -r pa; do
         [ -n "$pa" ] || continue
         name="${pa%%=*}"; rf="${pa#*=}"
         _rs_valid_pass "$name" || die "unknown pass '$name' (want correctness|security|spec)"
         [ -f "$rf" ] || die "report file '$rf' not found"
+        "$_rs_dir/agent-watchdog.sh" report < "$rf" > "$tmpd/report" || die "cannot read report file '$rf'"
+        rf="$tmpd/report"
         first=$(grep -m1 -v '^[[:space:]]*$' "$rf")
         case "$first" in
             "## review-$name -- "*" @ $head7") ;;
@@ -677,11 +1097,22 @@ write)
             || die "report for pass '$name' has an older fault without a proof: $unproven(give each a 'Proof: ...' line, or drop it and count it as unproven)"
         idjson=""
         for i in $ni_ids; do idjson="${idjson:+$idjson,}\"$i\""; done
+        sum=$(_rs_sha "$rf"); mark=""
+        if [ "$source_mode" != off ]; then
+            known=$(grep -h "\"type\":\"[^\"]*review-$name\"" "$gc_abs"/maxine-agents/agents/*.json 2>/dev/null | grep -o "$name@$head7=[0-9a-f]*")
+            case "$known" in
+                "") mark=unknown ;;
+                *"=${sum:-none}"*) mark=handed-in ;;
+                *) mark=not-matched
+                    why="the report for pass '$name' is not the text its reviewer handed in for $head7: save it again exactly as it was handed in, nothing cut or reworded, and run write again"
+                    [ "$source_mode" != block ] || die "$why (review.reportSource is block)"
+                    echo "review-stamp: $why; stamped as not-matched" >&2 ;;
+            esac
+        fi
         dest="$reviews_dir/$head-$name.md"
         cp "$rf" "$dest" || die "cannot save report to $dest"
-        sum=$(_rs_sha "$dest")
-        printf '    {"name":"%s","verdict":"%s","blockers":%s,"important":%s,"notes":%s,"older":%s,"important_ids":[%s],"report":".claude/.pr-checks/reviews/%s-%s.md","sha256":"%s"}\n' \
-            "$name" "$verdict" "$nb" "$ni" "$nn" "$no" "$idjson" "$head" "$name" "$sum" >> "$tmpd/passes"
+        printf '    {"name":"%s","verdict":"%s","blockers":%s,"important":%s,"notes":%s,"older":%s,"important_ids":[%s],"report":".claude/.pr-checks/reviews/%s-%s.md","sha256":"%s"%s}\n' \
+            "$name" "$verdict" "$nb" "$ni" "$nn" "$no" "$idjson" "$head" "$name" "$sum" "${mark:+,\"source\":\"$mark\"}" >> "$tmpd/passes"
         names="${names:-}${names:+,}$name"
     done < "$tmpd/pass_args"
     # the stamp reader needs the passes file shaped like a stamp, so
@@ -690,6 +1121,14 @@ write)
     rc=0; res=$(_rs_recompute "$tmpd/tmpstamp" "$tmpd/accepted") || rc=$?
     [ "$rc" -eq 0 ] || exit 2
     IMPORTANT_OPEN="${res%% *}"
+    places_mode=$(_rs_mode samePlaces)
+    if [ -n "$no_search" ] && [ "$places_mode" = off ]; then
+        echo "review-stamp: review.samePlaces is off, so the reason given with --no-search is not recorded" >&2; no_search=""
+    fi
+    [ -z "$no_search" ] || STAMP_PLACES="  \"no_search\": \"$(_rs_json_str "$no_search")\","
+    _rs_same_places "$places_mode"
+    # only now: the list this head needs may be the one that is due
+    _rs_places_prune
     out=$(_rs_stamp_path "$head")
     _rs_compute_tier "$base" "$head" "$card"; STAMP_TIER="$RS_TIER"
     STAMP_FORK=$(git merge-base "$head" "$base" 2>/dev/null || true)
@@ -698,6 +1137,10 @@ write)
     _rs_emit_json "$out" "$head" "$base" "$card" "$tmpd/passes" "$tmpd/accepted" "" ""
     bo=$(_devloop_getpath "$(cat "$out")" blockers_open)
     echo "review-stamp: wrote $head7 passes ${names:-} blockers_open $bo important_open $IMPORTANT_OPEN -> $out"
+    if [ -n "$no_search" ]; then
+        n=$(for f in "$checks_dir"/review-*.json; do ! grep -q '^  "no_search": "' "$f" || sed -n 's/^  "card": "\(.*\)",$/\1/p' "$f"; done | sort -u | grep -c .)
+        echo "review-stamp: stamped without a search for the same fault elsewhere; the stamps of the last 7 days on this machine say so for $n card(s)"
+    fi
     _rs_progress "$card" "$head"
     # the panel is done with its marked scratch worktrees at this head: best effort and time-boxed, the stamp is written
     ( . "$_rs_dir/../lib/bounded.sh" \
@@ -742,7 +1185,7 @@ amend)
     if [ "$rebased" -eq 1 ]; then
         [ ! -s "$tmpd/accepted" ] || die "amend --rebased: --accepted is not allowed (a rebase carries a stamp unchanged)"
     else
-        [ -s "$tmpd/accepted" ] || die "amend: at least one --accepted entry"
+        [ -s "$tmpd/accepted" ] || die "amend: at least one --accepted entry$(_rs_go_back "$from" "$head")"
     fi
     oj=$(cat "$old")
     [ "$(_devloop_getpath "$oj" blockers_open)" = "0" ] || die "amend refused: stamp for $(printf '%s' "$from" | cut -c1-7) has open blockers -- a BLOCK verdict needs a fresh panel on the new head"
@@ -895,7 +1338,7 @@ amend)
         k=$(_rs_acc_id "$a")
         while IFS= read -r oa; do
             [ -n "$oa" ] || continue
-            [ -n "$k" ] && [ "$(_rs_acc_id "$oa")" = "$k" ] && die "amend: $k is already accepted in the stamp for $(printf '%s' "$from" | cut -c1-7)"
+            [ -n "$k" ] && [ "$(_rs_acc_id "$oa")" = "$k" ] && die "amend: $k is already accepted in the stamp for $(printf '%s' "$from" | cut -c1-7)$(_rs_go_back "$from" "$head")"
         done < "$tmpd/old_accepted"
     done < "$tmpd/accepted"
     ds=$(git diff --shortstat "$from" "$head" 2>/dev/null | sed 's/^ *//')
@@ -907,7 +1350,7 @@ amend)
     # old accepted first, then the new ones
     { _rs_accepted_lines "$old"; cat "$tmpd/accepted"; } | grep . > "$tmpd/accepted_all" || true
     rc=0; res=$(_rs_recompute "$old" "$tmpd/accepted_all") || rc=$?
-    [ "$rc" -eq 0 ] || exit 2
+    [ "$rc" -eq 0 ] || _rs_stop
     IMPORTANT_OPEN="${res%% *}"
     # carry the reports: copy each to the NEW head's name (fresh mtime) and
     # point the pass line at the copy, so the 7-day prune of the old head's
@@ -925,6 +1368,28 @@ amend)
         printf '%s\n' "$pl" | sed "s#\"report\":\"[^\"]*\"#\"report\":\"$nrp\"#; s#\"sha256\":\"[^\"]*\"#\"sha256\":\"$(_rs_sha "$dest")\"#" >> "$tmpd/passes2"
     done < "$tmpd/passes"
     cp "$tmpd/passes2" "$tmpd/passes"
+    # the list of places goes along like a report: the branch's newest, so one made after the old stamp counts, else the one that stamp names.
+    # Its answers are looked at again, since the new commit can have lost a test; the search is not run again, and the stamp says so. A
+    # reason for having no search stays unless the new head has a list of its own.
+    if [ "$(_rs_mode samePlaces)" != off ]; then
+        STAMP_PLACES=$(grep -E '^  "(places|no_search)": ' "$old")
+        _rs_places_old "$(_devloop_getpath "$oj" card)"
+        case "$STAMP_PLACES" in
+            (*'"no_search"'*) [ "$RS_OLD" = "$(_rs_places_path "$head")" ] || RS_OLD="" ;;
+            ('') ;;
+            (*) STAMP_PLACES=$(_rs_pfield "$STAMP_PLACES" report)
+                if [ -n "$RS_KEEP" ]; then echo "review-stamp: the new stamp has no list of places: $RS_KEEP" >&2
+                elif [ -n "$RS_OLD" ]; then :
+                elif [ ! -f "$main_root/$STAMP_PLACES" ]; then
+                    echo "review-stamp: the list of places of $(printf '%s' "$from" | cut -c1-7) is gone, so the new stamp has none" >&2
+                elif _rs_places_read "$main_root/$STAMP_PLACES"; then RS_OLD="$main_root/$STAMP_PLACES"; fi
+                STAMP_PLACES="" ;;
+        esac
+        if [ -n "$RS_OLD" ]; then
+            _rs_places_judge "$tmpd/read" > "$tmpd/places" && _rs_places_save "$tmpd/places" || die "amend: cannot copy the list of places to $(_rs_places_path "$head")"
+            STAMP_PLACES=$(_rs_places_json false)
+        fi
+    fi
     out=$(_rs_stamp_path "$head")
     _rs_compute_tier "$(_devloop_getpath "$oj" base)" "$head" "$(_devloop_getpath "$oj" card)"
     STAMP_TIER=$(_rs_tier_max "$(_devloop_getpath "$oj" tier)" "$RS_TIER")
@@ -935,6 +1400,25 @@ amend)
     _rs_emit_json "$out" "$head" "$(_devloop_getpath "$oj" base)" "$(_devloop_getpath "$oj" card)" "$tmpd/passes" "$tmpd/accepted_all" "$from" "$ds"
     echo "review-stamp: amended $(printf '%s' "$from" | cut -c1-7) -> $head7 important_open $IMPORTANT_OPEN -> $out"
     _rs_progress "${card:-$(_devloop_getpath "$oj" card)}" "$head"
+    ;;
+
+# places <card> --search '<regular expression>' -- <paths>: the list for the head (see _rs_places_make), with the answers of the branch's last one.
+# The expression and the paths are data for git grep -E; the list holds them in one line each, so neither may have a control byte.
+places)
+    [ -n "$search" ] || die "places: --search '<regular expression>' is required"
+    [ -n "$base" ] || die "places: no default branch resolves to tell where the branch started: give --base <ref>"
+    case "$search${paths[*]-}" in
+        (*[[:cntrl:]]*) die "places: the search and each path are one line, without a tab or another control byte ([[:blank:]] finds a tab)" ;;
+    esac
+    out=$(_rs_places_path "$head")
+    _rs_places_old "$card"
+    [ -z "$RS_KEEP" ] || die "places: $RS_KEEP"
+    _rs_places_make || die "places: the search is refused: $RS_WHY"
+    mkdir -p "$reviews_dir" && _rs_places_save "$tmpd/places" || die "places: cannot save the list to $out"
+    read -r n _ _ _ _ _ open _ <<RSN
+$(_rs_places_count "$out")
+RSN
+    echo "review-stamp: $n place(s) with the same fault, $open without an answer -> $out"
     ;;
 
 # heading --head <sha> --pass <pass>:<id>: prints "<blockers|important|older|notes><TAB><card>": the heading under which the saved report of that
@@ -973,6 +1457,23 @@ show)
         fi
         { _rs_items "$main_root/$rp" "older fault" O; _rs_items "$main_root/$rp" notes N; } | sed "s/^/$name$_rs_tab/"
     done
+    # the search and its counts, never the text of a row; each line is an item of its own, so that none reads as part of the one before. The
+    # receipt goes by the id: S is for everybody, Q (the search and its paths) and R (the reason) are text that somebody wrote
+    row="same places${_rs_tab}S$_rs_tab"; q="same places${_rs_tab}Q$_rs_tab"
+    pl=$(grep '^  "places": ' "$sp"); f="$main_root/$(_rs_pfield "$pl" report)"
+    if [ -n "$pl" ]; then
+        printf '%s%s place(s): %s fixed, %s safe, %s held by a test, %s with a card, %s without an answer; not checked: %s\n' "$row" \
+            "$(_rs_pnum "$pl" rows)" "$(_rs_pnum "$pl" fixed)" "$(_rs_pnum "$pl" safe)" "$(_rs_pnum "$pl" test)" "$(_rs_pnum "$pl" card)" "$(_rs_pnum "$pl" open)" "$(_rs_pnum "$pl" not_checked)"
+        case "$pl" in (*'"searched":false'*) printf '%sthe search was not run again for this head\n' "$row" ;; esac
+        if [ "$(_rs_sha "$f")" = "$(_rs_pfield "$pl" sha256)" ]; then
+            printf '%ssearch on %s: %s\n' "$q" "$(_rs_places_field "$f" start | cut -c1-7)" "$(_rs_places_field "$f" search)"
+            _rs_places_field "$f" path | sed "s/^/${q}in: /"
+        else
+            printf '%sthe saved list is missing or does not match its hash\n' "$row"
+        fi
+    fi
+    n=$(_devloop_getpath "$(cat "$sp")" no_search)
+    [ -z "$n" ] || printf 'same places\tR\tno search: %s\n' "$(printf '%s' "$n" | tr '\t\n' '  ')"
     ;;
 
 # check --head <sha>: rc 0 + `review-clean: ...` iff a stamp for exactly the head (or a doc-only ancestor's, same grace as tests-green) is intact,
@@ -1038,11 +1539,12 @@ check)
     fi
     [ -n "$card" ] || card=$(_devloop_getpath "$sj" card)
     # integrity: every recorded report exists and matches its hash
-    stamped=""; blockpass=""
+    stamped=""; blockpass=""; sources=""
     while IFS= read -r pl; do
         [ -n "$pl" ] || continue
         name=$(_rs_pfield "$pl" name); rp=$(_rs_pfield "$pl" report); sum=$(_rs_pfield "$pl" sha256)
         stamped="${stamped:+$stamped,}$name"
+        mark=$(_rs_pfield "$pl" source); sources="${sources:+$sources,}${mark:-unknown}"
         if [ ! -f "$main_root/$rp" ] || [ "$(_rs_sha "$main_root/$rp")" != "$sum" ]; then
             echo "report $rp missing or hash mismatch"; exit 1
         fi
@@ -1065,8 +1567,7 @@ RSE2
         base_note="$RS_TIER_NOTE"
     fi
     case "$tier" in
-        L) need="correctness"; [ -n "$card" ] && need="correctness,spec" ;;
-        M|H) need="correctness,security,spec" ;;
+        L|M|H) need=$(_rs_need "$tier" "$card") ;;
         *) die "bad --tier '$tier' (want L|M|H)" ;;
     esac
     missing=0
@@ -1117,8 +1618,8 @@ RSE2
     # before a rewrite keeps that fork and brings the purged commits back, so the head
     # (or the doc-only descendant the grace accepted) must not reach any of them
     why=$(_rs_purged_ok "$head" "$(_devloop_getpath "$sj" dtip)") || { echo "purged history: $why -- rebuild the lane on the default branch and run /maxine-agents:review"; exit 1; }
-    echo "review-clean: head $head7 tier $tier passes $stamped$base_note"
+    echo "review-clean: head $head7 tier $tier passes $stamped, reports $sources$base_note"
     ;;
 
-*) die "unknown subcommand '$cmd' (want write|amend|check|show|heading|rounds)" ;;
+*) die "unknown subcommand '$cmd' (want write|places|amend|check|show|heading|rounds)" ;;
 esac

@@ -3,14 +3,14 @@
 # created by `git push origin <commit>:refs/maxine-agents/claim/<id>` (atomic; needs only push access) or, with
 # CLAIM_GH_REPO=<owner/repo>, through that repo's Git Data API (2xx wins, 422 = lost race, DELETE releases).
 # Usage: claim-card.sh claim <id> [--mint] | check <id> | release <id> [--force | --minted <n>] | list |
-#   ready [--source=files|issues|refs] | heartbeat <id> | adopt <id> | reap [--apply]
+#   ready [--source=files|issues|refs] | heartbeat <id> | adopt <id> | reap [--apply] | guard <id> [<branch>|-] [--adopt]
 #   claim: exit 1 = lost race or not ready. check: holder + timestamp, exit 0 iff claimed. release: another
 #   session's LIVE claim is refused without --force; a refused delete leaves a TOMBSTONE commit (`released <id>
 #   by <releaser> at <ISO>`, an unclaimed state); --minted leaves one that stays TAKEN for a mint for
 #   CLAIM_MINTED_KEEP_HOURS (48). ready hides, and claim refuses, a card whose minPlugin is unmet. adopt takes
 #   over a claim of this machine token (no liveness check). reap releases provably-stale claims (dry-run
-#   unless --apply) and deletes tombstones. Every delete after a READ is leased on the sha it read. Exit 3 = not opted in.
-# Selftest: tests/check-claim-card.sh
+#   unless --apply) and deletes tombstones. Every delete after a READ is leased on the sha it read. guard: may this session work
+#   on the card? exit 0 yes, 19 another session's, 14 cannot tell. Exit 3 = not opted in. Selftest: tests/check-claim-card.sh
 set -eu
 
 # an inherited root cache could name another repo; the opt-in guard resolves the root afresh
@@ -37,6 +37,8 @@ _claim_dir=$(cd "$(dirname "$0")" && pwd)
 . "$_claim_dir/vsm.sh"   # vsm_phase (best-effort value-stream emits)
 
 CLAIM_LEASE_HOURS="${CLAIM_LEASE_HOURS:-6}"
+CLAIM_READ_TIMEOUT="${CLAIM_READ_TIMEOUT:-30}"   # seconds, for each read of the remote `guard` makes
+case "$CLAIM_READ_TIMEOUT" in *[!0-9]*) CLAIM_READ_TIMEOUT=30 ;; esac
 
 # _claim_holder_is_self <holder> -- rc 0 iff <holder> is THIS session.
 # Accepts (a) an exact 3-part "<machine token>/agent/<sid>" match against
@@ -100,7 +102,7 @@ set -- "${positional[@]+"${positional[@]}"}"
 cmd="${1:-}"
 card="${2:-}"
 
-[ -n "$cmd" ] || die "usage: claim-card.sh [--caps SET] {claim|check|release|list|ready|heartbeat|adopt|reap} [CARDID|--apply|--force]; exit 3 = this repo has not opted in (a write verb without .claude/maxine-agents.json)"
+[ -n "$cmd" ] || die "usage: claim-card.sh [--caps SET] {claim|check|release|list|ready|heartbeat|adopt|reap|guard} [CARDID|--apply|--force]; exit 3 = this repo has not opted in (a write verb without .claude/maxine-agents.json)"
 
 # release <id> [--force]: --force may stand anywhere after the verb
 force=0
@@ -417,7 +419,7 @@ _claim_git_subject() {
     local m
     m=$(git log -1 --format='%s' "$2" 2>/dev/null || true)
     if [ -z "$m" ]; then
-        git fetch origin "refs/maxine-agents/claim/${1}" --quiet 2>/dev/null || true
+        devloop_bounded "$CLAIM_READ_TIMEOUT" git fetch origin "refs/maxine-agents/claim/${1}" --quiet 2>/dev/null </dev/null || true
         m=$(git log -1 --format='%s' "$2" 2>/dev/null || true)
     fi
     printf '%s' "$m"
@@ -477,11 +479,12 @@ _claim_gh_sha() {
     printf '%s' "$out"
 }
 
-# _claim_gh_commit_message <sha> -- that commit's message
+# _claim_gh_commit_message <sha> -- the first line of that commit's message: a claim is one line, and what follows it is
+# neither parsed nor shown
 _claim_gh_commit_message() {
     local out
     out=$(gh api "repos/${CLAIM_GH_REPO}/git/commits/${1}" --jq '.message' 2>/dev/null) || return 1
-    printf '%s' "$out"
+    printf '%s' "${out%%$'\n'*}"
 }
 
 # _claim_gh_tomb_sha <id> -- prints the claim ref's sha iff the ref is a tombstone
@@ -590,9 +593,136 @@ _claim_gh_claim_over() {
     return "$rc"
 }
 
+# =============================================================================
+# guard: whose card is it? The one answer the merge queue, kanban.sh and the loop act on.
+# =============================================================================
+
+# _claim_ls <remote> <ref>... -- one bounded read of those refs
+_claim_ls() { GIT_TERMINAL_PROMPT=0 devloop_bounded "$CLAIM_READ_TIMEOUT" git ls-remote -- "$@" 2>/dev/null </dev/null; }
+
+# _claim_ask <id> [<branch> <its remote>] -- one read of the remote (a second one fetches a claim commit made elsewhere, or
+# reads the branch where its remote is not origin, which holds the claims). Sets
+#   ask_state   mine: the rule of heartbeat and release, whatever the lease; free: no claim, a tombstone, or another
+#               session's claim past its lease; foreign: another session's live claim; unreadable: anything unclear
+#   ask_holder  the live claim's holder; ask_why: why the state is unreadable
+#   ask_tip     the remote head of <branch>; ask_head: the same when this clone neither pushed it nor builds on it
+_claim_ask() {
+    local id="$1" branch="${2:-}" rmt="${3:-origin}" out sha="" msg at lease epoch=0 limit=" (CLAIM_READ_TIMEOUT, now ${CLAIM_READ_TIMEOUT} s, is the limit of one read)"
+    local c_ref="refs/maxine-agents/claim/${id}" b_ref="${branch:+refs/heads/$branch}"
+    ask_state=unreadable; ask_holder=""; ask_tip=""; ask_head=""; ask_why=""
+    git rev-parse --git-dir >/dev/null 2>&1 || { ask_why="not in a git repository"; return 0; }
+    if [ -n "${CLAIM_GH_REPO:-}" ]; then
+        command -v gh >/dev/null 2>&1 || { ask_why="CLAIM_GH_REPO is set but gh is not on PATH"; return 0; }
+        # a listing answers an absent ref with an empty list; a read of the ref itself fails for it as for a dead network
+        out=$(devloop_bounded "$CLAIM_READ_TIMEOUT" gh api "repos/${CLAIM_GH_REPO}/git/matching-refs/maxine-agents/claim/${id}" --jq '.[] | [.object.sha, .ref] | @tsv' 2>/dev/null </dev/null) \
+            || { ask_why="GitHub did not answer$limit"; return 0; }
+        sha=$(printf '%s\n' "$out" | awk -v r="refs/maxine-agents/claim/${id}" '$2 == r { print $1; exit }')
+    fi
+    if ! git remote get-url origin >/dev/null 2>&1; then
+        c_ref=""   # claims over git live on origin alone
+        if [ -n "$b_ref" ] && [ "$rmt" = origin ]; then
+            [ -z "$(git remote 2>/dev/null || echo '?')" ] \
+                || { ask_why="no remote is named origin and none is chosen (git config checkout.defaultRemote <name>), so the head of ${branch} cannot be read"; return 0; }
+            b_ref=""   # a clone with no remote at all has no head to ask about
+        fi
+    fi
+    [ -z "${CLAIM_GH_REPO:-}" ] || c_ref=""
+    out=""
+    if [ -n "$c_ref" ] && [ "$rmt" != origin ]; then
+        out=$(_claim_ls origin "$c_ref") || { ask_why="the remote did not answer$limit"; return 0; }
+        c_ref=""
+    fi
+    if [ -n "$c_ref$b_ref" ]; then
+        out="$out"$'\n'$(_claim_ls "$rmt" ${c_ref:+"$c_ref"} ${b_ref:+"$b_ref"}) || { ask_why="the remote did not answer$limit"; return 0; }
+    fi
+    [ -n "${CLAIM_GH_REPO:-}" ] || sha=$(printf '%s\n' "$out" | awk -v r="refs/maxine-agents/claim/${id}" '$2 == r { print $1; exit }')
+    if [ -n "$b_ref" ]; then
+        ask_tip=$(printf '%s\n' "$out" | awk -v r="$b_ref" '$2 == r { print $1; exit }')
+        if [ -n "$ask_tip" ] && ! _claim_head_is_ours "$branch" "$ask_tip" "$rmt"; then ask_head="$ask_tip"; fi
+    fi
+    if [ -z "$sha" ]; then ask_state=free; return 0; fi
+    if [ -n "${CLAIM_GH_REPO:-}" ]; then
+        msg=$(devloop_bounded "$CLAIM_READ_TIMEOUT" gh api "repos/${CLAIM_GH_REPO}/git/commits/${sha}" --jq '.message' 2>/dev/null </dev/null) || msg=""
+        msg="${msg%%$'\n'*}"
+    else
+        msg=$(_claim_git_subject "$id" "$sha")
+    fi
+    if [ -z "$msg" ]; then ask_why="the claim's commit could not be read$limit"; return 0; fi
+    if devloop_claim_is_tombstone "$msg"; then ask_state=free; return 0; fi
+    case "$msg" in "claim ${id} by "*) ask_holder=$(_claim_holder_of "$msg") ;; esac
+    if [ -z "$ask_holder" ]; then ask_why="the claim's message names no holder"; return 0; fi
+    if _claim_holder_is_self "$ask_holder"; then ask_state=mine; return 0; fi
+    at=$(printf '%s' "$msg" | sed -n 's/^claim [^ ]* by [^ ]* at \([0-9TZ:-]*\) .*/\1/p')
+    lease=$(printf '%s' "$msg" | sed -n 's/.*(lease \([0-9][0-9]*\)h).*/\1/p')
+    [ -z "$at" ] || epoch=$(TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%SZ" "$at" +%s 2>/dev/null || date -d "$at" +%s 2>/dev/null || echo 0)
+    if [ "$epoch" -eq 0 ] || [ -z "$lease" ]; then ask_why="the claim's time or lease cannot be read"; return 0; fi
+    if [ $(($(date -u +%s) - epoch)) -gt $((10#$lease * 3600)) ]; then ask_state=free; ask_holder=""; return 0; fi
+    # an expired claim is free whoever held it, so only a live one needs the token (the library says which file to repair)
+    devloop_machine_token >/dev/null || { ask_why="this machine has no token to compare the holder with (see above)"; return 0; }
+    ask_state=foreign
+}
+
+# _claim_head_is_ours <branch> <sha> <remote> -- rc 0 when this clone pushed <sha> to <branch> there, builds on it or
+# adopted it: the local branch holds it or once did, a push moved the remote-tracking ref to it (a fetch is no evidence), or
+# the push timer, the queue or `guard --adopt` recorded it (the queue before it pushes, since a push whose answer is lost
+# moves no tracking ref; the timer's and the queue's records also serve a clone that tracks no lane branch).
+_claim_head_is_ours() {
+    local d
+    git merge-base --is-ancestor "$2" "refs/heads/$1" 2>/dev/null && return 0
+    git reflog show --format=%H "refs/heads/$1" -- 2>/dev/null | grep -qxF -- "$2" && return 0
+    git reflog show --format='%H %gs' "refs/remotes/$3/$1" -- 2>/dev/null | grep -qxF -- "$2 update by push" && return 0
+    d=$(git rev-parse --git-common-dir 2>/dev/null)/maxine-agents
+    cat "$d"/branch-push/b.* 2>/dev/null | grep -qxF -- "sha=$2" && return 0
+    _claim_head_unanswered "$2" && return 0
+    cat "$d"/swarm/spec-* 2>/dev/null | cut -f2 | grep -qxF -- "$2" && return 0
+    cat "$d"/swarm/lanes/*.json 2>/dev/null | grep -qF -- "\"head\":\"$2\"" && return 0
+    _claim_head_set_aside "$1" "$2"
+}
+_claim_head_unanswered() { cat "$(git rev-parse --git-common-dir 2>/dev/null)"/maxine-agents/swarm/pushing-* 2>/dev/null | grep -qxF -- "$1"; }   # the queue's record
+_claim_head_set_aside() { grep -qF -- "the remote head $2 of $1	" "$(_claim_log)" 2>/dev/null; }   # by `guard --adopt`
+
+# _claim_log -- the clone's log of claims reaped and adopted, one tab-separated line each
+_claim_log() { printf '%s/.claude/.claim-reap.log' "$(_kanban_repo_root)"; }
+
+# _claim_shown <holder> -- the holder as a message may name it. The published form carries a random token and a session
+# id; one in another form (an old "<host>/<user>/<id>") is named by its checksum, so no host or account is printed.
+_claim_shown() {
+    if printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[A-Za-z0-9]+/agent(/[A-Za-z0-9._-]+)?$'; then
+        printf '%s' "$1"
+    else
+        printf 'old-form-%s' "$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+    fi
+}
+
+# _claim_held_key <holder> -- the value `--facts` names a holder by and `--held-by` takes. No message shows it, so the text
+# of a refusal does not hand over a way past it that nothing records.
+_claim_held_key() { printf 'held by %s' "$1" | cksum | cut -d' ' -f1; }
+
+# _claim_guard_adopt <branch> -- after _claim_ask: go on past what stops this step and record it, in the log, which keeps
+# every record and is what the head is known by later, and in the lane's journal, whose one field shows the last.
+# A claim changes hands by adopt's own rule only; one that rule refuses stays as it is, and only this step goes on.
+_claim_guard_adopt() {
+    # adopt makes about eleven calls, and one cut in the middle would leave its turn on the claim behind
+    local what="" me limit=$((10#$CLAIM_READ_TIMEOUT * 12))
+    me=$(devloop_session_identity) || return 1
+    if [ "$ask_state" = foreign ]; then
+        what="adopted the claim of $(_claim_shown "$ask_holder")"
+        if (cmd=adopt; _claim_may_take "$ask_holder"); then
+            devloop_bounded "$limit" "$_claim_dir/${0##*/}" adopt "$card" >&2 </dev/null \
+                || { [ $? -ne 124 ] || echo "claim-card: adopt ${card} did not end within ${limit} s, 12 times CLAIM_READ_TIMEOUT (now ${CLAIM_READ_TIMEOUT} s)" >&2; return 1; }
+            ask_holder="$me"
+        fi
+    fi
+    if [ -n "$ask_head" ]; then what="${what:+$what and }set aside the remote head $ask_head of $1"; fi
+    [ -n "$what" ] || return 0
+    mkdir -p "$(dirname "$(_claim_log)")" && printf '%s\tadopted\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "$card" "$what" "$me" >> "$(_claim_log)" || return 1
+    "$_claim_dir/swarm-lane.sh" set "$card" "progress=$what by $me at $(date -u +%FT%TZ)" >/dev/null || return 1
+}
+
 # A repo that has not opted in is never written to.
 case "$cmd" in
 claim|heartbeat|release|adopt) _kanban_require_optin ;;
+guard) case " $* " in *" --adopt "*) _kanban_require_optin ;; esac ;;
 reap) case " $* " in *" --apply "*) _kanban_require_optin ;; esac ;;
 esac
 
@@ -957,6 +1087,67 @@ heartbeat|adopt)
         fi
     fi
     ;;
+guard)
+    # guard <id> [<branch>|-] [--adopt] -- asked before a step that starts or lands work on the card. <branch>
+    # is the lane's branch, by default the one its journal names; `-` asks about the claim alone. Exit 0: go on, nothing
+    # printed. 19: another session holds a live claim, or somebody else's commit is the branch's head on the remote.
+    # 14: it cannot be told. --adopt goes on past a 19 and records it. Three options are the queue's: --facts prints
+    # holder=<a key for the live claim's> and head=<the one a push may replace> on stdout, with an exit 19 too;
+    # --held-by=<key> takes a claim of the holder that --facts gave that key for this session's own; --remote=<name> is the
+    # remote the lane is pushed to, by default the one of the default branch.
+    card=""; guard_branch=""; guard_adopt=0; guard_print=0; guard_held=""; guard_remote=""; guard_rc=0
+    shift
+    for _cl_arg in "$@"; do
+        case "$_cl_arg" in
+            --adopt)  guard_adopt=1 ;;
+            --facts)  guard_print=1 ;;
+            --held-by=*) guard_held="${_cl_arg#*=}" ;;
+            --remote=*) guard_remote="${_cl_arg#*=}" ;;
+            *)        if [ -z "$card" ]; then card="$_cl_arg"; else guard_branch="$_cl_arg"; fi ;;
+        esac
+    done
+    [ -n "$card" ] || die "guard requires a CARDID"
+    case "$guard_branch" in
+        "") guard_branch=$("$_claim_dir/swarm-lane.sh" get "$card" branch 2>/dev/null) || guard_branch="" ;;
+        -)  guard_branch="" ;;
+    esac
+    [ -n "$guard_remote" ] || guard_remote=$(devloop_default_remote)
+    # read before the question, so that it can never be a head that arrived after it
+    guard_seen=""; [ -z "$guard_branch" ] || guard_seen=$(git rev-parse --verify -q "refs/remotes/$guard_remote/$guard_branch") || guard_seen=""
+    _claim_ask "$card" "$guard_branch" "$guard_remote"
+    if [ "$ask_state" = unreadable ]; then
+        echo "claim-card: cannot tell whose card ${card} is: ${ask_why} -- stopped, nothing was changed; run it again once it can be read" >&2
+        exit 14
+    fi
+    if [ "$ask_state" = foreign ] && [ "$(_claim_held_key "$ask_holder")" = "$guard_held" ]; then ask_state=mine; fi
+    if [ "$guard_adopt" -eq 1 ]; then
+        _claim_guard_adopt "$guard_branch" || { echo "claim-card: ${card} was not adopted, or the adoption was not recorded -- stopped" >&2; exit 14; }
+    else
+        if [ "$ask_state" = foreign ]; then
+            guard_rc=19
+            guard_who=$(_claim_shown "$ask_holder")
+            echo "claim-card: ${card} is held by another session: ${guard_who} -- stopped, nothing was changed" >&2
+            if (cmd=adopt; _claim_may_take "$ask_holder"); then
+                echo "  session ${guard_who##*/} carries this machine's token but may be live in another clone or on another machine: only when it is gone, or was this one before a /clear, take the card over with claim-card.sh adopt ${card}" >&2
+            else
+                echo "  leave the card to it; --adopt lets this one step go on and records that in the lane's journal" >&2
+            fi
+        fi
+        if [ -n "$ask_head" ]; then
+            guard_rc=19
+            echo "claim-card: the head of ${guard_branch} on the remote is ${ask_head}, a commit this clone neither pushed nor builds on -- stopped, nothing was changed" >&2
+            echo "  to keep it, fetch it (git fetch ${guard_remote} ${guard_branch}), bring it into the local ${guard_branch} (fast-forward or rebase) and run this again" >&2
+            echo "  --adopt goes on WITHOUT it: the queue then replaces it by the local branch, and if no other branch on the remote holds it only its sha is left, in the lane's journal and in .claude/.claim-reap.log" >&2
+        fi
+    fi
+    if [ "$guard_print" -eq 1 ]; then
+        # the head on the remote; where the remote-tracking ref shows another, the tracking ref's, so that a push leased on it
+        # is refused as git's plain lease refuses it, unless this one was set aside or is the queue's own whose push went unanswered
+        if [ -n "$ask_tip" ] && [ -n "$guard_seen" ] && ! _claim_head_unanswered "$ask_tip" && ! _claim_head_set_aside "$guard_branch" "$ask_tip"; then ask_tip="$guard_seen"; fi
+        printf 'holder=%s\nhead=%s\n' "${ask_holder:+$(_claim_held_key "$ask_holder")}" "$ask_tip"
+    fi
+    exit "$guard_rc"
+    ;;
 reap)
     # Scan all claim/* refs; release any that are BOTH lease-expired AND
     # show no activity (no matching remote branch or open PR -- checked
@@ -972,7 +1163,7 @@ reap)
     esac
 
     repo_root=$(_kanban_repo_root)
-    audit_log="${repo_root}/.claude/.claim-reap.log"
+    audit_log=$(_claim_log)
     now_epoch=$(date -u +%s)
 
     # open PRs live in the CODE repo (origin), not gh's default (a fork's parent)

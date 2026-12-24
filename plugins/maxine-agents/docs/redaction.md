@@ -219,6 +219,13 @@ When the target is not private it also fails closed on text it cannot read:
   fetched again first; when that fails, the text is checked as for a public repository. Unless the
   repository is known to be private, the items of the security pass are only counted. For every
   repository, a private key and whatever matches `risk.secretPatterns` become `[redacted]` too.
+  The receipt also tells how many places a fix's search for the same fault found and how they are answered.
+  The search expression, its paths and the reason of `--no-search` are shown only when the repository is known
+  to be private: a name written as an expression (`pay\.vault`) passes the check for names. Elsewhere one line
+  says that the search, or that a reason was given, stands in the stamp on the machine that wrote it. Where they are shown, the
+  credential patterns also look at a copy of each of these lines without the syntax of an expression (`\X` read
+  as `X`, a class of blanks as a blank, a quantifier behind a blank dropped); a match there turns
+  what the line says into `[redacted]`.
 - **Plugin pin** (LOOP151): a pin in `.claude/settings.json` names its marketplace, and
   `extraKnownMarketplaces` its repository. `devloop_redact_pin_verdict` allows one only when the
   marketplace is public or every remote of the repository is private; unknown counts as public for

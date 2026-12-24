@@ -15,6 +15,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
 . "$script_dir/lib/hermetic-git.sh"
+. "$script_dir/lib/fixture-repo.sh"
 under_test="${CHECK_API_THROTTLE_UNDER_TEST:-$repo_root/plugins/maxine-agents/scripts/check-api-throttle.sh}"
 
 fail=0
@@ -30,6 +31,10 @@ report() {
 [ -x "$under_test" ] || { report "FATAL -- $under_test missing or not executable" 1; echo "check-api-throttle: 0 ok, $fail FAIL"; exit 1; }
 
 scratch=$(mktemp -d -t check-api-throttle-XXXXXX) || { echo "${0##*/}: mktemp failed" >&2; exit 1; }
+
+# The rows go to a scratch stream, never to the checkout this runs in; the fixtures' dates are long past, so the stream
+# keeps everything.
+export LOOP_TELEMETRY_LOG="$scratch/rows.jsonl" LOOP_TELEMETRY_RETAIN_DAYS=36500
 
 # LOOP115 clock seam: every run sees the same "now"; a fixture row is fresh
 # when it carries the FRESH timestamp (2 minutes before NOW) and old at OLD.
@@ -188,26 +193,6 @@ if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'throttle=2 unavailable=1'; t
 else
     report "full window: expected fire throttle=2 unavailable=1, got rc=$rc out=<<<$out>>>" 1
 fi
-
-# --- 13. AI-team V2: a firing advisory ALSO persists api_throttle /
-# api_unavailable loop-telemetry events (with counts); a below-threshold
-# scan persists nothing. LOOP_TELEMETRY_LOG keeps the scratch hermetic.
-t13_log="$scratch/t13-telemetry.jsonl"
-out=$(LOOP_TELEMETRY_LOG="$t13_log" "$under_test" --transcript "$t12" --window 500 2>&1); rc=$?
-if grep -q '"event":"api_throttle"' "$t13_log" 2>/dev/null \
-    && grep -q '"count":2' "$t13_log" 2>/dev/null \
-    && grep -q '"event":"api_unavailable"' "$t13_log" 2>/dev/null \
-    && grep -q '"count":1' "$t13_log" 2>/dev/null; then
-    report "V2: firing advisory persists api_throttle count=2 + api_unavailable count=1" 0
-else
-    report "V2: expected persisted throttle/unavailable events (got: $(cat "$t13_log" 2>/dev/null))" 1
-fi
-
-t13_quiet="$scratch/t13-quiet.jsonl"
-out=$(LOOP_TELEMETRY_LOG="$t13_quiet" "$under_test" --transcript "$t12" --window 5 --threshold 1 2>&1); rc=$?
-[ ! -e "$t13_quiet" ] \
-    && report "V2: a silent (below-threshold) scan persists nothing" 0 \
-    || report "V2: below-threshold scan must not write events (got: $(cat "$t13_quiet"))" 1
 
 # --- 14/15/16. FIX430: self-amplification guard --------------------------
 # A real session showed the count climb monotonically (3 -> 5 -> ... -> 379)
@@ -393,13 +378,6 @@ out=$("$under_test" --transcript "$t22b" --max-bytes 1048576 2>&1)
 printf '%s' "$out" | grep -q 'throttle=3 unavailable=0' \
     && report "LOOP115 bound: --max-bytes 1048576 reaches them" 0 || report "LOOP115 bound wide: got <<<$out>>>" 1
 
-# 23. the persisted telemetry rows carry the freshness bound too.
-t23_log="$scratch/t23-telemetry.jsonl"
-LOOP_TELEMETRY_LOG="$t23_log" "$under_test" --transcript "$t17" >/dev/null 2>&1
-grep -q '"minutes":"\{0,1\}15' "$t23_log" 2>/dev/null \
-    && report "LOOP115: api_throttle telemetry row records minutes=15" 0 \
-    || report "LOOP115: telemetry row lacks minutes (got: $(cat "$t23_log" 2>/dev/null))" 1
-
 # --- 24-. LOOP131: structured records only ----------------------------------
 # (a) attachment line carrying instruction text -> silent.
 l1="$scratch/l131-attach.jsonl"
@@ -533,6 +511,231 @@ mut self 'if (line ~ re_self) next' "$t14"
 mut auth 'if (low ~ re_auth) next' "$l7"
 
 echo
+# --- LOOP707: one row per event of the transcript, whatever the warning says --------------------------------------
+work="$scratch/work"
+make_fixture_repo "$work" '{"enabled": true, "gate": {"test": "scripts/gate.sh --all"}}'
+# call <id> <tool> <input json>, result <id> <content> <toolUseResult json> [<is_error>], api <n> <status>, feedback <n> <text>; u <n>: the uuid of such a row
+call() { printf '{"isSidechain":false,"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"%s","name":"%s","input":%s}]},"uuid":"c-%s","timestamp":"2026-10-04T11:00:00.250Z"}\n' "$1" "$2" "$3" "$1"; }
+result() { printf '{"isSidechain":false,"type":"user","message":{"role":"user","content":[{"tool_use_id":"%s","type":"tool_result","content":"%s","is_error":%s}]},"uuid":"r-%s","timestamp":"%s","toolUseResult":%s}\n' "$1" "$2" "${4:-false}" "$1" "${AT:-2026-10-04T11:58:00.750Z}" "$3"; }
+u() { printf '0a1b2c3d-0000-4000-8000-%012d' "$1"; }
+api() { printf '{"type":"assistant","uuid":"%s","timestamp":"2026-10-04T11:58:00.001Z","message":{"role":"assistant","content":[{"type":"text","text":"API Error"}]},"isApiErrorMessage":true,"apiErrorStatus":%s}\n' "$(u "$1")" "$2"; }
+feedback() { printf '{"type":"user","isMeta":true,"message":{"role":"user","content":"Stop hook feedback:\\n%s"},"uuid":"%s","timestamp":"2026-10-04T11:58:00.001Z"}\n' "$2" "$(u "$1")"; }
+scan() { (cd "$work" && LOOP_TELEMETRY_LOG="$log" "$under_test" --transcript "$1" 2>&1); }
+rows() { grep -c "\"event\":\"$1\"${2:-}" "$log" 2>/dev/null || true; }
+lines() { grep -c . "$log" 2>/dev/null || true; }
+is() { [ "$2" = "$3" ]; report "$1 (want [$3], got [$2])" $?; }
+
+log="$scratch/quota.jsonl"; f="$scratch/quota-t.jsonl"
+{ api 1 429; api 2 529; } > "$f"
+out=$(scan "$f"); rc=$?
+is "quota: below the limit the warning stays silent, exit 0" "$rc/$out" "0/"
+is "quota: one 429 is one api_throttle row, at the time of the answer" "$(grep api_throttle "$log")" '{"ts":"2026-10-04T11:58:00Z","event":"api_throttle","id":"'"$(u 1)"'"}'
+is "quota: one 529 is one api_unavailable row" "$(rows api_unavailable)" 1
+scan "$f" >/dev/null
+is "once: a second stop over the same transcript adds nothing" "$(lines)" 2
+{ api 3 401; api 4 400; } > "$scratch/quota-t4.jsonl"
+scan "$scratch/quota-t4.jsonl" >/dev/null
+is "quota: a login failure and a refused request are no quota rows" "$(lines)" 2
+{ api 1 429; api 9 429; api 10 429; } > "$scratch/quota-t2.jsonl"
+out=$(scan "$scratch/quota-t2.jsonl")
+is "once: another session that carries the same answer adds only its own" "$(rows api_throttle)" 3
+case "$out" in *"throttle=3 unavailable=0"*) report "quota: the warning still fires at 3" 0 ;; *) report "quota: the warning still fires at 3 [$out]" 1 ;; esac
+LOOP_TELEMETRY_LOG="$scratch/no-id.jsonl" "$under_test" --transcript "$t17" >/dev/null 2>&1
+is "quota: an answer without a uuid has no identity and gets no row" "$(cat "$scratch/no-id.jsonl" 2>/dev/null)" ""
+early="$scratch/quota-early.jsonl"
+{ api 20 429; i=0; while [ "$i" -lt 600 ]; do printf '{"type":"user"}\n'; i=$((i + 1)); done; } > "$early"
+scan "$early" >/dev/null
+is "quota: an answer before the warning's 500 lines still gets its row" "$(rows api_throttle ".*$(u 20)")" 1
+(cd "$work" && LOOP_TELEMETRY_LOG="$scratch/old.jsonl" LOOP_TELEMETRY_RETAIN_DAYS=1 "$under_test" --transcript "$f") >/dev/null 2>&1
+is "retention: an answer older than the stream keeps is not written again" "$(cat "$scratch/old.jsonl" 2>/dev/null)" ""
+
+log="$scratch/bg.jsonl"; f="$scratch/bg-t.jsonl"
+bg='"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1"'
+{
+    call toolu_t1 Bash '{"command":"cd /x && scripts/gate.sh --all"}'; result toolu_t1 "moved" "{$bg,\"timedOutAfterMs\":120000}"
+    call toolu_t2 Bash '{"command":"sleep 9"}'; result toolu_t2 "moved" "{$bg,\"backgroundedToDeliverMessage\":true}"
+    result toolu_t3 "moved" "{$bg,\"timedOutAfterMs\":600000}"
+    call toolu_t4 Bash '{"command":"sleep 9","run_in_background":true}'; result toolu_t4 "started" "{$bg}"
+    call toolu_t5 Bash '{"command":"sleep 9"}'; result toolu_t5 "moved" "{$bg,\"backgroundedByUser\":true}"
+    call toolu_t6 Bash '{"command":"sleep 9"}'; result toolu_t6 "moved" "{$bg,\"backgroundedToDeliverMessage\":{\"new\":1}}"
+    call toolu_t7 Bash '{"command":"cat x"}'; result toolu_t7 '{\"backgroundTaskId\":\"b\",\"timedOutAfterMs\":1}' '{"stdout":"{\"backgroundTaskId\":\"b\",\"timedOutAfterMs\":1}"}'
+} > "$f"
+scan "$f" >/dev/null; scan "$f" >/dev/null
+is "background: the time limit, and it was the gate" "$(grep '"id":"toolu_t1"' "$log")" '{"ts":"2026-10-04T11:58:00Z","event":"background_move","id":"toolu_t1","kind":"time_limit","gate":"yes"}'
+is "background: moved to deliver a message, not the gate" "$(grep -c '"id":"toolu_t2","kind":"message","gate":"no"}' "$log")" 1
+is "background: a call that was not read leaves the gate unknown" "$(grep -c '"id":"toolu_t3","kind":"time_limit","gate":"unknown"}' "$log")" 1
+is "background: asked for, by the person, of an unknown shape or quoted: no row; once per move" "$(lines)" 3
+{
+    printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_t8","name":"Bash","input":{"command":"sleep 9"}},{"type":"tool_use","id":"toolu_t9","name":"Bash","input":{"command":"scripts/gate.sh --all"}}]},"uuid":"c-8","timestamp":"2026-10-04T11:00:00.250Z"}\n'
+    result toolu_t8 "moved" "{$bg,\"timedOutAfterMs\":120000}"; result toolu_t9 "moved" "{$bg,\"timedOutAfterMs\":120000}"
+} > "$scratch/bg-two.jsonl"
+scan "$scratch/bg-two.jsonl" >/dev/null
+is "background: two calls in one row, only the second is the gate" "$(sed -n 's/.*"id":"\(toolu_t[89]\)".*"gate":"\([a-z]*\)".*/\1=\2/p' "$log" | tr '\n' ' ')" "toolu_t8=no toolu_t9=yes "
+# the first stop after an update may find many moves: the transcript and the config are read once for all of them
+log="$scratch/bg-many.jsonl"; i=0
+while [ "$i" -lt 60 ]; do
+    call "toolu_m$i" Bash '{"command":"scripts/gate.sh --all"}'; result "toolu_m$i" "moved" "{$bg,\"timedOutAfterMs\":120000}"; i=$((i + 1))
+done > "$scratch/bg-many-t.jsonl"
+mkdir -p "$scratch/count-bin"
+printf '#!/bin/bash\necho "$*" >> "%s"\nexec /bin/cat "$@"\n' "$scratch/count-cat" > "$scratch/count-bin/cat"; chmod +x "$scratch/count-bin/cat"
+(PATH="$scratch/count-bin:$PATH"; export PATH; scan "$scratch/bg-many-t.jsonl") >/dev/null
+is "background: 60 new moves get their rows" "$(rows background_move '.*"gate":"yes"')" 60
+is "background: one read for the events and one for the gate of all 60 moves" "$(grep -c 'bg-many-t' "$scratch/count-cat")" 2
+
+log="$scratch/refusal.jsonl"; f="$scratch/refusal-t.jsonl"
+no='"Error: refused"'
+{
+    result toolu_t1 'PreToolUse:Bash hook error: [\"${CLAUDE_PLUGIN_ROOT}/hooks/guard-push-protected.sh\"]: BLOCKED git push --force /Users/planted-account/x' "$no" true
+    result toolu_t2 'PreToolUse:Read hook error: [\"/opt/planted-dir/hooks/context-guard.sh\" pre]: too big' "$no" true
+    result toolu_t3 'PreToolUse:Bash hook error: [/home/x/hooks/their-own.sh]: no' "$no" true
+    result toolu_t4 'the log says PreToolUse:Bash hook error: [\"/x/hooks/guard-redact.sh\"]: no' "$no" true
+    result toolu_t5 'PreToolUse:Bash hook error: [\"/x/hooks/guard-redact.sh\"]: no' "$no" false
+    result toolu_t6 'PreToolUse:Bash hook error: BLOCKED without a hook' "$no" true
+    # as the client writes it for a hook of a plugin: the number of the hook, then what the hook said, then the plugin
+    result toolu_t8 'PreToolUse:Bash hook error: [command hook 11]: [guard-commit-branch] BLOCKED: planted text\n\nThis hook comes from the maxine-agents@example plugin.' "$no" true
+    result toolu_t9 'PreToolUse:Bash hook error: [command hook 2]: [planted-hook] no' "$no" true
+    feedback 1 '[check-still-actionable] pull-mode is ON and there is still actionable work.'
+    feedback 2 '[\"${CLAUDE_PLUGIN_ROOT}/hooks/check-still-actionable.sh\"]: more work'
+    feedback 3 '[~/.claude/my-stop.sh]: more work'
+} > "$f"
+scan "$f" >/dev/null; scan "$f" >/dev/null
+is "refusal: a guard's refusal" "$(grep '"id":"toolu_t1"' "$log")" '{"ts":"2026-10-04T11:58:00Z","event":"hook_refusal","id":"toolu_t1","hook":"guard-push-protected","class":"branch"}'
+is "refusal: a hook that is registered with an argument" "$(grep -c '"id":"toolu_t2","hook":"context-guard","class":"context"}' "$log")" 1
+is "refusal: a refused stop, in both spellings" "$(rows hook_refusal '.*"hook":"check-still-actionable","class":"stop"')" 2
+is "refusal: the name from the guard's own prefix" "$(grep -c '"id":"toolu_t8","hook":"guard-commit-branch","class":"branch"}' "$log")" 1
+is "refusal: a hook that is not the plugin's is named other" "$(rows hook_refusal '.*"hook":"other","class":"other"}')" 4
+is "refusal: a quote and a call that ran are none; once per refusal" "$(lines)" 9
+# a refusal may open with notes of the plugin before the hook speaks: the migration notice, the gate's pending notes
+log="$scratch/notes.jsonl"
+{
+    result toolu_n1 'PreToolUse:Bash hook error: [command hook 13]: maxine-agents: reading the old folder; move it\n[guard-redact] BLOCKED: no' "$no" true
+    result toolu_n2 'PreToolUse:Bash hook error: [command hook 4]: [gate] stamp SHA aaa != HEAD bbb, but all intervening commits match gate.docOnlyGlobs\n[gate] coverage stamp SHA aaa != HEAD bbb\nPre-PR gate: the review panel is not clean' "$no" true
+    result toolu_n3 'PreToolUse:Read hook error: [command hook 5]: maxine-agents: reading the old config; rename it\nThis read would put all of big.log (about 3 MB) into this conversation' "$no" true
+    result toolu_n4 'PreToolUse:Read hook error: [command hook 5]: maxine-agents: reading the old config; rename it\nThis session has already read about 2 MB' "$no" true
+    result toolu_n5 'PreToolUse:Bash hook error: [/home/x/hooks/their-own.sh]: no\n[guard-redact] is quoted here' "$no" true
+    feedback 41 'maxine-agents: reading the old config; rename it\n[check-still-actionable] pull-mode is ON'
+} > "$scratch/notes-t.jsonl"
+scan "$scratch/notes-t.jsonl" >/dev/null
+is "refusal: behind a note the hook keeps its name; another's hook that quotes one stays other" \
+    "$(sed 's/.*"hook":"\([^"]*\)","class":"\([^"]*\)".*/\1=\2/' "$log" 2>/dev/null | tr '\n' ' ')" "guard-redact=redact check-pre-pr=pr context-guard=context context-guard=context other=other check-still-actionable=stop "
+log="$scratch/refusal.jsonl"
+missing=""; seen=0
+for h in "$repo_root"/plugins/maxine-agents/hooks/*.sh; do
+    n=$(basename "$h" .sh)
+    grep -q 'exit 2' "$h" || continue
+    awk -v h="/hooks/$n.sh" '/^    "[A-Za-z]+": \[/ { ev = $1 } index($0, h) && (ev ~ /PreToolUse/ || ev ~ /"Stop"/) { f = 1 } END { exit !f }' "$repo_root/plugins/maxine-agents/hooks/hooks.json" || continue
+    seen=$((seen + 1))
+    case "$n" in check-pre-pr) says="Pre-PR gate" ;; context-guard) says='"This session has already read about' ;; *) says="[$n]" ;; esac
+    grep -qF -- "$says" "$h" || missing="$missing $n(does-not-say-so)"
+    result "toolu_h_${n//-/_}" "PreToolUse:Bash hook error: [command hook 3]: ${says#\"} ..." "$no" true > "$scratch/one.jsonl"
+    scan "$scratch/one.jsonl" >/dev/null
+    grep -q "\"hook\":\"$n\",\"class\":\"[a-z_]*\"" "$log" 2>/dev/null || missing="$missing $n"
+done
+[ "$seen" -ge 10 ] && [ -z "$missing" ]; report "refusal: every hook that can refuse has a class ($seen hooks; without one:${missing:- none})" $?
+
+log="$scratch/wait.jsonl"; f="$scratch/wait-t.jsonl"
+{
+    call toolu_q1 AskUserQuestion '{"questions":[{"question":"planted-question?"}]}'; AT=2026-10-04T22:00:00.750Z result toolu_q1 "answered" '{"answers":{}}'
+    call toolu_q2 ExitPlanMode '{"plan":"p"}'; AT=2026-10-04T11:01:00.000Z result toolu_q2 "rejected" '"User rejected tool use"' true
+    call toolu_q3 AskUserQuestion '{"questions":[]}'
+} > "$f"
+scan "$f" >/dev/null; scan "$f" >/dev/null
+is "wait: the answer after 11 hours" "$(grep '"id":"toolu_q1"' "$log")" '{"ts":"2026-10-04T22:00:00Z","event":"wait_on_user_end","id":"toolu_q1","kind":"question","waited_s":39600}'
+is "wait: a plan that was turned down ends the wait too" "$(grep -c '"id":"toolu_q2","kind":"approval","waited_s":60}' "$log")" 1
+is "wait: a question without an answer has no end; once per answer" "$(lines)" 2
+
+# text of a tool's input or answer never becomes a row or an id
+log="$scratch/shape.jsonl"
+{
+    call toolu_p1 Bash '{"uuid":"db01-prod-planted-internal","isApiErrorMessage":true,"apiErrorStatus":429}'
+    call toolu_p2 Bash '{"uuid":"0a1b2c3d-0000-4000-8000-00000000aaaa","isApiErrorMessage":true,"apiErrorStatus":429}'
+    call toolu_p3 Bash '{"tool_use_id":"ghp_plantedFAKEfake0123456789","backgroundTaskId":"b","timedOutAfterMs":1}'
+    call toolu_p4 Bash '{"tool_use_id":"toolu_planted4","backgroundTaskId":"b","timedOutAfterMs":1}'
+    call toolu_p5 Bash '{"tool_use_id":"toolu_planted5","is_error":true,"content":"PreToolUse:Bash hook error: [command hook 1]: [guard-redact] no"}'
+    printf '{"type":"assistant","uuid":"db01-prod-planted-internal","timestamp":"2026-10-04T11:58:00.001Z","message":{"role":"assistant","content":[]},"isApiErrorMessage":true,"apiErrorStatus":429}\n'
+    result ghp_plantedFAKEfake0123456789 "moved" "{$bg,\"timedOutAfterMs\":1}"
+    result "toolu_planted-host.example" "moved" "{$bg,\"timedOutAfterMs\":1}"
+    result "toolu_planted$(printf '%064d' 0)" "moved" "{$bg,\"timedOutAfterMs\":1}"
+    result "" "moved" "{$bg,\"timedOutAfterMs\":1}"
+} > "$scratch/shape-t.jsonl"
+out=$(scan "$scratch/shape-t.jsonl")
+is "privacy: a tool's input, and an id that is not a uuid or a tool id, give no row" "$out$(cat "$log" 2>/dev/null)" ""
+
+log="$scratch/id-length.jsonl"
+for n in 29 30 31; do result "toolu_$(printf "%0${n}d" 0)" "moved" "{$bg,\"timedOutAfterMs\":1}"; done > "$scratch/id-length-t.jsonl"
+scan "$scratch/id-length-t.jsonl" >/dev/null
+is "id: a tool id of 35, 36 and 37 characters, and 36 is not only a uuid's length" "$(rows background_move)" 3
+
+log="$scratch/other-error.jsonl"
+printf '{"type":"assistant","uuid":"%s","timestamp":"2026-10-04T11:58:00.001Z","message":{"role":"assistant","content":[{"type":"text","text":"Prompt is too long"}]},"isApiErrorMessage":true}\n' "$(u 50)" > "$scratch/other-error-t.jsonl"
+scan "$scratch/other-error-t.jsonl" >/dev/null
+is "quota: an error that is neither a quota nor an overload gets no row" "$(cat "$log" 2>/dev/null)" ""
+
+# --- the reader never holds up a stop ---
+# cpu_ms <transcript> <stream>: the CPU time of one reading, cut off after 20 s
+cpu_ms() {
+    (cd "$work" && LOOP_TELEMETRY_LOG="$2" /bin/bash -c '. "$3"; devloop_bounded 20 "$1" --transcript "$2" >/dev/null 2>&1; times' _ "$under_test" "$1" "$repo_root/plugins/maxine-agents/lib/bounded.sh") | sed -n 2p \
+        | awk '{ t = 0; for (i = 1; i <= NF; i++) { split($i, a, "m"); sub(/s$/, "", a[2]); t += a[1] * 60 + a[2] } print int(t * 1000) }'
+}
+awk 'BEGIN { for (i = 0; i < 74000; i++) printf "%s{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"AskUserQuestion\"}", (i ? "," : "") }' > "$scratch/marks"
+for who in assistant user; do
+    {
+        printf '{"type":"%s","message":{"role":"%s","content":[' "$who" "$who"; cat "$scratch/marks"; printf ']},"uuid":"%s","timestamp":"2026-10-04T11:58:00.001Z"}\n' "$(u 60)"
+        api 61 429
+    } > "$scratch/marks-$who.jsonl"
+    ms=$(cpu_ms "$scratch/marks-$who.jsonl" "$scratch/marks-$who-rows.jsonl"); case "$ms" in ''|*[!0-9]*) ms=999999 ;; esac
+    [ "$ms" -lt 5000 ] && [ "$(grep -c . "$scratch/marks-$who-rows.jsonl" 2>/dev/null)" = 1 ]
+    report "time: one row of 4 MB of the $who with 74000 questions: ${ms} ms CPU < 5000, and the event behind it is written" $?
+done
+mkdir -p "${scratch:?}/slow-bin"
+printf '#!/bin/bash\n/bin/sleep 25\n' > "$scratch/slow-bin/cat"; chmod +x "$scratch/slow-bin/cat"
+log="$scratch/slow.jsonl"; t0=$SECONDS
+out=$(PATH="$scratch/slow-bin:$PATH"; export PATH; scan "$scratch/quota-t2.jsonl"); rc=$?
+[ "$rc/$out" = "0/check-api-throttle: the reading was ended after 5 s; a warning or rows may be missing" ] && [ ! -e "$log" ] && [ $((SECONDS - t0)) -lt 20 ]; report "time: a reading that hangs ends by itself, exit 0, no row, and says so on stderr ($((SECONDS - t0)) s, rc $rc, [$out])" $?
+
+# --- one writer at a time ---
+i=100; while [ "$i" -lt 120 ]; do api "$i" 429; i=$((i + 1)); done > "$scratch/race-t.jsonl"
+twice=""
+for r in 1 2 3 4 5; do
+    log="$scratch/race-$r.jsonl"
+    scan "$scratch/race-t.jsonl" >/dev/null & p1=$!
+    scan "$scratch/race-t.jsonl" >/dev/null & p2=$!
+    wait "$p1" "$p2"
+    [ "$(lines)/$(sort "$log" | uniq | grep -c .)" = 20/20 ] || twice="$twice $r:$(lines)"
+done
+is "lock: two readers of one transcript at the same time, five times: every event once" "$twice" ""
+lock_of() { printf '%s' "${log%.jsonl}.lock.jsonl"; }
+log="$scratch/held.jsonl"; mkdir "$(lock_of)"
+scan "$scratch/race-t.jsonl" >/dev/null
+is "lock: who does not get it writes nothing" "$(lines)" ""
+rmdir "$(lock_of)"; scan "$scratch/race-t.jsonl" >/dev/null
+is "lock: and the next stop catches up, and leaves no lock behind" "$(lines)$(ls -d "$(lock_of)" 2>/dev/null)" 20
+log="$scratch/stale.jsonl"; mkdir "$(lock_of)"; touch -t 202001010000 "$(lock_of)"
+scan "$scratch/race-t.jsonl" >/dev/null
+is "lock: one that a killed process left is taken over" "$(lines)$(ls -d "$(lock_of)" 2>/dev/null)" 20
+
+# --- probes.apiThrottle: false, in the way the scheduler calls the reader: the warning is its sensor, the rows stop ---
+make_fixture_repo "$scratch/knob" '{"enabled": true, "probes": {"apiThrottle": false}}'
+log="$scratch/knob.jsonl"
+out=$(cd "$scratch/knob" && LOOP_TELEMETRY_LOG="$log" /bin/bash "$under_test" --transcript "$scratch/quota-t2.jsonl" --minutes 15 2>/dev/null)
+case "$out" in "api backpressure"*) rc=0 ;; *) rc=1 ;; esac
+is "knob: probes.apiThrottle false keeps the scheduler's sensor and writes no row" "$rc/$(cat "$log" 2>/dev/null)" "0/"
+
+leaks=$(cat "$scratch/quota.jsonl" "$scratch/bg.jsonl" "$scratch/refusal.jsonl" "$scratch/notes.jsonl" "$scratch/wait.jsonl" | grep -cE 'planted|/|push --force|sleep|gate\.sh|BLOCKED|API Error')
+is "privacy: no path, command, account name, question or error text in any row" "$leaks" 0
+
+# a write that cannot happen changes nothing: the same line and exit code, and no file
+f="$scratch/quota-t2.jsonl"; want=$(scan "$f")
+: > "$scratch/a-file"
+out=$(cd "$work" && LOOP_TELEMETRY_LOG="$scratch/a-file/rows.jsonl" "$under_test" --transcript "$f" 2>&1); is "failed write: the same warning, exit 0" "$?/$out" "0/$want"
+printf 'x' > "$scratch/ro.jsonl"; chmod 400 "$scratch/ro.jsonl"
+out=$(cd "$work" && LOOP_TELEMETRY_LOG="$scratch/ro.jsonl" "$under_test" --transcript "$f" 2>&1); is "failed write: a read-only stream, the same warning, exit 0" "$?/$out" "0/$want"
+mkdir -p "${scratch:?}/alone"; cp "$under_test" "${scratch:?}/alone/probe.sh"
+out=$("$scratch/alone/probe.sh" --transcript "$f" 2>&1); is "missing helper: the same warning, exit 0" "$?/$out" "0/$want"
+make_fixture_repo "$scratch/bare"
+out=$(cd "$scratch/bare" && LOOP_TELEMETRY_LOG="" "$under_test" --transcript "$f" 2>&1); is "no init: the same warning, exit 0" "$?/$out" "0/$want"
+is "no init: no file" "$(ls -d "$scratch/bare/.claude" 2>/dev/null)$(git -C "$scratch/bare" status --porcelain)" ""
+
 if [ "$fail" -eq 0 ]; then
     echo "check-api-throttle: all checks passed"
     exit 0

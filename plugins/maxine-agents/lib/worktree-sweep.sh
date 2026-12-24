@@ -144,16 +144,24 @@ wts_left() {
         --untracked-files=all --ignore-submodules=none 2>/dev/null </dev/null
 }
 
+# record_termination <path> <admin> <dirty> <ahead>: the row of an ended agent. head is the branch's tip after any
+# snapshot; pushed says whether a remote-tracking ref holds it: yes, no, or unknown (no such ref, or git cannot tell).
+# It is read from the refs on disk, never from the network, so it is as old as the last fetch or push.
 record_termination() {
-    local path="$1" a="$2" dirty="${3:-0}" ahead="${4:-0}" branch snap
+    local path="$1" a="$2" dirty="${3:-0}" ahead="${4:-0}" branch snap head left pushed=unknown
     branch=$(wts_git --git-dir="$a" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")
     if [ "$dirty" -gt 0 ]; then
         snap=$(wts_git --git-dir="$a" rev-parse HEAD 2>/dev/null || echo "none")
     else
         snap="none"
     fi
-    printf '{"ts":"%s","agent":"%s","branch":"%s","commits_ahead":%s,"dirty_files":%s,"snapshot":"%s"}\n' \
-        "$(date -u +%FT%TZ)" "$(wts_safe "${path##*/}")" "$(wts_safe "$branch")" "${ahead:-0}" "${dirty:-0}" "$snap" \
+    head=$(wts_git --git-dir="$a" rev-parse -q --verify HEAD 2>/dev/null) || head=""
+    if [ -n "$head" ] && [ -n "$(wts_git --git-dir="$a" for-each-ref --count=1 refs/remotes 2>/dev/null)" ] \
+        && left=$(wts_git --git-dir="$a" rev-list -n 1 "$head" --not --remotes 2>/dev/null); then
+        if [ -z "$left" ]; then pushed=yes; else pushed=no; fi
+    fi
+    printf '{"ts":"%s","agent":"%s","branch":"%s","commits_ahead":%s,"dirty_files":%s,"snapshot":"%s","head":"%s","pushed":"%s"}\n' \
+        "$(date -u +%FT%TZ)" "$(wts_safe "${path##*/}")" "$(wts_safe "$branch")" "${ahead:-0}" "${dirty:-0}" "$snap" "${head:-none}" "$pushed" \
         >> "$terminations_log" 2>/dev/null || true
 }
 

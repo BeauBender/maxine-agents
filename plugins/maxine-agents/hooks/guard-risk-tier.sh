@@ -939,12 +939,14 @@ if has_req main-current || has_req merge-gate || has_req head-pinned || [ "$ci_m
     mg_suite=$(devloop_committed_config gate.merge "")
     [ -n "$mg_suite" ] || mg_suite=$(devloop_committed_config gate.test "")
 
-    if has_req main-current; then
+    _grt_fetch_base() { # <what cannot be verified without it>
         _grt_git_env_init
-        if ! devloop_bounded 60 env "${_grt_git_env[@]}" git fetch -q -- "$mg_rmt" "+refs/heads/$mg_def:refs/remotes/$mg_rmt/$mg_def" >/dev/null 2>&1 </dev/null; then
-            _grt_mblock merge-fetch-failed "git fetch $mg_rmt $mg_def failed or timed out, so main-current cannot be verified" \
+        devloop_bounded 60 env "${_grt_git_env[@]}" git fetch -q -- "$mg_rmt" "+refs/heads/$mg_def:refs/remotes/$mg_rmt/$mg_def" >/dev/null 2>&1 </dev/null \
+            || _grt_mblock merge-fetch-failed "git fetch $mg_rmt $mg_def failed or timed out, so $1 cannot be verified" \
                 "Restore network access to $mg_rmt and retry the merge."
-        fi
+    }
+    if has_req main-current; then
+        _grt_fetch_base main-current
         if ! git merge-base --is-ancestor "refs/remotes/$mg_rmt/$mg_def" "$mg_head" 2>/dev/null \
             && ! devloop_contained_head "refs/remotes/$mg_rmt/$mg_def" "$mg_head"; then
             mg_mb=$(git merge-base "$mg_head" "refs/remotes/$mg_rmt/$mg_def" 2>/dev/null || true)
@@ -992,10 +994,20 @@ if has_req main-current || has_req merge-gate || has_req head-pinned || [ "$ci_m
         else
             mg_stamp="$mg_root/.claude/.pr-checks/merge-$mg_head.json"
             mg_sj=""; [ -f "$mg_stamp" ] && mg_sj=$(cat "$mg_stamp" 2>/dev/null)
+            mg_ssha=$(_devloop_getpath "$mg_sj" sha)
+            # A stamp that names another commit was taken over from that one (merge.reuseSameTree). The stamp only names
+            # it: everything else is proven here again, from git, against the default branch as it is now.
+            if [ -n "$mg_sj" ] && [ "$mg_ssha" != "$mg_head" ] && [ "$(devloop_committed_config_strict merge.reuseSameTree false)" = "true" ]; then
+                has_req main-current || _grt_fetch_base "the merge-gate stamp"  # GUARD:st-fetch
+                mg_gap=$(devloop_committed_memo_reset; devloop_same_tree_gap "$mg_head" "$mg_ssha" "${mg_stamp%/*}") \
+                    || _grt_mblock merge-gate-not-taken-over "the merge-gate stamp of $mg_h7 names another commit, which does not cover it: ${mg_gap:-the check failed}" \
+                        "Run: ${CLAUDE_PLUGIN_ROOT:-<plugin>}/scripts/merge-gate.sh $mg_head   (it runs $mg_suite at that exact head when no stamp covers it), then retry the merge."
+                mg_ssha="$mg_head"
+            fi
             if [ -z "$mg_sj" ]; then
                 _grt_mblock merge-gate-missing "no merge-gate stamp for $mg_h7 (the full gate has not passed on this exact head with a clean tree)" \
                     "Run: ${CLAUDE_PLUGIN_ROOT:-<plugin>}/scripts/merge-gate.sh $mg_head   (it runs $mg_suite in a clean worktree at that exact head and stamps it), then retry the merge."
-            elif [ "$(_devloop_getpath "$mg_sj" sha)" != "$mg_head" ]; then
+            elif [ "$mg_ssha" != "$mg_head" ]; then
                 _grt_mblock merge-gate-stale "merge-gate stamp does not match head $mg_h7" \
                     "Run: ${CLAUDE_PLUGIN_ROOT:-<plugin>}/scripts/merge-gate.sh $mg_head   (it runs $mg_suite in a clean worktree at that exact head and stamps it), then retry the merge."
             elif [ "$(_devloop_getpath "$mg_sj" suite)" != "$(printf '%s' "$mg_suite" | tr -d '\000-\037\177')" ]; then

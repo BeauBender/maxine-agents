@@ -449,3 +449,109 @@ devloop_contained_tip() {
     fi
     printf '%s\n' "${2:-}"
 }
+
+# devloop_gate_fingerprint <suite> <gate.fastChecks as configured> -- the id of the gate a merge stamp was earned under:
+#   the suite, the fast checks, and the committed config and defaults they were read from. The caller has probed both
+#   committed layers in its own shell (_devloop_committed_json, devloop_committed_defaults_check).
+devloop_gate_fingerprint() {
+    local fast
+    fast=$(printf '%s\n' "$2" | grep -o '"[^"]*"' | sed 's/^"//; s/"$//')
+    printf 'suite=%s\nfast=%s\nconfig=%s\ndefaults=%s\n' "$1" "$fast" "${_DL_COMMITTED_JSON:-}" "${_DL_COMMITTED_DEFAULTS:-}" \
+        | git hash-object --stdin 2>/dev/null
+}
+
+# _dl_st_git <git args...> -- git for the proof below: replaced objects and grafts ignored, no object fetched into a
+#   partial clone (git before 2.44 still does), at most 5 s. The proof makes 20 such calls, inside a hook that no longer
+#   blocks once its own time is up.
+_dl_st_git() { devloop_bounded 5 env GIT_GRAFT_FILE=/dev/null GIT_NO_LAZY_FETCH=1 git --no-replace-objects "$@" 2>/dev/null </dev/null; }
+
+# _dl_st_no <rc> <reason> -- <reason> when git answered no (rc 1); else, a time-out included, the proof's own $unread
+_dl_st_no() { if [ "$1" -eq 1 ]; then echo "$2"; else echo "$unread"; fi; }
+
+# _dl_st_list <%T|%H> <rev-list args...> -- the tree or the id of each commit, one per line; rc 1 when git fails or names
+#   over 1000 commits
+_dl_st_list() {
+    local out f="$1"
+    shift
+    out=$(_dl_st_git rev-list --max-count=1001 --format="$f" "$@") || return 1
+    printf '%s\n' "$out" | awk '/^commit /{n++; next} {print} END{exit (n > 1000)}'
+}
+
+# _dl_st_lines <all|none> <set> <list> -- are all (none) of the lines of <list> in <set>? Empty lines count in neither.
+_dl_st_lines() {
+    printf '%s\n//\n%s\n' "$2" "$3" \
+        | awk -v all="$1" '$0 == "" {next} $0 == "//" {s = 1; next} !s {h[$0] = 1; next} ($0 in h) != (all == "all") {bad = 1} END {exit bad + 0}'
+}
+
+# devloop_same_tree_gap <head> <gated> <stamp-dir>
+#   May <head> take over the merge stamp of <gated>, a commit with the same files that the full gate ran on? rc 0: every
+#   condition is proven from git. rc 1: one is not, named on stdout; what git cannot read in time, or a history of more
+#   than 1000 commits, is not proven. Call it in $( ), from the repository. It fetches no commit: "the default branch"
+#   is its remote-tracking ref as it stands. merge.reuseSameTree is the caller's to read.
+#   <gated> has its own stamp under today's suite and config, and <head> holds <gated> and D, the tip of the default
+#   branch. With B the one merge base of <gated> and D, and Q the last commit after B in <gated>'s history that has D's
+#   files (B itself when only B has them), the rest is:
+#     - Q exists: the lane was built on exactly the files the default branch has now;
+#     - every commit after Q was made on top of it: a merge that kept only the lane's side of Q was not built on Q;
+#     - each commit of the default branch since B has the files of one from B to Q: a state the lane had only later, or
+#       in another form, was changed or taken back since, and <gated> may bring it back;
+#     - no commit after Q has the files of one from B to Q: the lane did not go back as a whole;
+#     - what differs from D to <gated> also differs from B to <gated>: no file in which D differs from B is back at its
+#       version in B;
+#     - every other commit that <head> adds is built on <gated> and has the files of a commit from B to <gated>.
+#   What the lane changes after Q is not judged further. It is the lane's own diff against the default branch, for the
+#   review to read, also where it puts a file back to a version from between B and Q.
+#   So the paths <head> changes are among those <gated> changes since B. A gate that selects tests by the changed paths
+#   selected at <gated> all it would select at <head> only if B was the merge base then too: so where lanes land as a
+#   squash or a rebase, but not where a commit of the lane has since landed under its own id (a merge commit).
+devloop_same_tree_gap() {
+    local m="$1" p="$2" dir="$3" suite fp sj rmt sh d t dt pt b bt q lane new was now more n top upto after added built
+    local unread="git cannot read the history, or a part of it is longer than 1000 commits"
+    [[ "$p" =~ ^[0-9a-f]{40}$ ]] || { echo "the stamp names no commit"; return 1; }
+    _DL_COMMITTED_MEMO=1
+    _devloop_committed_json
+    { [ $? -ne 2 ] && devloop_committed_defaults_check; } || { echo "the committed config cannot be read"; return 1; }
+    suite=$(devloop_committed_config gate.merge "")
+    [ -n "$suite" ] || suite=$(devloop_committed_config gate.test "")
+    fp=$(devloop_gate_fingerprint "$suite" "$(devloop_committed_config gate.fastChecks "")") || fp=""
+    # `sha` in a stamp is the commit the suite ran on, so the stamp of a real run names its own commit
+    sj=$(cat "$dir/merge-$p.json" 2>/dev/null) || sj=""
+    [ -n "$sj" ] || { echo "the stamp of ${p:0:7}, the commit the full gate ran on, is gone"; return 1; }
+    [ "$(_devloop_getpath "$sj" sha)" = "$p" ] || { echo "the stamp of ${p:0:7} was itself taken over"; return 1; } # GUARD:st-own
+    { [ -n "$fp" ] && [ "$(_devloop_getpath "$sj" config)" = "$fp" ] && [ "$(_devloop_getpath "$sj" suite)" = "$(printf '%s' "$suite" | tr -d '\000-\037\177')" ]; } || { echo "${p:0:7} was gated with another suite or config"; return 1; } # GUARD:st-config
+
+    sh=$(_dl_st_git rev-parse --is-shallow-repository) || { echo "$unread"; return 1; }
+    [ "$sh" = "false" ] || { echo "the clone is shallow"; return 1; } # GUARD:st-shallow
+    rmt="${_DL_COMMITTED_REMOTE:-origin}"; d="${_DL_COMMITTED_BASE:-}"; d="${d#"$rmt"/}"
+    { d=$(_dl_st_git show-ref --verify --hash "refs/remotes/$rmt/${d:-main}") && dt=$(_dl_st_git rev-parse --verify -q "$d^{tree}") \
+        && t=$(_dl_st_git rev-parse --verify -q "$m^{tree}") && pt=$(_dl_st_git rev-parse --verify -q "$p^{tree}"); } || { echo "$unread"; return 1; }
+    [ "$pt" = "$t" ] || { echo "the head does not have the files of ${p:0:7}"; return 1; } # GUARD:st-tree
+    _dl_st_git merge-base --is-ancestor "$p" "$m" || { _dl_st_no $? "${p:0:7} is not in the history of the head"; return 1; } # GUARD:st-anc
+    _dl_st_git merge-base --is-ancestor "$d" "$m" || { _dl_st_no $? "the head does not hold the tip of the default branch"; return 1; } # GUARD:st-tip
+    b=$(_dl_st_git merge-base --all "$p" "$d") || { _dl_st_no $? "${p:0:7} and the default branch have no single merge base"; return 1; }
+    case "$b" in (''|*[!0-9a-f]*) echo "${p:0:7} and the default branch have no single merge base"; return 1 ;; esac
+
+    { bt=$(_dl_st_git rev-parse --verify -q "$b^{tree}") \
+        && lane=$(_dl_st_git rev-list --topo-order --max-count=1001 --format=%T "$b..$p") \
+        && new=$(_dl_st_list %T "$b..$d") && more=$(_dl_st_list %T "$m" "^$p" "^$d") \
+        && added=$(_dl_st_list %H "$m" "^$p" "^$d") && built=$(_dl_st_list %H --ancestry-path "$p..$m") \
+        && was=$(_dl_st_git diff-tree -r --no-renames --ignore-submodules=none --name-only "$b" "$p") \
+        && now=$(_dl_st_git diff-tree -r --no-renames --ignore-submodules=none --name-only "$d" "$p"); } || { echo "$unread"; return 1; }
+    q=$(printf '%s\n' "$lane" | awk -v t="$dt" '/^commit /{n++; c = $2; next} $0 == t "" && q == "" {q = c} END{if (n > 1000) exit 1; print q}') \
+        || { echo "$unread"; return 1; }
+    [ -n "$q" ] || [ "$bt" != "$dt" ] || q="$b"
+    [ -n "$q" ] || { echo "the default branch holds something the lane never had"; return 1; } # GUARD:st-q
+    { upto=$(_dl_st_list %T "$b..$q") && after=$(_dl_st_list %T "$q..$p") && n=$(_dl_st_git rev-list --count "$q..$p") \
+        && top=$(_dl_st_git rev-list --count --ancestry-path "$q..$p"); } || { echo "$unread"; return 1; }
+    upto="$bt
+$upto"
+    [ "$top" = "$n" ] || { echo "not every commit of the lane after ${q:0:7} was made on top of it"; return 1; } # GUARD:st-top
+    _dl_st_lines all "$upto" "$new" || { echo "since ${b:0:7} the default branch held something that the lane did not have by then, or took back something that the lane still has"; return 1; } # GUARD:st-new
+    _dl_st_lines none "$upto" "$after" || { echo "after ${q:0:7} the lane went back to files it had before"; return 1; } # GUARD:st-back
+    _dl_st_lines all "$was" "$now" || { echo "the head changes a path that ${p:0:7} had not changed since ${b:0:7}"; return 1; } # GUARD:st-paths
+    # what <head> adds beside the default branch: merges that keep the lane's files, nothing the gate has not seen
+    _dl_st_lines all "$built" "$added" || { echo "the head holds a commit that is neither on the default branch nor built on ${p:0:7}"; return 1; } # GUARD:st-built
+    upto="$upto
+$after"
+    _dl_st_lines all "$upto" "$more" || { echo "the head holds a commit after ${p:0:7} with files the lane never had"; return 1; } # GUARD:st-more
+}

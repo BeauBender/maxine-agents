@@ -10,7 +10,7 @@
 #   file-sample <card> <pr>                     file a human-review card for a merged PR (see the `file-sample` arm); best-effort
 #   digest [--since ISO8601 | --days N]         one line per receipt since the cutoff (default 1 day); always exit 0
 # Exit codes: 0 ok, 1 (`sample` only: not sampled), 2 usage / not a git repo. No jq (pure printf JSON), no network except `attach`'s gh
-# call and the reads lib/redact.sh makes when a review stamp has older faults or Notes. bash-3.2-safe.
+# call and the reads lib/redact.sh makes when a review stamp has older faults, Notes or a list of places. bash-3.2-safe.
 set -u
 
 _rc_dir=$(cd "$(dirname "$0")" && pwd)
@@ -140,7 +140,9 @@ _rc_box_why() {
 # _rc_secrets <file> <scratch file> -- each private key and each match of risk.secretPatterns in the file becomes [redacted], in the time
 # box of _rc_findings ($secs); prints the reason when that cannot be done. The shipped pattern for a key finds its header only, so a key
 # goes first, from its header to its END line or the end of its item. grep finds the other matches, as in risk-tier.sh, and must find
-# none afterwards. A pattern can end inside a password, so a match takes what stands behind it up to a blank or a quote.
+# none afterwards. A pattern can end inside a password, so a match takes what stands behind it up to a blank or a quote. In the search for the
+# same fault elsewhere (id Q) and the reason for having none (R), the syntax of an expression can part what a pattern looks for: each such line
+# is looked at once more without it, and a match there turns all that the line says into [redacted].
 _rc_secrets() {
     local raw pats
     raw=$(cd "$root" && devloop_config risk.secretPatterns 2>/dev/null) || { printf 'risk.secretPatterns could not be read'; return; }
@@ -165,17 +167,25 @@ _rc_secrets() {
             }
             push @out, "$start$o\n" unless $in && $o !~ /\S/;
         }
-        close $l; open($l, ">", $f) or exit 3; print $l @out; close $l or exit 3;
-        exit 0 unless -s $p;
-        open(my $g, "-|", "grep", "-a", "-o", "-i", "-E", "-f", $p, "--", $f) or exit 3;
-        while (<$g>) { chomp; $h{$_} = 1 if length }
-        close $g; exit 3 if ($? & 127) || ($? >> 8) > 1;
-        if (%h) {
+        sub save { open(my $o, ">", $f) or exit 3; print $o @out; close $o or exit 3 }
+        sub hits { open(my $g, "-|", "grep", "-a", $_[0], "-i", "-E", "-f", $p, "--", $_[1]) or exit 3; my @g = <$g>; close $g; exit 3 if ($? & 127) || ($? >> 8) > 1; return @g }
+        close $l; save();
+        if (-s $p) {
+            for (hits("-o", $f)) { chomp; $h{$_} = 1 if length }
             my $rx = join "|", map { quotemeta } sort { length $b <=> length $a } keys %h;
-            open(my $i, "<", $f) or exit 3; local $/; my $t = <$i>; close $i;
-            $t =~ s/(?:$rx)[^ \t\n"\x27\x60]*/[redacted]/g;
-            open(my $o, ">", $f) or exit 3; print $o $t; close $o or exit 3;
+            if (%h) { s/(?:$rx)[^ \t\n"\x27\x60]*/[redacted]/g for @out }
         }
+        my @w = grep { $out[$_] =~ /^same places\t[QR]\t/ } 0 .. $#out;
+        if (@w) {
+            my @bare = @out[@w];
+            for (@bare) { s/\[\[:(?:space|blank):\]\]|\[ \]|\\s/ /g; s/\\(.)/$1/g; s/ (?:[*+?]|\{[0-9,]*\})/ /g }
+            open(my $c, ">", "$p.bare") or exit 3; print $c @bare; close $c or exit 3;
+            my @cut = grep { $bare[$_] =~ /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/i } 0 .. $#bare;
+            if (-s $p) { /^([0-9]+):/ and push @cut, $1 - 1 for hits("-n", "$p.bare") }
+            $out[$w[$_]] =~ s/^([^:]*: ).*/$1\[redacted]/ for @cut;
+        }
+        save();
+        exit 0 unless -s $p;
         exit((system("grep", "-a", "-q", "-i", "-E", "-f", $p, "--", $f) >> 8) == 1 ? 0 : 3)' "$1" "$2" >/dev/null 2>&1 </dev/null
     _rc_box_why "$?"
 }
@@ -184,14 +194,18 @@ _rc_secrets() {
 # left out. No hook sees the gh call of `attach`, so the words are judged here. A credential becomes [redacted] for every repository. Then
 # the rules hooks/guard-redact.sh has for a gh write: a private repository gets the rest as it is; for a public or unknown one every hit
 # becomes [redacted] and the home directory ~, and the items of the security pass, which can tell how to use a hole that is still open,
-# give way to a line that counts them. Without a finished check the words stay out.
+# give way to a line that counts them. So do the search for the same fault elsewhere, its paths and the reason for having none: a private
+# name written as an expression passes the check for names. Only the counts (id S) are shown. Without a finished check the words stay out.
 # Escape sequences and control bytes go first: one beside or inside a name would hide it from the check, and a bare CR ends a line in
 # markdown. The home directory is replaced as $HOME has it and as its links resolve. One of one word (/root) is replaced only where a path
 # starts with it; a longer one holds the account's name and is replaced wherever it stands, also with a dash for every other character, as
 # Claude Code names its project folders.
 _rc_findings() {
-    local t f secs esc held=0 why=""
+    local t f secs esc held=0 why="" what="Older faults and Notes"
     [ -n "$1" ] || return 0
+    case "$1" in
+        (*"same places"$'\t'*) what="$what, and the search for the same fault elsewhere" ;;
+    esac
     case "${MAXINE_AGENTS_REDACT_SECONDS:-}" in ([1-9]|1[0-9]) secs="$MAXINE_AGENTS_REDACT_SECONDS" ;; (*) secs=20 ;; esac
     t=$(mktemp -d "${TMPDIR:-/tmp}/devloop-receipt.XXXXXX" 2>/dev/null) || t=""
     f="$t/words"; esc=$(printf '\033')
@@ -203,7 +217,13 @@ _rc_findings() {
     elif ! devloop_redact_known; then why="the list of private repositories has never been fetched on this machine: run scripts/redact.sh --refresh"
     else
         held=$(LC_ALL=C awk -F '\t' '$1 == "security" && $2 != "" { n++ } END { print n + 0 }' "$f")
-        LC_ALL=C awk -F '\t' '$1 == "security" { if ($2 != "") n++; if (n) next } { print }' "$f" > "$t/shown" \
+        LC_ALL=C awk -F '\t' '
+            $1 == "security" { if ($2 != "") n++; if (n) next }
+            $1 == "same places" && $2 != "S" {
+                if (!said++) print $1 "\tS\t" ($2 == "R" ? "no search was made: a reason was given, and it" : "the search") " stands in the stamp on the machine that wrote it"
+                next
+            }
+            { print }' "$f" > "$t/shown" \
             && (cd "$root" && TMPDIR="$t" devloop_bounded "$secs" /bin/bash "$_rc_dir/redact.sh" --apply "$t/shown") >/dev/null 2>&1 </dev/null \
             && perl -pe 'use Cwd ();
                 BEGIN { for ($ENV{HOME} || "", Cwd::realpath($ENV{HOME} || "/") || "") { (my $p = $_) =~ s{/+$}{}; $homes{$p} = 1 if length $p } }
@@ -216,9 +236,9 @@ _rc_findings() {
         f="$t/checked"
     fi
     if [ -n "$why" ]; then
-        printf 'Older faults and Notes are left out: the check for credentials and private names could not be made (%s).\n' "$why"
+        printf '%s are left out: the check for credentials and private names could not be made (%s).\n' "$what" "$why"
     else
-        printf '### Older faults and Notes\n\n'
+        printf '### %s\n\n' "$what"
         [ -z "${3:-}" ] || printf '%s\n\n' "$3"
         [ "$held" = 0 ] || printf 'The older faults and Notes of the security review (%s) are left out, because this repository may be public: `review-stamp.sh show --findings --head %s` prints them on this machine until the saved report is removed.\n\n' "$held" "$2"
         _rc_findings_md < "$f"
@@ -248,8 +268,9 @@ case "$cmd" in
 # vs head, test_run rows for head from loop telemetry, gate.lint configured, plus every --check k=v the caller supplies; the merge queue
 # passes gate=pass), findings (.review-catches.jsonl rows for the card), approvals (auto|human per the tier cap; sampled flag + rate;
 # branch protection: unknown, the plugin cannot see it), rollback (strategy; verified=false, honestly), cost (tokens, tool uses,
-# wall-clock, escalations for the card). The markdown also ends with the text of the stamp's older faults and Notes. A head without
-# a stamp of its own shows those of the --reviewed-head stamp, whose commit the first line names; without either, one line says so.
+# wall-clock, escalations for the card). The markdown also ends with the text of the stamp's older faults and Notes, and how many places
+# with the same fault a fix found and answered (the search itself only in a private repository, see _rc_findings). A head without a stamp of its own shows those of the --reviewed-head stamp, whose commit the first
+# line names; without either, one line says so.
 build)
     card="${1:-}"; [ -n "$card" ] || die "build <card> [--pr N] [--branch B] [--base <ref>] [--head <ref>] [--reviewed-head <sha>] [--reviewers a,b] [--approver who] [--check k=v ...] [--md]"
     shift
@@ -346,7 +367,10 @@ build)
     rs_text=$(_rc_findings "$rs_text" "$rs_head" "$rs_note")
     [ -n "$rsj$rs_note" ] || rs_text="No review stamp for this head, so no older faults or Notes are shown."
     if [ -n "$rsj" ]; then
-        rs_passes=$(printf '%s\n' "$rsj" | grep '^    {"name":' | sed 's/.*"name":"\([^"]*\)","verdict":"\([^"]*\)".*/\1=\2/' | paste -sd, - 2>/dev/null)
+        # whose text the report is, only as one of the three words that write gives; a stamp of an older version has none
+        rs_passes=$(printf '%s\n' "$rsj" | grep '^    {"name":' \
+            | sed -E -e 's/.*"name":"([^"]*)","verdict":"([^"]*)".*"source":"(handed-in|not-matched|unknown)".*/\1=\2 (\3)/' \
+                -e 's/.*"name":"([^"]*)","verdict":"([^"]*)".*/\1=\2/' | paste -sd, - 2>/dev/null)
         rs_acc=$(printf '%s\n' "$rsj" | awk '/^  "accepted": \[/{f=1;next} f&&/^  \]/{f=0} f&&/"/{n++} END{print n+0}')
         rs_from=$(_devloop_getpath "$rsj" amended_from)
         rs_line="review stamp: ${rs_passes}, blockers_open $(_devloop_getpath "$rsj" blockers_open), important_open $(_devloop_getpath "$rsj" important_open), accepted ${rs_acc}"

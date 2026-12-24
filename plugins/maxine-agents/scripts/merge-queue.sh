@@ -3,8 +3,13 @@
 # rebased head, merge), but it must never serialize the SWARM: implementers keep implementing and reviews keep pipelining while this queue drains
 # one branch at a time under a lock. The exit codes are the orchestrator's dispatch table; this script never decides policy.
 #
-#   add <card> <branch>   enqueue (dedup by card); lane -> queued; vsm merge_queued. Every rewrite of the queue file (add, the pop, a lane
+#   add <card> <branch> [--adopt]   enqueue (dedup by card); lane -> queued; vsm merge_queued. Every rewrite of the queue file (add, the pop, a lane
 #     taken ahead) holds the file's own short lock, merge-queue.lock (_mq_qlock), apart from the run lock: an add never waits on a gate.
+#     First claim-card.sh guard is asked: exit 19 when another session holds the card or moved the branch on the remote, 14 when that cannot be
+#     read, nothing queued; --adopt goes past a 19 and records it in the lane's journal. held-<card> beside the queue file keeps the claim's
+#     holder at the add: process-one, whichever session runs it, merges while the claim is free, its own or still that holder's.
+#     It asks again: about both directly before it pushes the branch, about the claim directly before the merge.
+#     A claim that is not the running session's is left alone: ship-finish refuses to release it, so that run ends in 14 after the merge.
 #   status                queue contents + lock holder.
 #   process-one           under the lock: pop head -> fetch origin main -> if behind (a tip contained in origin/main -- merging it changes nothing,
 #     lib/doc-only.sh devloop_contained_head -- is not behind), rebase the branch onto origin/main in a DEDICATED mq-<card>
@@ -15,8 +20,8 @@
 #     (merge.gatedRef true: with refs/maxine-agents/gated/<card> at that head in the same atomic push, so CI can tell the gated head) -> gh pr
 #     create (if none yet) + gh pr merge --squash (never --delete-branch here: $wt is a LIVE worktree and that strands/fails it; a failed merge is
 #     REST-confirmed before it is trusted, since a GraphQL secondary rate limit can fail the call AFTER the squash-merge lands) -> remote branch
-#     (and the gated ref, leased on the merged head) deleted separately, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
-#     commit's tree must be that head's outside merge.allowedDrift (exit 20) -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged, branch marker cleaned.
+#     and gated ref deleted separately, leased on the merged head, best-effort, only once the merge is confirmed -> when the tested head held origin/main at merge time, the squash
+#     commit's tree must be that head's outside merge.allowedDrift (exit 20) -> ship-finish.sh (STILL the one verify-merged-gated finalize) -> lane merged, branch marker cleaned, local branch deleted unless it moved.
 #     Speculation (merge.speculationDepth, default 1, at most 2, 0 off): with a lane waiting on CI (ci-wait, or re-added and queued with its head
 #     unchanged) whose pushed head is current on the default branch, the branch is rebased onto that head instead (the newest such lane whose own
 #     chain is valid and shorter than the depth), gated, pushed and recorded in <git-common-dir>/maxine-agents/swarm/spec-<card> (the lanes it
@@ -62,7 +67,9 @@
 #   exit 14  INFRASTRUCTURE/CONFIG failure, nothing to do with the lane's code: branch unresolvable (does not exist), worktree creation failed
 #            (path collision, disk/permission error -- NOT because the branch is checked out in another worktree: the integration worktree is created
 #            detached at the branch's tip sha, so a second checkout never happens), no gate configured, merge-gate.sh could not run (its
-#            reserved code 64), a TRANSIENT merge refusal (main moved, fetch failed, CI pending: lane queued), push rejected, ship-finish failed. A failing
+#            reserved code 64), a TRANSIENT merge refusal (main moved, fetch failed, CI pending: lane queued), a claim that cannot be read (by `add`:
+#            nothing queued; by process-one before the push or the merge: lane queued), a local branch that moved while its gate ran
+#            (nothing pushed, lane queued: the head that passed lacks the new commit), push rejected, ship-finish failed. A failing
 #            `gh pr merge` is NOT trusted blindly: a REST lookup (`gh api .../pulls/<n> --jq .merged`, a call a GraphQL-limit failure doesn't share)
 #            confirms the true state first -- merged=false still lands here with lane -> queued (safe: the orchestrator fixes the environment and
 #            re-`add`s). The REST check itself failing, or answering anything but a literal true/false, ALSO lands here but with lane -> failed (never
@@ -100,7 +107,9 @@
 #            head-pinned) were run against the tested head and one refused; the reason is in the message and the lane's progress. NOTHING merged; lane
 #            -> rework. The merge itself pins that head (`--match-head-commit`). Exception: a refusal whose reason is merge-behind-main,
 #            merge-fetch-failed or ci-pending is transient (main moved / network): lane -> queued, exit 14 like the push-failure path -- re-`add`
-#            after the fix.
+#            after the fix. Also this exit, the same way: the claim changed hands since the add, or somebody else's commit is the head of
+#            the lane's branch on the remote: it is named and stays there, nothing is pushed. And `add`'s own refusal of a card or
+#            branch that is another session's: nothing queued, the lane as it was.
 #   exit 20  MERGED TREE IS NOT THE TESTED TREE -- the PR is MERGED, but the tested head held origin/main at merge time (an ancestor, or contained)
 #            and the squash commit (the PR's merge_commit_sha over REST) differs from it outside merge.allowedDrift, or cannot be read (each read
 #            once more after a short pause). ship-finish did NOT run (no card close, no release); lane -> failed; one line in
@@ -270,6 +279,35 @@ _mq_gated_on() {
     [ "$(devloop_committed_config merge.gatedRef false)" = true ]
 }
 
+# _mq_ask <branch|-> -- claim-card.sh guard once more, about the card and, with <branch>, about its head on the remote. The
+# holder at the add counts as this session, since any session may drain the lane. Goes on with that head in mq_tip (empty:
+# none, or no remote at all), or ends the run: 19 and rework, not queued, so that a lane built on this head is
+# rebuilt without it; 14 and queued when it cannot be read.
+_mq_ask() {
+    local rc=0 held="" out why way
+    [ ! -f "$qdir/held-$card" ] || held=$(cat "$qdir/held-$card" 2>/dev/null)
+    out=$(cd "$root" && "$_mq_dir/claim-card.sh" guard "$card" "$1" --facts "--held-by=$held" "--remote=$mq_push" 2>&1) || rc=$?
+    mq_tip=$(printf '%s\n' "$out" | sed -n 's/^head=//p')
+    [ "$rc" -ne 0 ] || return 0
+    _mq_rm_wt
+    why=$(printf '%s\n' "$out" | awk '/^claim-card: .* -- stopped/ { sub(/^claim-card: /, ""); sub(/ -- stopped.*/, ""); printf "%s%s", s, $0; s = "; " }')
+    if [ "$rc" -ne 19 ]; then
+        why="the claim cannot be read (${why:-claim-card.sh guard $card says why})"
+        _mq_lane set "$card" state=queued ${pr:+"pr=$pr"} "progress=merge deferred: $why"
+        echo "merge-deferred $card $branch -- $why"
+        exit 14
+    fi
+    case "$why" in
+        (*" is held by another session: "*)
+            [ ! -f "$qdir/held-$card" ] || why="the claim changed hands since the add: $why"
+            way="leave it to that session, or re-add with --adopt" ;;
+        (*) way="to keep that commit, fetch it, bring it into the local $branch and re-add; a re-add with --adopt replaces it by the local branch" ;;
+    esac
+    _mq_lane set "$card" state=rework ${pr:+"pr=$pr"} "progress=merge refused: $why"
+    echo "merge-refused $card $branch -- $why ($way)"
+    exit 19
+}
+
 # --- speculation (merge.speculationDepth) ------------------------------------
 # A lane may be built on the pushed head of a lane waiting on CI instead of on the default branch. The queue's record
 # $qdir/spec-<card> lists the lanes that head carries, bottom first, then the lane itself: "<card><TAB><head>" a line.
@@ -279,7 +317,7 @@ _mq_jf() { printf '%s' "$1" | LC_ALL=C sed -n "s/.*\"$2\":\"\\([^\"]*\\)\".*/\\1
 # that head itself. A tip that moved since (rework) is rebuilt on the lane's next turn: nothing is built on its old head
 _mq_tip_same() {
     local t
-    t=$(git -C "$root" rev-parse --verify -q "$(_mq_jf "$1" branch)^{commit}" 2>/dev/null) || return 1
+    t=$(git -C "$root" rev-parse --verify -q "refs/heads/$(_mq_jf "$1" branch)^{commit}" 2>/dev/null) || return 1
     [ "$t" = "$(_mq_jf "$1" src)" ] || [ "$t" = "$(_mq_jf "$1" head)" ] # GUARD:mqtiphead
 }
 # _mq_lane_waits <card> <head> -- rc 0 when the lane still waits on CI with exactly that pushed head on the current
@@ -341,7 +379,8 @@ MQSPEC
 }
 
 # _mq_push_remote -- sets mq_push for $branch (the default remote, else branch.<lane>.pushRemote, remote.pushDefault); a name that
-# starts with "-" is never handed to git (it would read as an option): the lane is held, exit 14. Called again for a lane taken ahead.
+# starts with "-" is never handed to git (it would read as an option): exit 14, the lane held (an add leaves it as it was). Called
+# again for a lane taken ahead.
 _mq_push_remote() {
     mq_push="$mq_rmt"
     if [ "$mq_rmt" != "origin" ]; then
@@ -350,7 +389,8 @@ _mq_push_remote() {
         [ -n "$mq_push" ] || mq_push="$mq_rmt"
     fi
     case "$mq_push" in
-        (-*) echo "merge-queue: the lane's push remote starts with '-' -- lane held" >&2; _mq_lane set "$card" state=queued; exit 14 ;;
+        (-*) if [ "$cmd" = add ]; then echo "merge-queue: the lane's push remote starts with '-' -- $card was NOT added" >&2; exit 14; fi
+            echo "merge-queue: the lane's push remote starts with '-' -- lane held" >&2; _mq_lane set "$card" state=queued; exit 14 ;;
     esac
 }
 # _mq_wset <sha> <out> <label> -- <out> lists the files <sha> changes against the base tip, plus (one level) every quoted
@@ -416,7 +456,7 @@ _mq_prefer_disjoint() {
         if [ "$SECONDS" -ge "$_mq_ord_end" ]; then echo "merge-queue: ordering stopped at $c: past its deadline -- keeping the head"; ps=""; break; fi
         if [ "$c" = "$spec_card" ] || printf '%s\n' "$spec_chain" | cut -f1 | grep -qx "$c"; then first=0; continue; fi
         if [ "$first" -eq 1 ]; then s=$branch_sha; else
-            s=$(git -C "$root" rev-parse --verify -q "$b^{commit}" 2>/dev/null) || continue
+            s=$(git -C "$root" rev-parse --verify -q "refs/heads/$b^{commit}" 2>/dev/null) || continue
             # a lane whose recorded source is still its tip belongs to the cheap re-entry, never to a rebuild; one whose tip
             # moved since (reworked, re-added) cannot take that and is a candidate like any other
             [ "$(_mq_jf "$("$_mq_dir/swarm-lane.sh" get "$c" 2>/dev/null </dev/null)" src)" != "$s" ] || continue
@@ -450,7 +490,7 @@ _mq_prefer_disjoint() {
     [ "$rc" -eq 0 ] || { _mq_lane set "$pc" state=queued; return 0; }
     _mq_lane set "$card" state=queued
     card=$pc; branch=$pb; branch_sha=$ps
-    _mq_lane set "$card" state=merging src=- head=- base=-
+    _mq_lane set "$card" state=merging src=- base=-
     wt="$root/$wt_root/mq-$card"; gh_cwd="$wt"
     _mq_push_remote
 }
@@ -458,17 +498,43 @@ _mq_prefer_disjoint() {
 cmd="${1:-}"
 case "$cmd" in
 add)
-    card="${2:-}"; branch="${3:-}"
+    shift
+    card=""; branch=""; mq_adopt=""; mq_requeue=0; mq_held=""
+    for mq_a in "$@"; do
+        case "$mq_a" in
+            (--adopt) mq_adopt=$mq_a ;;
+            (--requeue) mq_requeue=1 ;;
+            (*) if [ -z "$card" ]; then card=$mq_a; elif [ -z "$branch" ]; then branch=$mq_a; fi ;;
+        esac
+    done
     [ -n "$card" ] && [ -n "$branch" ] || die "add requires <card> <branch>"
     # the card id names the queue's worktree path, so it is one plain path segment
     case "$card" in (-*|*[!A-Za-z0-9_-]*) die "add: <card> must be letters, digits, - and _ only, not starting with -" ;; esac
     mkdir -p "$qdir" 2>/dev/null && [ -w "$qdir" ] || die "cannot create or write $qdir"
+    # asked before the lock, which no read of the remote may hold. A lane the drain puts back (--requeue) is not asked
+    # about: process-one asks about the claim and the branch before it pushes and about the claim before it merges, and a
+    # remote that is away for a moment must not drop the lane
+    if [ "$mq_requeue" -eq 0 ]; then
+        mq_rc=0
+        mq_rmt=$(cd "$root" && devloop_default_remote); _mq_push_remote
+        mq_held=$(cd "$root" && "$_mq_dir/claim-card.sh" guard "$card" "$branch" --facts "--remote=$mq_push" ${mq_adopt:+"$mq_adopt"}) || mq_rc=$?
+        mq_held=$(printf '%s\n' "$mq_held" | sed -n 's/^holder=//p')
+        if [ "$mq_rc" -ne 0 ]; then
+            echo "merge-queue: $card was NOT added"
+            [ "$mq_rc" -eq 19 ] || mq_rc=14
+            exit "$mq_rc"
+        fi
+    fi
     trap _mq_qunlock EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
     _mq_qlock || { echo "merge-queue: locked -- $qlock was not free within 10s; $card was NOT added, nothing changed: add it again"; exit 13; } # GUARD:mqlockadd
     touch "$qfile"
+    # who held the card at the add: the queue belongs to the clone, so the session that merges the lane may be another
+    if [ "$mq_requeue" -eq 0 ]; then
+        printf '%s\n' "$mq_held" 2>/dev/null > "$qdir/held-$card" || die "cannot write $qdir/held-$card"
+    fi
     if awk -F'\t' -v c="$card" '$1 == c { found = 1 } END { exit !found }' "$qfile" 2>/dev/null; then
         echo "merge-queue: $card already queued"
         exit 0
@@ -546,8 +612,8 @@ process-one)
     printf '%s\n' "$$" > "$lock/pid"
     date -u +%s > "$lock/ts"
     # every way out, a signal included, removes this run's integration worktree, the ordering's scratch folder and the
-    # locks; $wt and $mq_sd start empty so an inherited value can never name what to remove
-    wt=""; mq_sd=""
+    # locks; $wt and $mq_sd start empty so an inherited value can never name what to remove, $pr so that none is recorded
+    wt=""; mq_sd=""; pr=""
     trap '_mq_qunlock; [ -z "$mq_sd" ] || rm -rf "$mq_sd"; _mq_rm_wt; rm -rf "$lock"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -561,7 +627,8 @@ process-one)
     branch=$(printf '%s' "$head_line" | cut -f2)
     [ -n "$card" ] && [ -n "$branch" ] || { echo "merge-queue: malformed head entry dropped"; exit 12; }
 
-    branch_sha=$(git -C "$root" rev-parse --verify -q "$branch" 2>/dev/null) \
+    # the full ref here and wherever the lane's branch is read: git takes the short name for a tag of that name first
+    branch_sha=$(git -C "$root" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null) \
         || { echo "merge-queue: branch '$branch' does not resolve -- entry dropped"; _mq_lane set "$card" state=failed; exit 14; }
 
     # the default branch the guard classifies against, as an exact full ref: origin/HEAD's
@@ -605,9 +672,11 @@ process-one)
     # merge.ciTimeoutMinutes=0 (the default: look once, exit 17, come back
     # next pass) cost nothing per pass.
     # The signal is the trio itself, not the lane state: `add` already moved
-    # the lane to queued before this runs. Only exit 17 writes hex shas
-    # there; the full path overwrites them with "-" the moment it starts, so
-    # a stale trio from an earlier hold can never match a later run.
+    # the lane to queued before this runs. Only exit 17 writes a hex src and
+    # base; the full path overwrites them with "-" the moment it starts, so
+    # a stale trio from an earlier hold can never match a later run. head
+    # stays: the head the queue last pushed, by which claim-card.sh guard
+    # knows the one on the remote as this clone's own.
     fast=0; fast_pr=""; fast_head=""; fast_tier=""; fast_why="head and base unchanged"
     lane_json=$("$_mq_dir/swarm-lane.sh" get "$card" 2>/dev/null || echo "")
     l_src=$(printf '%s' "$lane_json" | LC_ALL=C sed -n 's/.*"src":"\([0-9a-f]*\)".*/\1/p')
@@ -637,7 +706,7 @@ process-one)
     if [ "$fast" -eq 1 ]; then
         _mq_lane set "$card" state=merging
     else
-        _mq_lane set "$card" state=merging src=- head=- base=-
+        _mq_lane set "$card" state=merging src=- base=-
     fi
     if [ "$fast" -eq 0 ]; then
     wt_root=$(devloop_config worktree.root ".claude/worktrees")
@@ -664,7 +733,7 @@ process-one)
             [ -z "$spec_head" ] || _mq_prefer_disjoint  # GUARD:mqprefer
         fi
     fi
-    mb=$(git -C "$root" merge-base "$base" "$branch" 2>/dev/null || echo "")
+    mb=$(git -C "$root" merge-base "$base" "refs/heads/$branch" 2>/dev/null || echo "")
     # --- speculation: build on the newest lane waiting on CI (merge.speculationDepth) ----------------------------
     # the lane is rebased onto that lane's pushed head instead of the default branch, so when the lanes under it
     # squash-merge its head already holds the default branch (devloop_contained_head): no second rebase, gate or CI
@@ -824,12 +893,27 @@ process-one)
     # branch ref on the lane's push remote instead (origin, or $mq_push). The PR head is still the named branch.
     # merge.gatedRef: refs/maxine-agents/gated/<card> rides in the SAME atomic push, at the head the gate just passed, so
     # a pull-request run that starts on this push, or on the PR opened below, can already read it; a refused push sets neither
+    # Whose card and whose branch is asked once more here, since the gate took its time. The lease names the head that was
+    # judged, so a commit that lands after the question is refused, fetched here or not; none judged: the remote-tracking one
+    _mq_ask "$branch"
+    # that question takes every commit in the local branch for this clone's own; one that came there while the gate ran is not
+    # in the head about to be pushed, so it would be replaced and left out of the merge. Compared after the question: a commit
+    # taken in later than this was on the remote at the question, which has refused it, or is refused by the lease
+    if [ "$(git -C "$root" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null)" != "$branch_sha" ]; then
+        _mq_rm_wt; _mq_lane set "$card" state=queued
+        echo "merge-queue: $branch moved while $card was in its gate -- nothing was pushed, add it again"
+        exit 14
+    fi
+    # recorded before the push, beside the journal's head: a push whose answer is lost has replaced that one all the same
+    { printf '%s\n' "$mq_head" >> "$qdir/pushing-$card"; } 2>/dev/null || true
+    mq_lease="refs/heads/$branch${mq_tip:+:$mq_tip}"
     if _mq_gated_on; then
-        git -C "$wt" push --atomic --force-with-lease="refs/heads/$branch" -- "$mq_push" "HEAD:refs/heads/$branch" "+$mq_head:refs/maxine-agents/gated/$card" >/dev/null 2>&1
+        git -C "$wt" push --atomic --force-with-lease="$mq_lease" -- "$mq_push" "HEAD:refs/heads/$branch" "+$mq_head:refs/maxine-agents/gated/$card" >/dev/null 2>&1
     else
-        git -C "$wt" push --force-with-lease -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1
+        git -C "$wt" push --force-with-lease${mq_tip:+"=$mq_lease"} -- "$mq_push" "HEAD:refs/heads/$branch" >/dev/null 2>&1
     fi || { _mq_rm_wt; _mq_lane set "$card" state=queued; echo "merge-queue: push failed for $branch"; exit 14; }
-    rm -f "$spec_rec".prev.* 2>/dev/null
+    _mq_lane set "$card" "head=$mq_head"
+    rm -f "$spec_rec".prev.* "$qdir/pushing-$card" 2>/dev/null
     fi   # end of the full path (fast=0); the fast path joins here with its PR already open
 
     pr="$fast_pr"
@@ -1028,6 +1112,9 @@ process-one)
             || (cd "$root" && devloop_contained_head "$base" "$mq_head"); then
             mq_holds=1
         fi
+        # the claim alone: a branch that moved since the push (on the fast path, since it was compared above) is refused by
+        # GitHub, because the merge pins the head it was judged on
+        _mq_ask -
         merge_out=$( (cd "$gh_cwd" && gh pr merge "$branch" ${mq_slug:+-R "$mq_slug"} --squash --match-head-commit "$mq_head") 2>&1 )
         merge_rc=$?
         if [ "$merge_rc" -ne 0 ]; then
@@ -1067,9 +1154,10 @@ process-one)
         # Best-effort remote branch cleanup -- NEVER via --delete-branch in
         # the worktree (see above); non-fatal, so a stale remote ref can
         # never block ship-finish (the merge is the source of truth, not
-        # the branch's continued existence).
-        git -C "$root" push --delete -- "$mq_push" "$branch" >/dev/null 2>&1 \
-            || echo "merge-queue: warning -- could not delete remote branch $branch (non-fatal)" >&2
+        # the branch's continued existence). Leased on the merged head: a
+        # commit pushed there since the merge is in no other place.
+        git -C "$root" push --force-with-lease="refs/heads/$branch:$mq_head" -- "$mq_push" ":refs/heads/$branch" >/dev/null 2>&1 \
+            || echo "merge-queue: warning -- could not delete remote branch $branch (gone, or no longer at ${mq_head:0:7}; non-fatal)" >&2
         if _mq_gated_on; then
             git -C "$root" push --force-with-lease="refs/maxine-agents/gated/$card:$mq_head" -- "$mq_push" ":refs/maxine-agents/gated/$card" >/dev/null 2>&1 \
                 || echo "merge-queue: warning -- could not delete refs/maxine-agents/gated/$card (absent, or not at ${mq_head:0:7}; non-fatal)" >&2
@@ -1125,10 +1213,16 @@ process-one)
     # Branch marker cleanup (F4 plane) + local branch tidy.
     branch_slug=$(devloop_branch_slug "$branch")
     rm -f "$root/.claude/.pr-checks/branch-${branch_slug}-tests-green.json" 2>/dev/null || true
-    git -C "$root" branch -D "$branch" >/dev/null 2>&1 || true
+    # only at the tip this run was built from or at the head it merged: a later commit is not in the merge
+    mq_tip=$(git -C "$root" rev-parse --verify -q "refs/heads/$branch" 2>/dev/null) || mq_tip=$branch_sha
+    if [ "$mq_tip" = "$branch_sha" ] || [ "$mq_tip" = "$mq_head" ]; then
+        git -C "$root" branch -D "$branch" >/dev/null 2>&1 || true
+    else
+        echo "merge-queue: warning -- the local branch $branch moved while $card was merged: it is kept, its new commits are not in the merge" >&2
+    fi
 
     _mq_lane set "$card" state=merged "pr=${pr:-0}"
-    rm -f "$(_mq_spec_file "$card")" "$(_mq_spec_file "$card")".prev.* 2>/dev/null
+    rm -f "$(_mq_spec_file "$card")" "$(_mq_spec_file "$card")".prev.* "$qdir/held-$card" 2>/dev/null
     # Human-on-the-loop sampling: a platform-selected,
     # risk-weighted sample of automated merges gets an owner-gated
     # SAMPLE-<card> review card. Deterministic, best-effort, never gates.
@@ -1183,7 +1277,7 @@ drain)
         local c b rc=0
         while IFS='	' read -r c b; do
             [ -n "$c" ] || continue
-            "$dr_self" add "$c" "$b" </dev/null >/dev/null 2>&1 && continue
+            "$dr_self" add "$c" "$b" --requeue </dev/null >/dev/null 2>&1 && continue
             echo "merge-queue: drain could not put $c back in the queue (left ci-wait) -- re-add it: merge-queue.sh add $c $b (the drain was ending with exit $1) ending-exit=$1"
             rc=1
         done <<MQDRAIN
@@ -1329,6 +1423,6 @@ MQDRAIN
     done
     ;;
 *)
-    die "usage: merge-queue.sh {add <card> <branch>|status|process-one|drain [--max-minutes N] [--poll-seconds S]}"
+    die "usage: merge-queue.sh {add <card> <branch> [--adopt]|status|process-one|drain [--max-minutes N] [--poll-seconds S]}"
     ;;
 esac

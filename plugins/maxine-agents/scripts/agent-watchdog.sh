@@ -5,7 +5,7 @@
 # never started, quiet, stalled, worktree gone, expired.
 # Ledger: <git-common-dir>/maxine-agents/agents/<agent_id>.json, one record per spawn,
 # inside the git dir so it never dirties a consumer tree.
-# Usage: agent-watchdog.sh register|complete|beat|list|probe|watch|ack|unwatched ...
+# Usage: agent-watchdog.sh register|complete|report|beat|list|probe|watch|ack|unwatched ...
 # probe exit codes: ok 0 | never-started 20 | quiet 21 | stalled 22 |
 #   worktree-gone 23 | expired 24 | unknown agent 2. watch: first non-ok verdict, rc 2.
 # Test seams that run commands: AGENT_WATCHDOG_LSOF_CMD and AGENT_WATCHDOG_SLEEP_CMD (word-split, never eval'd).
@@ -193,6 +193,30 @@ _aw_is_terminal() {
     return 0
 }
 
+# _aw_report_text [<start>] -- the text on stdin as reports are compared, whoever wrote it to a file: from its first line that is
+# not empty, without NUL bytes, without white space at the end of a line or of the text, and without an indentation that all its
+# non-empty lines share. Every other difference stays one. With <start>, nothing at all when that first line begins otherwise.
+# The hook runs this on what any agent writes, so the time may not grow with the square of a run of blanks: the end of a line is
+# found by one greedy match, the shared indentation by halving.
+_aw_report_text() {
+    LC_ALL=C tr -d '\000' | LC_ALL=C awk -v want="${1:-}" '
+        /[^ \t\r\f\v]/ {
+            match($0, /.*[^ \t\r\f\v]/); text = substr($0, 1, RLENGTH)
+            if (!last) {
+                match(text, /^[ \t]*/); ind = substr(text, 1, RLENGTH); from = NR
+                if (substr(text, RLENGTH + 1, length(want)) != want) exit
+            }
+            n = length(ind)
+            if (substr(text, 1, n) != ind) {
+                low = 0
+                while (low < n) { mid = int((low + n + 1) / 2); if (substr(text, 1, mid) == substr(ind, 1, mid)) low = mid; else n = mid - 1 }
+                ind = substr(ind, 1, low)
+            }
+            line[NR] = text; last = NR
+        }
+        END { if (last) for (i = from; i <= last; i++) print substr(line[i], length(ind) + 1) }'
+}
+
 # --- verdict machinery ---------------------------------------------------
 # One fixed lsof cwd listing per pass (never per agent), bounded by a 5-second
 # alarm. A missing or failing lsof leaves the listing empty = no live process.
@@ -221,23 +245,23 @@ EOF
     return 1
 }
 
-_aw_card_for() { # _aw_card_for <branch>
-    local lines l b
-    lines=$("$_aw_dir/swarm-lane.sh" list 2>/dev/null)
-    while IFS= read -r l; do
-        [ -n "$l" ] || continue
-        b=$(_aw_get "$l" branch)
-        if [ -n "$b" ] && [ "$b" = "$1" ]; then
-            _aw_get "$l" card
-            return 0
-        fi
-    done <<EOF
-$lines
-EOF
-    printf '%s' "-"
+# The card of the lane that names this agent: by its id, its folder, the branch recorded at the start or the one its folder has
+# now (an agent can rename it), also when the lane has moved on to another branch since.
+_aw_card_for() { # _aw_card_for <id> <branch>   (REC loaded)
+    local wt cur=""
+    wt=$(_aw_get "$REC" worktree)
+    [ -z "$wt" ] || [ ! -d "$wt" ] || cur=$(git -C "$wt" symbolic-ref -q --short HEAD 2>/dev/null)
+    "$_aw_dir/swarm-lane.sh" list 2>/dev/null | AW_ID="$1" AW_B1="$2" AW_B2="$cur" LC_ALL=C awk '
+        function f(k,   t) { if (!match($0, "\"" k "\":\"[^\"]*\"")) return ""; t = substr($0, RSTART, RLENGTH); sub(/^"[^"]*":"/, "", t); return substr(t, 1, length(t) - 1) }
+        BEGIN { id = ENVIRON["AW_ID"]; dir = "/agent-" id }
+        function has(b) { return b != "" && index(own, " " b " ") }
+        { own = " " f("branch") " " f("branches") " "; w = f("worktree") }
+        f("agent_id") == id || substr(w, length(w) - length(dir) + 1) == dir || has(ENVIRON["AW_B1"]) || has(ENVIRON["AW_B2"]) { card = f("card"); exit }
+        END { printf "%s", (card == "" ? "-" : card) }'
 }
 
-# _aw_judge <id>  (REC loaded) -> V_verdict V_age V_quiet V_commits V_branch
+# _aw_judge <id>  (REC loaded) -> V_verdict V_age V_quiet V_commits V_branch, V_waited: 0 while the last nudge is younger than
+# swarm.stallSoftMinutes, else 1
 _aw_judge() {
     local now first soft hard cap
     local spawn wt base branch nudged beat_ts beat resume window0
@@ -259,6 +283,8 @@ _aw_judge() {
     nudged=$(_aw_numget "$REC" nudged_ts)
     # A nudged_ts dated in the future reads as missing everywhere below
     if [ -n "$nudged" ] && [ "$nudged" -gt "$now" ]; then nudged=""; fi
+    V_waited=1
+    if [ -n "$nudged" ] && [ $(( now - nudged )) -lt $(( soft * 60 )) ]; then V_waited=0; fi
     resume=$(_aw_numget "$REC" resume_ts); [ -n "$resume" ] || resume=0
     # A resume_ts or beat_ts dated in the future is ignored the same way, or it would
     # count as the latest signal and hide quiet / stalled / never-started until the cap
@@ -307,6 +333,10 @@ EOF
     fi
     V_commits="$commits"
     [ -n "$beat_ts" ] && [ "$beat_ts" -gt "$last" ] && last="$beat_ts"
+    # Active: a sign of life in the last 5 minutes. A changed file counts whoever wrote it, so a process that the agent left
+    # behind can be one. A nudge is not one.
+    local active=0
+    [ $(( now - last )) -ge 300 ] || active=1
     local nudge_in_effect=0
     if [ -n "$nudged" ]; then
         if [ "$nudged" -ge "$last" ]; then nudge_in_effect=1; fi
@@ -314,25 +344,31 @@ EOF
     fi
     V_quiet=$(( (now - last) / 60 )); [ "$V_quiet" -ge 0 ] || V_quiet=0
 
+    # The client removes the folder of an agent that ended before SubagentStop records the end, so the folder alone
+    # is no verdict while the agent was active.
+    if [ -n "$wt" ] && [ "$wt_exists" -eq 0 ]; then
+        V_verdict=worktree-gone; [ "$active" -eq 0 ] || V_verdict=ok
+        return
+    fi
+
     # A running tool / live build excuses quiet until the hard threshold.
     if [ "$beat" = "start" ] && [ -n "$beat_ts" ]; then
         local bstart="$beat_ts"; [ "$resume" -gt "$bstart" ] && bstart="$resume"
-        if [ $(( now - bstart )) -lt $(( hard * 60 )) ]; then V_quiet=0; fi
+        if [ $(( now - bstart )) -lt $(( hard * 60 )) ]; then V_quiet=0; active=1; fi
     elif [ "$wt_exists" -eq 1 ] && [ $(( now - last )) -ge $(( soft * 60 )) ] \
         && [ $(( now - last )) -lt $(( hard * 60 )) ] && _aw_proc_alive_under "$wt"; then
-        V_quiet=0
+        V_quiet=0; active=1
     fi
     local quiet_s=$(( V_quiet * 60 ))
 
-    if [ -n "$wt" ] && [ "$wt_exists" -eq 0 ]; then V_verdict=worktree-gone; return; fi
     # The cap window opens at spawn_ts, or at the last `nudged` ack when
     # that is newer and not in the future -- any nudged ack grants a new window.
     # A hard bound of 1440 minutes (the clamp) from spawn_ts holds
-    # whatever the nudges.
+    # whatever the nudges. An active agent is never expired, whatever its age.
     local capstart="$spawn" maxage=1440
     [ -n "$nudged" ] && [ "$nudged" -le "$now" ] && [ "$nudged" -gt "$capstart" ] && capstart="$nudged"
-    if [ $(( now - capstart )) -ge $(( cap * 60 )) ] \
-        || [ $(( now - spawn )) -ge $(( maxage * 60 )) ]; then V_verdict=expired; return; fi
+    if [ "$active" -eq 0 ] && { [ $(( now - capstart )) -ge $(( cap * 60 )) ] \
+        || [ $(( now - spawn )) -ge $(( maxage * 60 )) ]; }; then V_verdict=expired; return; fi
     if [ "$commits" -eq 0 ] && [ "$changed" -eq 0 ] && [ -z "$beat_ts" ] \
         && [ -z "$nudged" ] && [ $(( now - window0 )) -ge $(( first * 60 )) ]; then
         V_verdict=never-started; return
@@ -355,7 +391,7 @@ _aw_rc_for() {
 
 _aw_line() { # _aw_line <id>  (V_* set, REC loaded)
     local id="$1" card action sess
-    card=$(_aw_card_for "${V_branch:-worktree-agent-$id}")
+    card=$(_aw_card_for "$id" "${V_branch:-worktree-agent-$id}")
     sess=$(_aw_get "$REC" session); [ -n "$sess" ] || sess="-"
     case "$V_verdict" in
         never-started|quiet) action="nudge it once (SendMessage, identity check first), then: agent-watchdog.sh ack $id nudged" ;;
@@ -427,7 +463,7 @@ register)
         st=$(_aw_get "$REC" state)
         if _aw_is_terminal "$st"; then
             REC=$(_aw_put "$REC" state running)
-            for k in done_ts reason nudged_ts verdict verdict_ts ack ack_ts beat beat_ts beat_tool; do
+            for k in done_ts reason nudged_ts verdict verdict_ts told ack ack_ts beat beat_ts beat_tool; do
                 REC=$(_aw_del "$REC" "$k")
             done
             # A resume restarts the never-started and quiet clocks (the
@@ -463,6 +499,24 @@ complete)
     [ -n "$reason" ] && REC=$(_aw_put "$REC" reason "$reason")
     _aw_save "$id" || exit 0
     ;;
+# report <id>: a review report on stdin, known by the first line review-stamp.sh write demands, adds "<pass>@<commit>=<sha256>"
+# to the agent's record (a resumed agent can hand in several); any other text adds nothing. With no id it prints the text
+# whose checksum that is, for write to stamp and compare.
+report)
+    [ $# -gt 0 ] || { _aw_report_text; exit; }
+    id="$1"; _aw_valid_id "$id" || die "report requires a valid agent id"
+    text=$(_aw_report_text '## review-')
+    first=$(printf '%s\n' "$text" | grep -m1 .)
+    re='^## review-(correctness|security|spec) -- .* @ ([0-9a-f]{7})$'
+    [[ "$first" =~ $re ]] || exit 0
+    key="${BASH_REMATCH[1]}@${BASH_REMATCH[2]}"
+    sum=$(printf '%s\n' "$text" | shasum -a 256 2>/dev/null | cut -c1-64)
+    [ "${#sum}" -eq 64 ] && _aw_load "$id" || exit 0
+    had=$(_aw_get "$REC" reports)
+    case " $had " in *" $key=$sum "*) exit 0 ;; esac
+    REC=$(_aw_put "$REC" reports "${had:+$had }$key=$sum")
+    _aw_save "$id" || exit 0
+    ;;
 beat)
     id="${1:-}"; _aw_valid_id "$id" || exit 0
     kind="${2:-}"; tool="${3:-}"
@@ -486,13 +540,16 @@ beat)
     REC=$(_aw_put "$REC" beat_ts "$(_aw_now)")
     REC=$(_aw_put "$REC" beat "$kind")
     [ -n "$tool" ] && REC=$(_aw_put "$REC" beat_tool "$tool")
+    _aw_note_seen "$id"
     # The hand-back is an agent's last call, and its end beat can land before SubagentStop, after it or
     # without it: it completes the record in every case. A later start beat revives the agent as usual.
     if [ "$kind:$tool" = end:SubagentHandback ]; then
         REC=$(_aw_put "$REC" state "done")
         REC=$(_aw_put "$REC" done_ts "$(_aw_now)")
+        # SubagentStop can have recorded a report since the record was loaded
+        sums=$(_aw_get "$(head -1 "$agents/$id.json" 2>/dev/null)" reports)
+        [ -z "$sums" ] || REC=$(_aw_put "$REC" reports "$sums")
     fi
-    _aw_note_seen "$id"
     _aw_save "$id" || exit 0
     ;;
 list)
@@ -582,6 +639,7 @@ watch)
     passes=0
     prev=""
     while :; do
+        still=""
         LSOF_PASS=""
         pass_now=$(_aw_now)
         resumed=0
@@ -607,12 +665,24 @@ watch)
             idle_since=""
             [ "$resumed" -eq 1 ] && continue
             _aw_judge "$id"
-            [ "$V_verdict" = "ok" ] && continue
-            _aw_line "$id"; out="$LINE"
+            # `told` is the last verdict reported. It ends with the first ok, so each change of verdict is reported once, by
+            # whichever watch sees it; `verdict` stays until an ack, for `unwatched`. One that was answered with a nudge and
+            # outlasts it is reported again, or a dead agent would go silent for good.
+            case "$V_verdict/$REC" in ok/*'"told":"'*) ;; ok/*) continue ;; esac
+            if [ "$V_verdict" = "$(_aw_get "$REC" told)" ]; then
+                if [ -n "$(_aw_get "$REC" verdict)" ] || [ "$V_waited" -eq 0 ]; then still="$still, $id=$V_verdict"; continue; fi
+            fi
+            [ "$V_verdict" = "ok" ] || _aw_line "$id"
+            # judging and the line take time: what a hook has written meanwhile stays
+            _aw_load "$id" && [ "$(_aw_get "$REC" state)" = "running" ] || continue
+            if [ "$V_verdict" = "ok" ]; then REC=$(_aw_del "$REC" told); _aw_save "$id"; continue; fi
+            out="$LINE"
+            # a watch without a session leaves the record as not told, for the watch of the session that owns it
+            if [ -n "$wsess" ] || [ -z "$(_aw_get "$REC" session)" ]; then REC=$(_aw_put "$REC" told "$V_verdict"); else REC=$(_aw_del "$REC" told); fi
             REC=$(_aw_put "$REC" verdict "$V_verdict")
             REC=$(_aw_put "$REC" verdict_ts "$(_aw_now)")
             _aw_save "$id"
-            _aw_telemetry "$id" "$V_card" "$V_verdict" "$V_age"
+            _aw_telemetry "$id" "$V_card" "$V_verdict" "$V_quiet"
             printf '%s\n' "$out"
             printf '%s\n' "$out" >&2
             exit 2
@@ -647,8 +717,10 @@ watch)
             fi
             idle=1
         fi
+        said="every live spawn is ok"
+        [ -z "$still" ] || said="no new verdict (still ${still#, })"
         if [ "$once" -eq 1 ]; then
-            echo "agent-watchdog: --once pass finished; every live spawn is ok"
+            echo "agent-watchdog: --once pass finished; $said"
             exit 0
         fi
         passes=$((passes + 1))
@@ -659,7 +731,7 @@ watch)
                     if [ "$idle" -eq 1 ]; then
                         echo "agent-watchdog: stopped after $passes passes (max passes reached); nothing running, inside the idle grace window"
                     else
-                        echo "agent-watchdog: stopped after $passes passes (max passes reached); every live spawn is ok"
+                        echo "agent-watchdog: stopped after $passes passes (max passes reached); $said"
                     fi
                     exit 0
                 fi
@@ -674,13 +746,23 @@ ack)
     act="${2:-}"
     case "$act" in nudged|took-over|abandoned) ;; *) die "ack action must be nudged|took-over|abandoned" ;; esac
     _aw_load "$id" || { echo "unknown $id" >&2; exit 2; }
+    ack_now=$(_aw_now)
+    if [ "$act" = nudged ]; then
+        # judged first, on a copy: that takes time, and the agent the nudge woke can beat, report or end meanwhile
+        REC=$(_aw_put "$REC" nudged_ts "$ack_now")
+        _aw_judge "$id"
+        _aw_load "$id" || { echo "unknown $id" >&2; exit 2; }
+    fi
     REC=$(_aw_put "$REC" ack "$act")
-    REC=$(_aw_put "$REC" ack_ts "$(_aw_now)")
+    REC=$(_aw_put "$REC" ack_ts "$ack_now")
     REC=$(_aw_del "$REC" verdict)
     REC=$(_aw_del "$REC" verdict_ts)
     case "$act" in
-        nudged) REC=$(_aw_put "$REC" nudged_ts "$(_aw_now)") ;;
-        *) REC=$(_aw_put "$REC" state "$act"); REC=$(_aw_put "$REC" done_ts "$(_aw_now)") ;;
+        nudged)
+            REC=$(_aw_put "$REC" nudged_ts "$ack_now")
+            # a nudge that restarts the clock ends the verdict; one that changes nothing keeps it from being reported at once
+            [ "$V_verdict" != "ok" ] || REC=$(_aw_del "$REC" told) ;;
+        *) REC=$(_aw_put "$REC" state "$act"); REC=$(_aw_put "$REC" done_ts "$ack_now") ;;
     esac
     _aw_save "$id" || die "cannot write the ledger"
     echo "$act recorded for $id"
@@ -721,6 +803,6 @@ unwatched)
     exit 0
     ;;
 *)
-    die "usage: agent-watchdog.sh {register|complete|beat|list|probe|watch|ack|unwatched} ..."
+    die "usage: agent-watchdog.sh {register|complete|report|beat|list|probe|watch|ack|unwatched} ..."
     ;;
 esac

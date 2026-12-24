@@ -3,6 +3,8 @@
 # PreToolUse and PostToolUse (no matcher). Feeds scripts/agent-watchdog.sh:
 #   SubagentStart -> register     SubagentStop -> complete --reason <stop_reason>
 #   PreToolUse    -> beat start   PostToolUse  -> beat end
+#   A review report at SubagentStop -> report <id>, too: `reports` in the record gains <pass>@<commit>=<sha256>, which
+#   review-stamp.sh write reads; without the record (it is cleaned up after 7 days) the stamp says `unknown`.
 # The tool-use events fire for EVERY tool call of the main session too, so
 # that path is cheap: stdin is read once and the hook exits 0 BEFORE sourcing
 # any lib when the payload carries no agent_id. Best-effort: always exit 0,
@@ -50,6 +52,11 @@ case "$event" in
         else
             "$wd" complete "$agent_id" >/dev/null 2>&1
         fi
+        # a review report: its checksum joins the record, after the completion so that nothing here can cost that one;
+        # the text goes over a pipe, never into an argument
+        case "$payload" in *'## review-'*)
+            _devloop_getpath "$payload" last_assistant_message 2>/dev/null | "$wd" report "$agent_id" >/dev/null 2>&1 ;;
+        esac
         ;;
     PreToolUse|PostToolUse)
         tool=$(_devloop_getpath "$payload" tool_name)

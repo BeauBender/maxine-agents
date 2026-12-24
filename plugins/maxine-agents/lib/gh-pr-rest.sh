@@ -353,6 +353,124 @@ devloop_repo_rest_labels() {
 }
 
 # --- a commit's check results over REST ----------------------------------------------------
+# _GHPR_NEWEST -- awk: which check runs of a commit a newer run of the same check replaced. Input is tab-separated,
+# one line per workflow run (suite, run, run number, workflow, event, head repository, head branch) and one per
+# result (id, suite, app, run, start, begun, name as JSON, "<bucket> <name>"); a field that is missing or malformed
+# arrives empty, and none can hold a tab. A run that may still count must never be called replaced, so whatever is
+# unknown, equal or contradictory replaces nothing and is not replaced.
+#   Same check: app, workflow, event, head repository, head branch and raw name are equal. Only pull request events
+#   qualify: two manual starts can differ in their inputs, and a pushed tag looks like a pushed branch of its name.
+#   That the head belongs to one pull request only is for the caller to ask (mode=heads names the heads).
+#   The workflow run is the one the job itself names. A workflow run that lists a name twice has two jobs of it.
+#   A workflow run that has no check run yet has no influence: only results are judged.
+#   Newer: a higher run number AND a higher id AND a later start. Starting an old workflow run again gives its jobs new
+#   ids and starts, but it repeats the old event. A job that has not begun will start later than any that has.
+#   A skipped or neutral run replaces nothing: it did not judge what the older run found.
+# mode=ask     exit 0 when some run could be replaced, whatever the workflow runs say; else 1
+# mode=heads   the "<head repository><tab><head branch>" of every replaced run, each once
+# mode=rows    the last field of every result that counts, then a line "<tab><rows printed> <results read>"
+# shellcheck disable=SC2016 # an awk program: its $ fields are not the shell's
+_GHPR_NEWEST='
+NF == 7 { run[$2] = (($2 in run) && run[$2] != $0) ? "" : $0; next }
+{ n++; id[n] = $1 + 0; suite[n] = $2; app[n] = $3; from[n] = $4; start[n] = ($6 == "0") ? "~" : $5; name[n] = $7; row[n] = $NF
+  known[n] = (NF == 8 && $1 != "" && $2 != "" && $3 != "" && $4 != "" && $6 != "" && start[n] != "" && $7 != "" && $8 !~ /^skipping /)
+  jobs[$2 FS $7]++ }
+END {
+    for (i = 1; i <= n; i++) {
+        if (!known[i] || jobs[suite[i] FS name[i]] > 1) continue
+        if (mode == "ask") {
+            k = key[i] = app[i] FS name[i]
+            if (id[i] > topid[k]) topid[k] = id[i]
+            if (start[i] > topstart[k]) topstart[k] = start[i]
+            continue
+        }
+        split(run[from[i]], r, FS)
+        if (r[1] != suite[i] || r[3] == "" || r[4] == "" || r[6] == "" || r[7] == "") continue
+        if (r[5] != "pull_request" && r[5] != "pull_request_target") continue
+        number[i] = r[3] + 0; head[i] = r[6] FS r[7]
+        k = key[i] = app[i] FS r[4] FS r[5] FS head[i] FS name[i]
+        if (!(k in top) || number[i] > number[top[k]]) top[k] = i
+    }
+    for (i = 1; i <= n; i++) {
+        if ((i in key) && row[i] !~ /^pass /) {
+            k = key[i]; t = top[k]
+            if (mode == "ask") { if (topid[k] > id[i] && topstart[k] > start[i]) exit 0; continue }
+            if (number[t] > number[i] && id[t] > id[i] && start[t] > start[i]) {
+                if (mode == "heads" && !(head[i] in named)) print head[i]
+                named[head[i]] = 1
+                continue
+            }
+        }
+        if (mode == "rows") { print row[i]; kept++ }
+    }
+    if (mode == "ask") exit 1
+    if (mode == "rows") print FS (kept + 0) " " (n + 0)
+}'
+# _ghpr_pages <what> <endpoint-with-query-start> <array> <row-filter> -- append one line per item of a paged list to $acc,
+# under the caller's page cap ($maxp) and deadline ($start, $t). rc != 0 (124 at the deadline) for a call that failed, a
+# page whose line count differs from its item count, or the page cap; the pages before it are in $acc.
+_ghpr_pages() {
+    local ep="$1" url="$2" arr="$3" rowf="$4" now left page_n=1 page first nlines
+    while :; do
+        now=$(date +%s)
+        left=$((t - (now - start)))
+        if [ "$left" -lt 1 ]; then
+            echo "gh timed out after ${t}s (MAXINE_AGENTS_PR_TIMEOUT)" >&2
+            return 124
+        fi
+        page=$(_ghpr_gh_for "$left" "$t" api ${_ghpr_host:+--hostname "$_ghpr_host"} "repos/${_ghpr_slug}/${url}per_page=100&page=${page_n}" --jq "(${arr} | length | tostring), (${arr}[] | ${rowf})") || return $?
+        first="${page%%$'\n'*}"
+        case "$first" in
+            ''|*[!0-9]*)
+                echo "gh-pr-rest: unexpected REST ${ep} page header '$(printf '%s' "$first" | cut -c1-60 | tr -c '[:print:]' '?')' from gh api" >&2
+                return 1 ;;
+        esac
+        if [ "$first" -eq 0 ]; then
+            nlines=0
+        else
+            nlines=$(printf '%s\n' "$page" | sed 1d | grep -c '' || true)
+        fi
+        if [ "$nlines" != "$first" ]; then
+            echo "gh-pr-rest: incomplete REST ${ep} page ${page_n} from gh api (${nlines} rows for ${first} items) -- unavailable" >&2
+            return 1
+        fi
+        [ "$first" -eq 0 ] || acc="${acc}$(printf '%s\n' "$page" | sed 1d)
+"
+        [ "$first" -lt 100 ] && return 0
+        if [ "$page_n" -ge "$maxp" ]; then
+            echo "gh-pr-rest: stopped after ${page_n} ${ep} page(s) with the list unfinished -- unavailable" >&2
+            return 1
+        fi
+        page_n=$((page_n + 1))
+    done
+}
+# _ghpr_newest <mode> -- _GHPR_NEWEST over the caller's $runs and $checks
+_ghpr_newest() { printf '%s' "${runs}${checks}" | LC_ALL=C awk -F '\t' -v mode="$1" "$_GHPR_NEWEST"; }
+# _ghpr_checks_newest -- the rows of the caller's $checks (commit $sha) without the replaced runs. rc 1 and nothing when no
+# run is replaced or any of it is uncertain: every run counts then. Each read is made only while it can still
+# change the answer. GitHub ignores a head filter it cannot read and lists every pull request, so the one listed
+# must carry the very head that was asked for.
+_ghpr_checks_newest() {
+    local runs="" acc="" heads out repo branch tab=$'\t' nl=$'\n'
+    _ghpr_newest ask || return 1
+    _ghpr_pages workflow-runs "actions/runs?head_sha=${sha}&" .workflow_runs '[(.check_suite_id, .id, .run_number, .workflow_id | '"$num"'), (.event | if type == "string" and test("\\A[a-z_]+\\z") then . else "" end), ((.head_repository.full_name? // null) | if type == "string" and test("\\A[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\\z") then . else "" end), (.head_branch | if type == "string" and test("\\A[^\\x00-\\x20\\x7f]+\\z") then . else "" end)] | join("\t")' || {
+        echo "gh-pr-rest: the workflow runs of ${sha} could not be read, so every run of a repeated check counts" >&2
+        return 1
+    }
+    runs="$acc"
+    heads=$(_ghpr_newest heads) && [ -n "$heads" ] || return 1
+    while IFS="$tab" read -r repo branch; do
+        acc=""
+        _ghpr_pages pulls "pulls?state=all&head=$(_ghpr_urlenc "${repo%%/*}:${branch}")&" . '(.head.repo.full_name? // "") + "\t" + (.head.ref? // "")' || {
+            echo "gh-pr-rest: the pull requests of ${sha} could not be read, so every run of a repeated check counts" >&2
+            return 1
+        }
+        [ "$acc" = "${repo}${tab}${branch}${nl}" ] || return 1
+    done <<< "$heads" || return 1
+    out=$(_ghpr_newest rows) || return 1
+    [ "${out##*"$nl"}" = "${tab}$(printf '%s\n' "${out%"$nl"*}" | grep -c '') $(printf '%s' "$checks" | grep -c '')" ] || return 1
+    printf '%s\n' "${out%"$nl"*}"
+}
 # devloop_pr_rest_checks <repo> <sha> -- the REST twin of `gh pr checks --json bucket,name`: one
 # "<bucket> <name>" row per check run (`repos/<o>/<r>/commits/<sha>/check-runs`) and per commit status
 # (`.../status`), buckets as the plugin's bin/gh translation gives them: a run that is not completed is
@@ -362,8 +480,12 @@ devloop_repo_rest_labels() {
 # failing call, a page whose line count differs from its item count, or the page cap (MAXINE_AGENTS_PR_MAXPAGES) is
 # rc != 0 (124 at the deadline) -- "unavailable", never "none": the rows read so far ARE still printed, so a
 # bad row seen before the cut can still be acted on.
+# A red or pending run that a newer run of the same check replaced is not printed (_GHPR_NEWEST). Only when that
+# could apply are the commit's workflow runs (`repos/<o>/<r>/actions/runs?head_sha=<sha>`) and then the pull requests
+# of its heads (`.../pulls?state=all&head=<owner>:<branch>`) read too, inside the same deadline; if one of these
+# cannot be read whole, every run is printed and the rc is still 0. A cut in the checks themselves leaves nothing out.
 devloop_pr_rest_checks() {
-    local repo="$1" sha="$2" t start now left rc=0 kind ep arr rowf page_n maxp page first nlines acc=""
+    local repo="$1" sha="$2" t start rc=0 num maxp job acc="" checks kept
     _ghpr_repo_parse "$repo" || { _ghpr_refuse "repo '$(_ghpr_clean "$repo")' -- want [HOST/]OWNER/REPO"; return 1; }
     case "$sha" in
         *[!0-9a-fA-F]*|'') _ghpr_refuse "a commit that is not hex"; return 1 ;;
@@ -372,50 +494,19 @@ devloop_pr_rest_checks() {
     maxp=$(_ghpr_maxpages)
     t=$(_ghpr_timeout)
     start=$(date +%s)
-    for kind in check-runs status; do
-        case "$kind" in
-            check-runs)
-                ep="check-runs"; arr=".check_runs"
-                rowf='(if .status != "completed" then "pending" elif .conclusion == "success" then "pass" elif (.conclusion == "neutral" or .conclusion == "skipped") then "skipping" elif .conclusion == "cancelled" then "cancel" else "fail" end) + " " + ((.name // "") | gsub("[\\x00-\\x1f\\x7f]"; " "))' ;;
-            *)
-                ep="status"; arr=".statuses"
-                rowf='(if .state == "success" then "pass" elif .state == "pending" then "pending" else "fail" end) + " " + ((.context // "") | gsub("[\\x00-\\x1f\\x7f]"; " "))' ;;
-        esac
-        page_n=1
-        while :; do
-            now=$(date +%s)
-            left=$((t - (now - start)))
-            if [ "$left" -lt 1 ]; then
-                echo "gh timed out after ${t}s (MAXINE_AGENTS_PR_TIMEOUT)" >&2
-                rc=124; break 2
-            fi
-            page=""
-            page=$(_ghpr_gh_for "$left" "$t" api ${_ghpr_host:+--hostname "$_ghpr_host"} "repos/${_ghpr_slug}/commits/${sha}/${ep}?per_page=100&page=${page_n}" --jq "(${arr} | length | tostring), (${arr}[] | ${rowf})") || { rc=$?; break 2; }
-            first="${page%%$'\n'*}"
-            case "$first" in
-                ''|*[!0-9]*)
-                    echo "gh-pr-rest: unexpected REST ${ep} page header '$(printf '%s' "$first" | cut -c1-60 | tr -c '[:print:]' '?')' from gh api" >&2
-                    rc=1; break 2 ;;
-            esac
-            if [ "$first" -eq 0 ]; then
-                nlines=0
-            else
-                nlines=$(printf '%s\n' "$page" | sed 1d | grep -c '' || true)
-            fi
-            if [ "$nlines" != "$first" ]; then
-                echo "gh-pr-rest: incomplete REST ${ep} page ${page_n} from gh api (${nlines} rows for ${first} items) -- unavailable" >&2
-                rc=1; break 2
-            fi
-            [ "$first" -eq 0 ] || acc="${acc}$(printf '%s\n' "$page" | sed 1d)
-"
-            [ "$first" -lt 100 ] && break
-            if [ "$page_n" -ge "$maxp" ]; then
-                echo "gh-pr-rest: stopped after ${page_n} ${ep} page(s) with the list unfinished -- unavailable" >&2
-                rc=1; break 2
-            fi
-            page_n=$((page_n + 1))
-        done
-    done
-    printf '%s' "$acc"
+    # a whole number that jq and awk both hold exactly, else empty
+    num='if type == "number" and . > 0 and . < 9007199254740992 and . == floor then tostring else "" end'
+    # the workflow run a job names in its address, else empty: a check that a script made through the API is filed in
+    # some suite of the commit, not in that of its workflow. A job's check has the id of the job.
+    job="${_ghpr_host:-github.com}"
+    job='(.id | tostring) as $id | (.details_url | if type == "string" then (capture("\\Ahttps://'"${job//./[.]}"'/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/actions/runs/(?<run>[1-9][0-9]{0,15})/job/(?<job>[1-9][0-9]{0,15})\\z")? // null) else null end) | if . != null and .job == $id then .run else "" end'
+    _ghpr_pages check-runs "commits/${sha}/check-runs?" .check_runs '([.id, (.check_suite.id? // null), (.app.id? // null) | '"$num"'] + [('"$job"'), (.started_at | if type == "string" and test("\\A2[0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end), (.status | if . == "completed" or . == "in_progress" then "1" elif . == "queued" or . == "waiting" or . == "requested" or . == "pending" then "0" else "" end), (.name | if type == "string" and . != "" then tojson else "" end)] | join("\t")) + "\t" + (if .status != "completed" then "pending" elif .conclusion == "success" then "pass" elif (.conclusion == "neutral" or .conclusion == "skipped") then "skipping" elif .conclusion == "cancelled" then "cancel" else "fail" end) + " " + ((.name // "") | gsub("[\\x00-\\x1f\\x7f]"; " "))' &&
+        _ghpr_pages status "commits/${sha}/status?" .statuses '"\t\t\t\t\t\t\t" + (if .state == "success" then "pass" elif .state == "pending" then "pending" else "fail" end) + " " + ((.context // "") | gsub("[\\x00-\\x1f\\x7f]"; " "))' || rc=$?
+    checks="$acc"
+    if [ "$rc" -eq 0 ] && kept=$(_ghpr_checks_newest); then
+        printf '%s\n' "$kept"
+    else
+        printf '%s' "$checks" | LC_ALL=C sed $'s/.*\t//'
+    fi
     return "$rc"
 }

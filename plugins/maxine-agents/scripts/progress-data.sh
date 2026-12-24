@@ -3,7 +3,7 @@
 #   progress-data.sh [--epic <slug> | --run | --days N] [--card <id>] [--no-fetch] | --drift <alarms already heard>
 # Prints TSV sections, each introduced by a "## <name>" line: meta, cfd (backlog, claimed, merge_queue, done per day),
 # burnup (scope and done per day, plus a forecast labelled estimate), kind (cards and tokens per kind), stages (per card
-# and median/p90 per stage) and drift (how the fix cards pile up and come back; --drift prints that one only). Reads the
+# and median/p90 per stage, and the loop's idle time as a stage) and drift (how the fix cards pile up and come back; --drift prints that one only). Reads the
 # value-stream and model-spend logs merged across actors, and the Issues' created/closed dates. --no-fetch makes no gh call
 # and no vsm-sync fetch: the Issue dates are then absent and meta and drift say so. --run is the members of the latest swarm
 # target. Aggregation: progress-data.awk. Exit 0, or 2 on a usage error.
@@ -38,6 +38,7 @@ case "$days" in *[!0-9]*) usage ;; esac
 
 vsm_log="${VSM_LOG:-$_pd_root/.claude/.vsm.jsonl}"
 spend_log="${MODEL_SPEND_LOG:-$_pd_root/.claude/.model-spend.jsonl}"
+loop_log="${LOOP_TELEMETRY_LOG:-$_pd_root/.claude/.loop-telemetry.jsonl}"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/progress-data.XXXXXX") || exit 0
 trap 'rm -rf "${work:?}"' EXIT
@@ -110,6 +111,8 @@ _pd_merge() {
 }
 _pd_merge "$work/vsm.jsonl" "$vsm_log" "vsm"
 _pd_merge "$work/spend.jsonl" "$spend_log" "model-spend"
+# in the order it was written: the last pull_mode event before a moment says which mode it was in
+grep '"event":"pull_mode"' "$loop_log" > "$work/loop.jsonl" 2>/dev/null
 
 # One tab-separated line per card Issue: id, created, closed, done flag, epic, the labels card_kind_from reads, and the
 # first word of the body's **Type:** line (what card_kind_from reads before the legacy labels).
@@ -209,9 +212,9 @@ if [ "$kind_source" = "files" ]; then
 fi
 
 awk -F"$tab" -f "$_pd_dir/progress-data.awk" \
-    -v f_vsm="$work/vsm.jsonl" -v f_spend="$work/spend.jsonl" -v f_issues="$work/issues.tsv" -v f_kmap="$work/kmap.tsv" -v f_idkind="$work/idkind.tsv" \
+    -v f_vsm="$work/vsm.jsonl" -v f_spend="$work/spend.jsonl" -v f_loop="$work/loop.jsonl" -v f_issues="$work/issues.tsv" -v f_kmap="$work/kmap.tsv" -v f_idkind="$work/idkind.tsv" \
     -v now="$now" -v days="$days" -v epic="$epic" -v card_filter="$card" -v run="$run" -v issues="$issues_state" \
     -v f_drift="$work/drift.tsv" -v pile_days="$pile_days" -v family_max="$family_max" -v drift_why="$drift_why" -v family_why="$family_why" \
-    "$work/drift.tsv" "$work/kmap.tsv" "$work/idkind.tsv" "$work/issues.tsv" "$work/vsm.jsonl" "$work/spend.jsonl" 2>/dev/null
+    "$work/drift.tsv" "$work/kmap.tsv" "$work/idkind.tsv" "$work/issues.tsv" "$work/loop.jsonl" "$work/vsm.jsonl" "$work/spend.jsonl" 2>/dev/null
 
 exit 0

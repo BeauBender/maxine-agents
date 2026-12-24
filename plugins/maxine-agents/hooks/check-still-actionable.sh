@@ -1,14 +1,13 @@
 #!/bin/bash
 # Stop hook. On-switch: devloop_enabled. Kept to the two structurally portable halves plus generic probes.
-# Safety half (always runs, every Stop, regardless of pull mode): reports uncommitted work in the main
-# checkout and any held kanban claims (claim-card.sh list; this session's claims in full, every other
-# holder folded to one line each by lib/claims-summary.sh). Visibility only, never a hard requirement.
+# Safety half (always runs, every Stop, regardless of pull mode): uncommitted work in the main checkout and any held
+# kanban claims (claim-card.sh list; this session's claims in full, every other holder folded to one line each by
+# lib/claims-summary.sh), named when they change and at least once an hour, else one line. Visibility only.
 # Generic probes: each entry in probes.stillActionable (default []; empty just reports less, never fails)
 # is run as a shell command; any non-empty stdout line is collected as an advisory line.
 # Continuation-nudge half, gated on pull mode: see the block after `set` below.
-# While the installed plugin is below the repo's minPluginVersion, the state report repeats the
-# update-and-reload line on every Stop (reported, not a blocking signal; the PR create/merge guards are
-# where it blocks).
+# While the installed plugin is below the repo's minPluginVersion, each full state report repeats the
+# update-and-reload line (reported, not a blocking signal; the PR create/merge guards are where it blocks).
 set -uo pipefail
 
 # Continuation-nudge half, pull-mode gated (off by default). Precedence: .claude/.pull-mode (gitignored
@@ -20,12 +19,14 @@ set -uo pipefail
 #     live spawns) or on a declared live wait in pullMode.waitSentinel; see the stop-reason block below.
 #     A stop whose only reason is a ready card is refused the first time even with a live wait; the idle
 #     re-stop after it is allowed, because the wait is a wake source.
-# Worktree branches holding commits that are not on the remote are listed on every Stop ("unpushed:
-# <branch> +N"). In pull-mode=on they count like uncommitted work: the stop is refused (same
+# Worktree branches holding commits that are not on the remote are in the state report ("unpushed:
+# <branch> +N"), so named like the rest of it. In pull-mode=on they count like uncommitted work: the stop is refused (same
 # pullMode.maxRefusalsPerTurn cap, never an idle re-stop) until `branch-push.sh final --worktrees`
 # published them or the owner lists them in branchPush.localOnly. Pull-mode off: the lines only.
 # Held claims are visibility only: uncommitted work, unpushed branches, probe output and a ready card are the
 # signals that can force a continuation in pull-mode=on.
+# What a session has read is not printed again: a state it has seen is one line, the rule text comes once, and both
+# come again after a compaction (report_state). That changes text only, never the verdict or a count.
 
 _csa_dir=$(cd "$(dirname "$0")" && pwd)
 # printed recovery commands name this absolute root: ${CLAUDE_PLUGIN_ROOT} is unset in the Bash tool that runs them
@@ -38,10 +39,6 @@ _csa_root=$(cd "$_csa_dir/.." && pwd)
 . "$_csa_dir/../lib/pull-mode.sh"
 # shellcheck source=/dev/null
 [ -f "$_csa_dir/../lib/num-knob.sh" ] && . "$_csa_dir/../lib/num-knob.sh"
-# shellcheck source=/dev/null
-. "$_csa_dir/../lib/session-id.sh"
-# shellcheck source=/dev/null
-. "$_csa_dir/../lib/claims-summary.sh"
 # shellcheck source=/dev/null
 . "$_csa_dir/../lib/plugin-version.sh"   # the repo minimum is repeated while unmet
 # shellcheck source=/dev/null
@@ -58,6 +55,25 @@ repo_root=$(_devloop_repo_root) || exit 0
 [ -n "$repo_root" ] || exit 0
 cd "$repo_root" 2>/dev/null || exit 0
 
+# This session's files in the git dir: the list of untracked files from its start, and the state of its last stop.
+_csa_sess=$(_devloop_getpath "$_csa_payload" session_id 2>/dev/null || true)
+_csa_g=$(git rev-parse --git-common-dir 2>/dev/null) || _csa_g=""
+_csa_base=""; _csa_st=""
+case "$_csa_sess" in
+    ''|*[!A-Za-z0-9_-]*) ;;
+    *)
+        if [ -n "$_csa_g" ]; then
+            _csa_base="$_csa_g/maxine-agents/untracked-baseline/$_csa_sess"
+            _csa_st="$_csa_g/maxine-agents/stop-state/$_csa_sess"
+        fi ;;
+esac
+# session-id.sh notes an old home folder on stderr when it is sourced: once per session is enough
+[ -z "$_csa_st" ] || [ ! -f "$_csa_st" ] || export _MAXINE_AGENTS_OLD_HOME_NOTED=1
+# shellcheck source=/dev/null
+. "$_csa_dir/../lib/session-id.sh"
+# shellcheck source=/dev/null
+. "$_csa_dir/../lib/claims-summary.sh"
+
 # --- safety half: uncommitted work -----------------------------------------
 # Excludes the plugin-hook heartbeat file itself (lib/heartbeat.sh's
 # own write target): this hook's devloop_heartbeat call
@@ -68,8 +84,6 @@ cd "$repo_root" 2>/dev/null || exit 0
 # non-rename porcelain entry (`^.. <path>$`), so a renamed-into or nested path is still work.
 # The untracked files hooks/untracked-baseline.sh listed at session start are not this
 # session's work; without a readable list, every entry counts.
-_csa_base=$(_devloop_getpath "$_csa_payload" session_id 2>/dev/null || true)
-case "$_csa_base" in ''|*[!A-Za-z0-9_-]*) _csa_base="" ;; *) _csa_g=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "$_csa_g" ] && _csa_base="$_csa_g/maxine-agents/untracked-baseline/$_csa_base" || _csa_base="" ;; esac
 uncommitted=$(if [ -s "$_csa_base" ] && [ ! -L "$_csa_base" ] && [ -r "$_csa_base" ]; then
         git status --porcelain -uall 2>/dev/null | _CSA_BASE="$_csa_base" LC_ALL=C awk '
             BEGIN { f = ENVIRON["_CSA_BASE"]; while ((getline l < f) > 0) seen[l] } !($0 in seen)' # hashed: grep -f is quadratic on macOS
@@ -120,6 +134,27 @@ if [ -n "$held_claims" ] && ! printf '%s' "$held_claims" | grep -qiE '^(no |none
 fi
 
 # --- generic advisory probes ------------------------------------------------
+# The report's text (_csa_doc, _csa_adv_doc) is lines, each marked by its first character: _csa_a a heading, _csa_b a
+# heading whose list holds ages, _csa_c the command that prints all of the list that follows, _csa_k a line that is only
+# compared, never printed; any other line is an entry.
+_csa_a=$'\034'; _csa_b=$'\035'; _csa_c=$'\036'; _csa_k=$'\037'
+_csa_plain() { # <text> -> $_csa_txt: the text without those bytes, so that no line from elsewhere passes for one of the report's
+    _csa_txt="$1"
+    case "$1" in *["$_csa_a$_csa_b$_csa_c$_csa_k"]*) _csa_txt=$(printf '%s' "$1" | LC_ALL=C tr -d '\034-\037') ;; esac
+}
+_csa_nl='
+'
+_csa_adv_doc=""
+_csa_advise() { # <command that prints all of them> <lines>
+    local cmd
+    _csa_plain "$1"; cmd="$_csa_txt"
+    _csa_plain "$2"
+    advisory_lines="$advisory_lines
+$_csa_txt"
+    _csa_adv_doc="$_csa_adv_doc$_csa_c$cmd
+$_csa_txt
+"
+}
 probes_raw=$(devloop_config probes.stillActionable '[]')
 advisory_lines=""
 if [ -n "$probes_raw" ]; then
@@ -127,8 +162,7 @@ if [ -n "$probes_raw" ]; then
     while IFS= read -r pcmd; do
         [ -z "$pcmd" ] && continue
         pout=$(eval "$pcmd" 2>/dev/null || true)
-        [ -n "$pout" ] && advisory_lines="$advisory_lines
-$pout"
+        [ -z "$pout" ] || _csa_advise "$pcmd" "$pout"
     done <<EOF
 $probe_cmds
 EOF
@@ -137,8 +171,7 @@ fi
 # --- built-in api-backpressure probe ---------------------------------------
 # A transcript-scanning advisory: it needs the Stop payload's transcript_path,
 # which the generic config-probe mechanism above can't supply (probe commands
-# are eval'd without it). Exposed to any transcript-aware config probe too via
-# MAXINE_AGENTS_TRANSCRIPT. Config-gated (probes.apiThrottle, default true);
+# are eval'd without it). Config-gated (probes.apiThrottle, default true);
 # threshold/window are env-overridable on the probe itself. Fail-silent and
 # always exit 0, so it can never break the Stop hook.
 _csa_transcript=$(_devloop_getpath "$_csa_payload" transcript_path 2>/dev/null || true)
@@ -147,14 +180,11 @@ if [ -n "$_csa_transcript" ] && [ "$(devloop_config probes.apiThrottle 'true')" 
     # Count only events fresher than probes.apiThrottleMinutes.
     _csa_at_min=$(devloop_config probes.apiThrottleMinutes 15)
     _csa_at=$("$_csa_dir/../scripts/check-api-throttle.sh" --transcript "$_csa_transcript" --minutes "$_csa_at_min" 2>/dev/null || true)
-    if [ -n "$_csa_at" ]; then
-        advisory_lines="$advisory_lines
-$_csa_at"
-    fi
+    [ -z "$_csa_at" ] || _csa_advise "" "$_csa_at"
 fi
 
 # --- built-in swarm-liveness probe (AI-team S3, R-LIVENESS) ----------------
-_csa_lane_stalled=0
+_csa_lane_stalled=0; _csa_active=0
 # A fixed script, deliberately NOT an eval'd probes.* entry (no new eval
 # surface). When the lane journal holds active lanes, report the count --
 # and, when any have gone quiet past swarm.stallSoftMinutes, say so LOUDLY:
@@ -176,8 +206,7 @@ if [ -x "$_csa_dir/../scripts/swarm-lane.sh" ]; then
         case "$_csa_stalled" in ''|*[!0-9]*) _csa_stalled=0 ;; esac
         if [ "$_csa_stalled" -gt 0 ]; then
             _csa_lane_stalled=1
-            advisory_lines="$advisory_lines
-swarm: ${_csa_active} lane(s) active, ${_csa_stalled} quiet past ${_csa_soft}m -- run agent-liveness.sh scan and act (nudge / stand down / recover); never idle on stalled lanes"
+            _csa_advise "" "swarm: ${_csa_active} lane(s) active, ${_csa_stalled} quiet past ${_csa_soft}m -- run agent-liveness.sh scan and act (nudge / stand down / recover); never idle on stalled lanes"
         fi
     fi
 fi
@@ -197,8 +226,8 @@ case "$_csa_wd_mode" in advise|off) ;; *) _csa_wd_mode=block ;; esac
 # the Stop payload's session_id narrows the probe to this session's spawns (and
 # to session-less records). Absent or unsafe characters: unscoped.
 _csa_wd_lines=""
-_csa_sess=$(_devloop_getpath "$_csa_payload" session_id 2>/dev/null || true)
 case "$_csa_sess" in *[!A-Za-z0-9._-]*) _csa_sess="" ;; esac
+_csa_wd_all="\"$_csa_root/scripts/agent-watchdog.sh\" unwatched${_csa_sess:+ --session $_csa_sess}"
 if [ "$_csa_wd_mode" != "off" ] && [ -x "$_csa_dir/../scripts/agent-watchdog.sh" ]; then
     if [ -n "$_csa_sess" ]; then
         _csa_wd_lines=$("$_csa_dir/../scripts/agent-watchdog.sh" unwatched --session "$_csa_sess" 2>/dev/null || true)
@@ -206,8 +235,7 @@ if [ "$_csa_wd_mode" != "off" ] && [ -x "$_csa_dir/../scripts/agent-watchdog.sh"
         _csa_wd_lines=$("$_csa_dir/../scripts/agent-watchdog.sh" unwatched 2>/dev/null || true)
     fi
     if [ -n "$_csa_wd_lines" ] && [ "$_csa_wd_mode" = "advise" ]; then
-        advisory_lines="$advisory_lines
-$_csa_wd_lines"
+        _csa_advise "$_csa_wd_all" "$_csa_wd_lines"
         _csa_wd_lines=""
     fi
 fi
@@ -247,6 +275,92 @@ if [ -x "$_csa_dir/../scripts/branch-push.sh" ]; then
     [ -n "$_csa_unpushed_lines" ] && has_unpushed=1
 fi
 
+# --- built-in reviewed-and-not-merged probe -----------------------------------
+# A lane whose newest review stamp is clean and that has not merged for merge.staleHours (0 is off), and one line when no
+# lane has merged for that long while some are queued. Read from the lane journal, the stamps and the queue's files, no
+# network. Never added to advisory_lines: it cannot change the verdict. The queue records no exit code, so the code is the
+# one that leaves a lane in its state (scripts/merge-queue.sh lists them); a gate log that is not older than the lane's
+# record is the red gate that sent it back. A stamp counts for the lane only when it is newer than the card's last commit on
+# the default branch, as in review-stamp.sh rounds: that commit is looked up only when a lane would be named.
+_csa_clock=$(date '+%s %m-%d %H:%M' 2>/dev/null) || _csa_clock="0 ?"
+_csa_stale_lines=""
+_csa_swarm="$_csa_g/maxine-agents/swarm"
+set -- "$_csa_swarm"/lanes/*.json
+if [ -n "$_csa_g" ] && [ -f "$1" ]; then
+    # the ceiling is the 7 days a stamp is kept
+    _csa_hours=$(devloop_num_knob "$(devloop_config merge.staleHours 6 2>/dev/null)" 6 168 2>/dev/null) || _csa_hours=6
+    if [ "$_csa_hours" -gt 0 ]; then
+        _csa_red=" "
+        for _csa_l in "$_csa_swarm"/gate-*.log; do
+            _csa_id="${_csa_l##*/gate-}"; _csa_id="${_csa_id%.log}"
+            [ ! -f "$_csa_l" ] || [ "$_csa_swarm/lanes/$_csa_id.json" -nt "$_csa_l" ] || _csa_red="$_csa_red$_csa_id "
+        done
+        for _csa_l in "$_csa_g"/../.claude/.pr-checks/review-*.json "$_csa_swarm/merge-queue.txt"; do
+            [ ! -f "$_csa_l" ] || set -- "$@" "$_csa_l"
+        done
+        _csa_stale() { # [-] <files> -- with - the default branch's commits come on stdin, "<time> <subject>" each
+            CSA_NOW="${_csa_clock%% *}" CSA_HOURS="$_csa_hours" CSA_RED="$_csa_red" CSA_SWARM="$_csa_swarm" LC_ALL=C awk '
+            function str(k,   t) { if (!match($0, "\"" k "\": ?\"[^\"]*\"")) return ""; t = substr($0, RSTART, RLENGTH); sub(/^"[^"]*": ?"/, "", t); return substr(t, 1, length(t) - 1) }
+            function num(k,   t) { if (!match($0, "\"" k "\": ?[0-9]+")) return ""; t = substr($0, RSTART, RLENGTH); sub(/^.*: ?/, "", t); return t }
+            function epoch(t,   y, m) { # ISO 8601 UTC, 0 when it is none
+                if (t !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/) return 0
+                y = substr(t, 1, 4) + 0; m = substr(t, 6, 2) + 0; if (m < 3) { y--; m += 12 }
+                return (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + substr(t, 9, 2) - 719469) * 86400 \
+                    + substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 2)
+            }
+            function endstamp(   t) {
+                t = epoch(sts)
+                if (scard != "" && t > mg[scard] + 0) { if (sopen == "00" && !sblock) { ncl++; clts[ncl] = t; clcard[ncl] = scard } else if (t > bad[scard] + 0) bad[scard] = t }
+                scard = sts = sopen = ""; sblock = 0
+            }
+            function why(c, s) {
+                if (s == "ci-wait") return "queue exit 17, its checks had not finished"
+                if (s == "human-gate") return "queue exit 16, held for a person"
+                if (s == "pushed") return "queue exit 15, pushed with no pull request"
+                if (s == "failed") return "queue exit 14 or 20"
+                if (s == "queued") return (c in inq) ? "waiting in the queue" : "queue exit 14, not in the queue any more"
+                if (s == "rework" && prog[c] ~ /^merge refused/) return "queue exit 19, " substr(prog[c], 1, 100)
+                if (s == "rework" && index(ENVIRON["CSA_RED"], " " c " ")) return "queue exit 11, red gate: " ENVIRON["CSA_SWARM"] "/gate-" c ".log"
+                if (s == "rework") return "sent back (queue exit 10, 11 or 18)"
+                return "state " s ", not in the queue"
+            }
+            FNR == 1 { endstamp(); kind = FILENAME ~ /\/lanes\/[^\/]*$/ ? "lane" : FILENAME ~ /\/merge-queue\.txt$/ ? "queue" : FILENAME ~ /\// ? "stamp" : "merge" }
+            kind == "merge" { sub(/:.*/, "", $2); if ($1 <= ENVIRON["CSA_NOW"] + 0 && $1 > mg[$2] + 0) mg[$2] = $1; next }
+            kind == "queue" { inq[$1] = 1; next }
+            kind == "lane" { if (FNR == 1) { n++; card[n] = str("card"); state[n] = str("state"); pr[n] = num("pr"); upd[n] = epoch(str("updated_ts")); prog[card[n]] = str("progress") } next }
+            scard == "" && /"card":/ { scard = str("card") }
+            sts == "" && /"ts":/ { sts = str("ts") }
+            /"verdict": ?"BLOCK"/ { sblock = 1 }
+            /"blockers_open":/ { sopen = num("blockers_open") sopen }
+            /"important_open":/ { sopen = sopen num("important_open") }
+            END {
+                endstamp(); now = ENVIRON["CSA_NOW"] + 0; lim = ENVIRON["CSA_HOURS"] * 3600
+                for (i = 1; i <= ncl; i++) { c = clcard[i]; if (clts[i] > bad[c] + 0 && (!(c in start) || clts[i] < start[c])) start[c] = clts[i] }
+                for (i = 1; i <= n; i++) {
+                    c = card[i]; w = (c in start) ? start[c] : 0
+                    if (state[i] == "merged") { if (upd[i] > last) last = upd[i]; continue }
+                    if (w && now - w >= lim && state[i] != "spawned" && state[i] != "implementing") { for (j = ++no; j > 1 && start[card[o[j - 1]]] > w; j--) o[j] = o[j - 1]; o[j] = i }
+                    if (state[i] == "queued") { nq++; if (!w || upd[i] < w) w = upd[i]; if (!oldest || w < oldest) oldest = w }
+                }
+                if (oldest > last) last = oldest
+                if (nq && oldest && now - last >= lim) printf "%d lane(s) queued, and no merge in the lane journal for %dh\n", nq, (now - last) / 3600
+                for (j = 1; j <= no; j++) { i = o[j]; c = card[i]; printf "%s%s: reviewed clean %dh ago, not merged: %s\n", c, (pr[i] > 0 ? " (PR #" pr[i] ")" : ""), (now - start[c]) / 3600, why(c, state[i]) }
+            }' "$@" 2>/dev/null
+        }
+        _csa_stale_lines=$(_csa_stale "$@") || _csa_stale_lines=""
+        case "$_csa_stale_lines" in *": reviewed clean "*)
+            # the default branch from local refs, the first that exists; with none of them every stamp counts
+            _csa_stale_lines=$(
+                for _csa_l in remotes/origin/HEAD remotes/origin/main remotes/origin/master heads/main ""; do
+                    [ -n "$_csa_l" ] || break
+                    git -c log.showSignature=false log --first-parent --since="30 days ago" --format='%ct %s' "refs/$_csa_l" -- 2>/dev/null && break
+                done | _csa_stale - "$@"
+            ) || _csa_stale_lines="" ;;
+        esac
+    fi
+fi
+set --
+
 has_advisory=0
 [ -n "$advisory_lines" ] && has_advisory=1
 
@@ -269,55 +383,103 @@ if [ "${_csa_pm#* }" = unproven-off ]; then
     fi
 fi
 
+# --- the state report ---------------------------------------------------------
+# Printed in full when it differs from the one this session has read, else as one line. Compared are the findings and their
+# entries, not ages, times or the order. In full again after a compaction (the transcript's compact summary: the session
+# lost the text) and once an hour while work or a claim is held. Only a refusal reaches the model, so a report printed at a
+# stop that was let through does not shorten a later refusal. The last stop's record is one line in _csa_st: checksum, time
+# of the last full report, whether a refusal printed it, whether the rule text was printed (0|1 each), transcript size, start
+# of this state. Without a session id, a readable transcript or a record that can be read and written the report is full:
+# never silence. A link, a pipe or anything else in the record's place is left alone.
 _csa_rd_done=0; _csa_ready_ids=""; _csa_hold=""; _csa_ready_note="" # set by _csa_ready_read
+_csa_lw="" # set by _csa_lane_work's callers
+_csa_same=0; _csa_rules=1; _csa_since="" # set by _csa_seen: this state was read before; the rule text is due; since when
+_csa_doc=""
+_csa_list() { # <heading mark> <heading> <command that prints all of it> <lines>
+    local h c
+    _csa_plain "$2"; h="$_csa_txt"
+    _csa_plain "$3"; c="$_csa_txt"
+    _csa_plain "$4"
+    _csa_doc="$_csa_doc$1$h
+$_csa_c$c
+$_csa_txt
+"
+}
+_csa_seen() { # <checksum> <report_state's argument>
+    local now="${_csa_clock%% *}" size key="" full=0 shown=0 told=0 was=0 since="" d="${_csa_st%/*}"
+    [ ! -L "$_csa_st" ] && { [ -f "$_csa_st" ] || [ ! -e "$_csa_st" ]; } || return 0
+    [ -n "$1" ] && [ -n "$_csa_st" ] && [ -f "$_csa_transcript" ] && [ -r "$_csa_transcript" ] || return 0
+    size=$(wc -c < "$_csa_transcript" 2>/dev/null) || return 0
+    size="${size//[!0-9]/}"
+    if [ -f "$_csa_st" ] && [ -r "$_csa_st" ]; then read -r key full shown told was since < "$_csa_st" || key=""; fi
+    case "$full:$shown:$told:$was" in *[!0-9:]*|:*|*::*|*:) key=""; full=0; was=0 ;; esac
+    if [ -n "$key" ] && { [ "$size" -lt "$was" ] \
+        || [ "$(tail -c "+$((10#$was + 1))" "$_csa_transcript" 2>/dev/null | LC_ALL=C grep -c '"isCompactSummary": *true')" != 0 ]; }; then key=""; fi
+    [ -n "$key" ] || { told=0; shown=0; }
+    _csa_since="${_csa_clock#* }"
+    if [ "$key" = "$1" ]; then
+        _csa_since="$since"
+        if [ -n "$2" ] && [ "$shown" != 1 ]; then :
+        elif [ "$has_uncommitted$has_unpushed$has_claims" = 000 ] || { [ "$full" -le "$now" ] && [ "$full" -gt $((now - 3600)) ]; }; then _csa_same=1; fi
+    fi
+    [ "$_csa_same" -eq 1 ] || { full="$now"; shown=0; [ -z "$2" ] || shown=1; }
+    [ "$told" != 1 ] || _csa_rules=0
+    [ "$2" != rules ] || told=1
+    if [ ! -f "$_csa_st" ]; then
+        mkdir -p "$d" 2>/dev/null
+        find "$d" -type f -mtime +7 -exec rm -f {} + >/dev/null 2>&1
+    fi
+    { printf '%s %s %s %s %s %s\n' "$1" "$full" "$shown" "$told" "$size" "$_csa_since" > "$_csa_st"; } 2>/dev/null || { _csa_same=0; _csa_rules=1; }
+}
+# report_state [refuse|rules]: with an argument the caller refuses the stop and, for a state this session has read, says all of
+# it in one line itself (_csa_again); `rules` when it also prints the rule text if that is due.
 report_state() {
+    local sum script="\"$_csa_root/scripts"
+    _csa_doc=""
+    [ "$_csa_unproven" -eq 0 ] || _csa_list "$_csa_a" "an off without proof was ignored: the state file says off with no by: owner or by: drained line, over an armed on." "" \
+        "To stop, the owner types /maxine-agents:pull off, or run $script/pull-mode.sh\" off once the loop is drained."
+    if [ "$has_uncommitted" -eq 1 ]; then _csa_list "$_csa_a" "uncommitted work in $repo_root:" "git -C \"$repo_root\" status --short" "$uncommitted"
+    else _csa_list "$_csa_a" "working tree clean" "" ""; fi
+    if [ "$has_claims" -eq 1 ]; then _csa_list "$_csa_b" "held claim(s):" "$script/claim-card.sh\" list" "$held_claims"
+    else _csa_list "$_csa_a" "${_csa_claims_note:-no held claims}" "" ""; fi
+    [ "$has_advisory" -eq 0 ] || _csa_doc="$_csa_doc${_csa_b}advisory probe(s):$_csa_nl$_csa_adv_doc"
+    [ -z "$_csa_stale_lines" ] || _csa_list "$_csa_b" "reviewed and not merged (advisory only):" "$script/swarm-lane.sh\" list" "$_csa_stale_lines"
+    [ -z "$_csa_unpushed_lines" ] || _csa_list "$_csa_a" "branches with commits that are not on the remote (publish: branch-push.sh final --worktrees):" "$script/branch-push.sh\" unpushed" "$_csa_unpushed_lines"
+    [ -z "$_csa_localonly_lines" ] || _csa_list "$_csa_a" "kept local by branchPush.localOnly (not pushed, not blocking):" "$script/branch-push.sh\" unpushed" "$_csa_localonly_lines"
+    [ -z "$_csa_remotedel_lines" ] || _csa_list "$_csa_a" "remote branch deleted before its commits reached the default branch (not pushed back, not blocking; they may exist only locally):" "$script/branch-push.sh\" unpushed" "$_csa_remotedel_lines"
+    [ -z "$_csa_bp_lines" ] || _csa_list "$_csa_b" "unpushed feature branches (advisory only):" "$script/branch-push.sh\" check" "$_csa_bp_lines"
+    [ -z "$_csa_min_lines" ] || _csa_list "$_csa_a" "plugin below this repo's minimum (update before pulling; PR create/merge are blocked until then):" "$script/devloop-doctor.sh\"" "$_csa_min_lines"
+    [ -z "$_csa_hold" ] || _csa_list "$_csa_a" "the scheduler holds: ${_csa_hold#\# hold: } (no card can start now)" "" ""
+    [ -z "$_csa_ready_note" ] || _csa_list "$_csa_a" "$_csa_ready_note" "" ""
+    # what the text after the report depends on
+    _csa_doc="$_csa_doc${_csa_k}cap ${_csa_at_cap:-0}$_csa_nl$_csa_k${_csa_wd_lines//$_csa_nl/$_csa_nl$_csa_k}$_csa_nl$_csa_k${_csa_ready_ids// /$_csa_nl$_csa_k}$_csa_nl"
+    [ -z "$_csa_hold" ] || _csa_doc="$_csa_doc$_csa_k${_csa_lw//$_csa_nl/$_csa_nl$_csa_k}$_csa_nl"
+    sum=$(printf '%s' "$_csa_doc" | LC_ALL=C sed -E -e '/^$/d' -e "/^$_csa_c/d" -e "/^$_csa_b/,/^$_csa_a/ {
+        s/^api backpressure .*/api backpressure/
+        s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?/T/g
+        s/(^|[^A-Za-z0-9_-])([0-9]+( ?(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)|[smhdw]) ?)+([^A-Za-z0-9_-]|\$)/\1T\5/g
+    }" | LC_ALL=C sort | cksum) || sum=""
+    _csa_seen "${sum// /-}" "${1:-}"
+    local day="${_csa_clock#* }"
+    _csa_since="unchanged since ${_csa_since#"${day%% *} "}, $_csa_active lane(s) running"
+    if [ "$_csa_same" -eq 1 ]; then
+        [ -n "${1:-}" ] || echo "[check-still-actionable] state (pull-mode=$pull_mode) $_csa_since" >&2
+        return 0
+    fi
     {
         echo "[check-still-actionable] state (pull-mode=$pull_mode):"
-        if [ "$_csa_unproven" -eq 1 ]; then
-            echo "  - an off without proof was ignored: the state file says off with no by: owner or by: drained line, over an armed on."
-            echo "    To stop, the owner types /maxine-agents:pull off, or run \"$_csa_root/scripts/pull-mode.sh\" off once the loop is drained."
-        fi
-        if [ "$has_uncommitted" -eq 1 ]; then
-            echo "  - uncommitted work in $repo_root:"
-            printf '%s\n' "$uncommitted" | sed 's/^/      /'
-        else
-            echo "  - working tree clean"
-        fi
-        if [ "$has_claims" -eq 1 ]; then
-            echo "  - held claim(s):"
-            printf '%s\n' "$held_claims" | sed 's/^/      /'
-        elif [ -n "$_csa_claims_note" ]; then
-            echo "  - $_csa_claims_note"
-        else
-            echo "  - no held claims"
-        fi
-        if [ "$has_advisory" -eq 1 ]; then
-            echo "  - advisory probe(s):"
-            printf '%s\n' "$advisory_lines" | sed '/^$/d; s/^/      /'
-        fi
-        if [ -n "$_csa_unpushed_lines" ]; then
-            echo "  - branches with commits that are not on the remote (publish: branch-push.sh final --worktrees):"
-            printf '%s\n' "$_csa_unpushed_lines" | sed '/^$/d; s/^/      /'
-        fi
-        if [ -n "$_csa_localonly_lines" ]; then
-            echo "  - kept local by branchPush.localOnly (not pushed, not blocking):"
-            printf '%s\n' "$_csa_localonly_lines" | sed '/^$/d; s/^/      /'
-        fi
-        if [ -n "$_csa_remotedel_lines" ]; then
-            echo "  - remote branch deleted before its commits reached the default branch (not pushed back, not blocking; they may exist only locally):"
-            printf '%s\n' "$_csa_remotedel_lines" | sed '/^$/d; s/^/      /'
-        fi
-        if [ -n "$_csa_bp_lines" ]; then
-            echo "  - unpushed feature branches (advisory only):"
-            printf '%s\n' "$_csa_bp_lines" | sed '/^$/d; s/^/      /'
-        fi
-        if [ -n "$_csa_min_lines" ]; then
-            echo "  - plugin below this repo's minimum (update before pulling; PR create/merge are blocked until then):"
-            printf '%s\n' "$_csa_min_lines" | sed '/^$/d; s/^/      /'
-        fi
-        [ -z "$_csa_hold" ] || echo "  - the scheduler holds: ${_csa_hold#\# hold: } (no card can start now)"
-        [ -z "$_csa_ready_note" ] || echo "  - $_csa_ready_note"
+        printf '%s' "$_csa_doc" | LC_ALL=C awk -v a="$_csa_a" -v b="$_csa_b" -v c="$_csa_c" -v k="$_csa_k" '
+            function rest() { if (n > 3) printf "      and %d more: %s\n", n - 3, cmd; n = 0 }
+            { t = substr($0, 1, 1) }
+            $0 == "" || t == k { next }
+            t == a || t == b { rest(); print "  - " substr($0, 2); next }
+            t == c { rest(); cmd = substr($0, 2); next }
+            ++n <= 3 { print "      " $0 }
+            END { rest() }'
     } >&2
+}
+_csa_first() { # <lines> <what prints all of them> -- at most 3 of them, then the number of the rest
+    printf '%s\n' "$1" | CSA_ALL="$2" LC_ALL=C awk 'NF && ++n <= 3 { print } END { if (n > 3) printf "and %d more: %s\n", n - 3, ENVIRON["CSA_ALL"] }'
 }
 
 # --- the owner rejected a tool call or interrupted ----------------------------
@@ -333,17 +495,22 @@ fi
 
 # An unwatched live spawn blocks regardless of pull mode.
 if [ -n "$_csa_wd_lines" ]; then
-    report_state
+    report_state refuse
+    _csa_n=0; _csa_one=""
     {
-        echo "[check-still-actionable] a background subagent is live and nobody is watching it."
-        echo "Ending the turn now means a stalled implementer is never noticed. Fix each spawn:"
+        if [ "$_csa_same" -eq 0 ]; then
+            echo "[check-still-actionable] a background subagent is live and nobody is watching it."
+            echo "Ending the turn now means a stalled implementer is never noticed. Fix each spawn:"
+        fi
         while IFS= read -r _csa_l; do
             [ -n "$_csa_l" ] || continue
+            _csa_n=$((_csa_n + 1))
             _csa_id="${_csa_l%% *}"
             case "$_csa_l" in
                 *' no-watchdog '*)
-                    echo "  - $_csa_id: no-watchdog -- arm the watchdog as a BACKGROUND command (its exit re-invokes this session):"
-                    echo "      \"$_csa_root/scripts/agent-watchdog.sh\" watch${_csa_sess:+ --session $_csa_sess}"
+                    _csa_v="no-watchdog"
+                    _csa_do="arm the watchdog as a BACKGROUND command (its exit re-invokes this session)"
+                    _csa_cmd="\"$_csa_root/scripts/agent-watchdog.sh\" watch${_csa_sess:+ --session $_csa_sess}"
                     ;;
                 *' pending-verdict='*)
                     _csa_v="${_csa_l#* pending-verdict=}"; _csa_v="${_csa_v%% *}"
@@ -353,15 +520,25 @@ if [ -n "$_csa_wd_lines" ]; then
                         worktree-gone) _csa_do="review its branch, then ack took-over" ;;
                         *) _csa_do="decide, then ack (nudged|took-over|abandoned)" ;;
                     esac
-                    echo "  - $_csa_id: pending-verdict=$_csa_v -- $_csa_do:"
-                    echo "      \"$_csa_root/scripts/agent-watchdog.sh\" ack $_csa_id <nudged|took-over|abandoned>"
+                    _csa_v="pending-verdict=$_csa_v"
+                    _csa_cmd="\"$_csa_root/scripts/agent-watchdog.sh\" ack $_csa_id <nudged|took-over|abandoned>"
                     ;;
-                *) echo "  - $_csa_l" ;;
+                *) _csa_v="${_csa_l#* }"; _csa_do="look at it"; _csa_cmd="$_csa_wd_all" ;;
             esac
+            [ "$_csa_n" -gt 1 ] || _csa_one="($_csa_id: $_csa_v). Next: $_csa_do: $_csa_cmd"
+            if [ "$_csa_same" -eq 0 ] && [ "$_csa_n" -le 3 ]; then
+                echo "  - $_csa_id: $_csa_v -- $_csa_do:"
+                echo "      $_csa_cmd"
+            fi
         done <<EOF
 $_csa_wd_lines
 EOF
-        echo "(swarm.watchdogEnforce=advise or off relaxes this.)"
+        if [ "$_csa_same" -eq 1 ]; then
+            echo "[check-still-actionable] stop refused ($_csa_since): $_csa_n background subagent(s) live and nobody is watching $_csa_one"
+        else
+            [ "$_csa_n" -le 3 ] || echo "  - and $((_csa_n - 3)) more: $_csa_wd_all"
+            echo "(swarm.watchdogEnforce=advise or off relaxes this.)"
+        fi
     } >&2
     exit 2
 fi
@@ -526,18 +703,17 @@ _csa_ready_read() {
     [ -z "$_csa_hold" ] || return 0
     _csa_ready_ids=$(printf '%s\n' "$out" | sed -n 's/^spawn \([^ ]*\).*/\1/p' | tr '\n' ' ' | sed 's/ $//')
 }
+_csa_ready_few() { # the cards that can start, as they are printed: 3 of them, then the number of the rest
+    set -f; set -- $_csa_ready_ids; set +f
+    if [ $# -gt 3 ]; then printf '%s and %d more' "$1 $2 $3" $(($# - 3)); else printf '%s' "$*"; fi
+}
 _csa_lane_work() { # the lanes and queued merges waiting on the orchestrator, one line each
-    local l c s
-    "$_csa_dir/../scripts/swarm-lane.sh" list 2>/dev/null </dev/null | while IFS= read -r l; do
-        c=$(printf '%s' "$l" | LC_ALL=C sed -n 's/.*"card":"\([^"]*\)".*/\1/p')
-        s=$(printf '%s' "$l" | LC_ALL=C sed -n 's/.*"state":"\([^"]*\)".*/\1/p')
-        case "$s" in
-            (reviewing|queued|rework|conflict|ci-wait|human-gate) [ -z "$s" ] || [ -z "$c" ] || printf 'lane %s (%s)\n' "$c" "$s" ;;
-        esac
-    done
+    "$_csa_dir/../scripts/swarm-lane.sh" list 2>/dev/null </dev/null \
+        | LC_ALL=C sed -nE 's/.*"card":"([^"]+)".*"state":"(reviewing|queued|rework|conflict|ci-wait|human-gate)".*/lane \1 (\2)/p'
     command -v devloop_bounded >/dev/null 2>&1 || . "$_csa_dir/../lib/bounded.sh"
     devloop_bounded 10 "$_csa_dir/../scripts/merge-queue.sh" status 2>/dev/null </dev/null | sed -n 's/^  \(.*\)/merge queue: \1/p'
 }
+_csa_lw_all="\"$_csa_root/scripts/swarm-lane.sh\" list; \"$_csa_root/scripts/merge-queue.sh\" status"
 has_ready=0
 if [ "$has_uncommitted" -eq 0 ] && [ "$has_advisory" -eq 0 ] && [ "$has_unpushed" -eq 0 ]; then
     _csa_ready_read
@@ -636,10 +812,10 @@ if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_unpushed
         # every reason this turn's refusals had, one item each
         _csa_left=$( {
             [ "$has_uncommitted" -eq 0 ] || echo "uncommitted work ($(printf '%s\n' "$uncommitted" | grep -c .) path(s))"
-            printf '%s\n' "$_csa_unpushed_lines"
-            [ "$has_advisory" -eq 0 ] || printf '%s\n' "$advisory_lines" | sed 's/^[[:space:]]*/advisory: /'
-            [ -z "$_csa_ready_ids" ] || echo "ready: $_csa_ready_ids"
-            printf '%s\n' "$_csa_lw"
+            _csa_first "$_csa_unpushed_lines" "\"$_csa_root/scripts/branch-push.sh\" unpushed"
+            [ "$has_advisory" -eq 0 ] || _csa_first "$advisory_lines" "the commands of probes.stillActionable" | sed 's/^[[:space:]]*/advisory: /'
+            [ -z "$_csa_ready_ids" ] || echo "ready: $(_csa_ready_few)"
+            _csa_first "$_csa_lw" "$_csa_lw_all"
         } | grep -v '^[[:space:]]*$' | grep -v '^advisory: $' | tr '\n' ';' | sed 's/;$//; s/;/; /g')
         if [ -f "$_csa_dir/../scripts/loop-telemetry.sh" ]; then
             # shellcheck source=/dev/null
@@ -667,9 +843,31 @@ if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_unpushed
     fi
 fi
 
+# A refusal the session has read: why, and the one step that comes next. The step alone stands for a rule text it has.
+_csa_next() { # [<folder of the scripts>]: without it they go by name, the report the session has read gave the paths
+    local a="${1:+\"$1/}" b="${1:+\"}"
+    if [ "$has_uncommitted" -eq 1 ]; then printf 'commit it (git status --short)'
+    elif [ "$has_unpushed" -eq 1 ]; then printf 'publish: %sbranch-push.sh%s final --worktrees' "$a" "$b"
+    elif [ "$_csa_lane_stalled" -eq 1 ]; then printf 'act on the quiet lanes: %sagent-liveness.sh%s scan' "$a" "$b"
+    elif [ -n "$_csa_hold" ] && [ -n "$_csa_lw" ]; then printf 'work what waits on you: %s' "${_csa_lw%%"$_csa_nl"*}"
+    elif [ -n "$_csa_hold" ]; then printf 'act on the advisory lines, then stop'
+    else printf 'rank and pull one, do not ask: %sclaim-card.sh%s ready' "$a" "$b"; fi
+    [ -z "$_csa_hold" ] || printf '; the scheduler holds (%s), do NOT pull a card now' "${_csa_hold#\# hold: }"
+    [ "$_csa_idle_refused" -eq 0 ] || printf '; nothing will wake this session, so do the work or start what you wait on in the background'
+}
+_csa_again() { # [<what else to say>]
+    local w=""
+    [ "$has_uncommitted" -eq 0 ] || w="uncommitted work"
+    [ "$has_unpushed" -eq 0 ] || w="${w:+$w, }unpushed commits"
+    [ "$has_advisory" -eq 0 ] || w="${w:+$w, }advisory lines"
+    [ -z "$_csa_ready_ids" ] || w="${w:+$w, }ready $(_csa_ready_few)"
+    echo "[check-still-actionable] pull-mode is ON, stop refused ($_csa_since): $w. Next: $(_csa_next)${1:-}." >&2
+}
+
 # pull-mode=on: block the stop when there's something actionable.
 if { [ "$has_uncommitted" -eq 1 ] || [ "$has_unpushed" -eq 1 ]; } && [ "$_csa_at_cap" -eq 1 ]; then
-    report_state
+    report_state refuse
+    if [ "$_csa_same" -eq 1 ]; then _csa_again ", then stop; at the concurrency cap, do NOT start another card"; exit 2; fi
     {
         echo "[check-still-actionable] pull-mode is ON, at the concurrency cap ($_csa_live_n live spawn(s) >= probes.apiThrottleCap=$_csa_cap) with uncommitted or unpushed work."
         echo "Do NOT start another card: commit the uncommitted work above (a WIP commit is fine) and publish the branches listed (branch-push.sh final --worktrees), then stop."
@@ -678,25 +876,30 @@ if { [ "$has_uncommitted" -eq 1 ] || [ "$has_unpushed" -eq 1 ]; } && [ "$_csa_at
 fi
 if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_ready" -eq 1 ]; then
     _csa_ready_read
-    report_state
+    [ -z "$_csa_hold" ] || _csa_lw=$(_csa_lane_work)
+    if [ -n "$_csa_hold" ]; then report_state refuse; else report_state rules; fi
+    if [ "$_csa_same" -eq 1 ] && { [ -n "$_csa_hold" ] || [ "$_csa_rules" -eq 0 ]; }; then _csa_again; exit 2; fi
     {
         echo "[check-still-actionable] pull-mode is ON and there is still actionable work."
-        [ -z "$_csa_ready_ids" ] || echo "Ready to start now (swarm-scheduler.sh next): $_csa_ready_ids"
+        [ -z "$_csa_ready_ids" ] || echo "Ready to start now (swarm-scheduler.sh next): $(_csa_ready_few)"
         if [ "$_csa_idle_refused" -eq 1 ]; then
             echo "This idle re-stop is refused: nothing will wake this session (no live spawn of it, no background task"
             echo "it started that is still running, no live declared wait). Do the work, or start what you wait on in the background."
         fi
     } >&2
     if [ -n "$_csa_hold" ]; then
-        _csa_lw=$(_csa_lane_work)
         {
             echo "The scheduler holds (${_csa_hold#\# hold: }): do NOT pull a card now. Work what waits on the orchestrator instead:"
-            if [ -n "$_csa_lw" ]; then printf '%s\n' "$_csa_lw" | sed 's/^/  - /'
+            if [ -n "$_csa_lw" ]; then _csa_first "$_csa_lw" "$_csa_lw_all" | sed 's/^/  - /'
             else echo "  - nothing listed: finish the work above (commit, publish), then stop."; fi
             if [ "$has_unpushed" -eq 1 ]; then
                 echo "  - publish the unpushed branches listed above: \"$_csa_root/scripts/branch-push.sh\" final --worktrees"
             fi
         } >&2
+        exit 2
+    fi
+    if [ "$_csa_rules" -eq 0 ]; then
+        echo "Next: $(_csa_next "$_csa_root/scripts")." >&2
         exit 2
     fi
     {
@@ -725,7 +928,8 @@ if [ "$has_uncommitted" -eq 1 ] || [ "$has_advisory" -eq 1 ] || [ "$has_ready" -
     exit 2
 fi
 if [ "$has_unpushed" -eq 1 ]; then
-    report_state
+    report_state refuse
+    if [ "$_csa_same" -eq 1 ]; then _csa_again; exit 2; fi
     {
         echo "[check-still-actionable] pull-mode is ON and branch(es) hold commits that are not on the remote (listed above)."
         echo "Work that exists only on this disk is lost with it. Publish it, then stop:"

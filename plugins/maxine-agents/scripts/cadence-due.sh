@@ -78,7 +78,7 @@ _cd_git_common() {
 # defaults.json's "cadence" object are the two contracts). Registering
 # nothing here is a hard failure of both guards, by design.
 # devloop-config-key: cadence.groom.merges cadence.groom.maxAgeHours cadence.groom.loc
-# devloop-config-key: cadence.archReview.merges cadence.archReview.maxAgeHours cadence.archReview.loc
+# devloop-config-key: cadence.archReview.merges cadence.archReview.maxAgeHours cadence.archReview.loc cadence.archReview.exclude
 # devloop-config-key: cadence.harvest.merges cadence.harvest.maxAgeHours cadence.harvest.loc
 # devloop-config-key: cadence.groom.mode cadence.archReview.mode cadence.harvest.mode cadence.drift.mode
 _cd_knob() {
@@ -354,6 +354,51 @@ _cd_record_one() {
     return 0
 }
 
+# _cd_exclude -- cadence.archReview.exclude, one glob per line; rc 1 when it is not a list of strings or the repo's
+# config does not parse (the resolver then answers with the default, an empty list).
+_cd_exclude() {
+    local raw rc=0
+    raw=$(devloop_config cadence.archReview.exclude 2>/dev/null) || raw=""
+    case "$(printf '%s' "$raw" | sed 's/"[^"]*"//g' | tr -d ' ,\t\r\n')" in '[]') ;; *) return 1 ;; esac
+    raw=$(printf '%s' "$raw" | grep -o '"[^"]*"' | sed 's/^"//; s/"$//')
+    if [ -z "$raw" ] && _devloop_slurp_repo_config 2>/dev/null; then
+        _devloop_getpath "$_MAXINE_AGENTS_CFG_JSON" cadence.archReview.exclude >/dev/null 2>&1 || rc=$?
+        [ -n "$_MAXINE_AGENTS_CFG_JSON" ] && [ "$rc" -le 1 ] || return 1
+    fi
+    printf '%s' "$raw"
+}
+
+# _cd_left_out <path> <glob>... -- rc 0 when a glob matches the whole path; `*` crosses `/`, as in gate.docOnlyGlobs.
+_cd_left_out() {
+    local path="$1" g
+    shift
+    for g in "$@"; do
+        # shellcheck disable=SC2254 # $g is a glob by design
+        case "$path" in ($g) return 0 ;; esac
+    done
+    return 1
+}
+
+# _cd_split_lines <sha> <globs> -- "<counted> <left out>": the lines added and removed since <sha>, by path. A rename
+# is a removal at the old path and an addition at the new one, each judged by its own path; a binary file counts as 0.
+_cd_split_lines() {
+    git -C "$repo" diff --numstat -z --no-renames "$1..$merge_ref" 2>/dev/null | {
+        local tab rec add del path counted=0 left=0 IFS=$'\n'
+        tab=$(printf '\t')
+        # split once, not for each path; without -f a glob would turn into the files of the current directory
+        set -f
+        # shellcheck disable=SC2086 # one word per line by design
+        set -- $2
+        while IFS= read -r -d '' rec; do
+            add="${rec%%"$tab"*}"; path="${rec#*"$tab"}"
+            del="${path%%"$tab"*}"; path="${path#*"$tab"}"
+            [ "$add" != "-" ] || continue
+            if _cd_left_out "$path" "$@"; then left=$((left + add + del)); else counted=$((counted + add + del)); fi
+        done
+        printf '%s %s' "$counted" "$left"
+    }
+}
+
 # _cd_check_one <name> <merges-knob> <age-knob> <loc-knob>
 # Prints the verdict line; rc 0 = due, rc 1 = not due.
 _cd_check_one() {
@@ -417,13 +462,23 @@ _cd_check_one() {
 
     if [ "$k_loc" -gt 0 ] && [ -n "$marker_sha" ] \
         && git -C "$repo" rev-parse --verify -q "${marker_sha}^{commit}" >/dev/null 2>&1; then
-        local shortstat ins del loc
-        shortstat=$(git -C "$repo" diff --shortstat "${marker_sha}..${merge_ref}" 2>/dev/null)
-        ins=$(printf '%s' "$shortstat" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) insertion.*/\1/p')
-        del=$(printf '%s' "$shortstat" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) deletion.*/\1/p')
-        loc=$(( ${ins:-0} + ${del:-0} ))
+        local shortstat ins del loc globs="" left=""
+        if [ "$n" = "archReview" ]; then
+            globs=$(_cd_exclude) \
+                || echo "cadence-due.sh: cadence.archReview.exclude cannot be read as a list of globs -- every changed line counts" >&2
+        fi
+        if [ -n "$globs" ]; then
+            loc=$(_cd_split_lines "$marker_sha" "$globs")
+            left=", ${loc#* } lines left out by cadence.archReview.exclude"
+            loc=${loc% *}
+        else
+            shortstat=$(git -C "$repo" diff --shortstat "${marker_sha}..${merge_ref}" 2>/dev/null)
+            ins=$(printf '%s' "$shortstat" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) insertion.*/\1/p')
+            del=$(printf '%s' "$shortstat" | sed -n 's/.*[^0-9]\([0-9][0-9]*\) deletion.*/\1/p')
+            loc=$(( ${ins:-0} + ${del:-0} ))
+        fi
         if [ "$loc" -ge "$k_loc" ]; then
-            echo "due: $n -- $loc changed lines since last run (>= loc cadence $k_loc) [$src]"
+            echo "due: $n -- $loc changed lines since last run (>= loc cadence $k_loc)$left [$src]"
             return 0
         fi
     fi

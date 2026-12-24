@@ -166,6 +166,14 @@ fx_rewrite() { # drop the secret from main's tip commit and force-push it
     git -C "$X" push -q --force origin main; git -C "$W" fetch -q origin
 }
 
+# next_line <row> <head> <output>: a refusal after a rewrite prints the passes that the change needs, which adds src/secret.txt again
+# (tier H), and the write line with the head and the rewritten branch as its base (LOOP709)
+next_line() {
+    has "$1 ...and naming the passes the change needs" "is tier H and needs the passes correctness,security,spec" "$3"
+    has "$1 ...with the write line against the rewritten branch" \
+        "write --head $2 --base $(git -C "$W" rev-parse origin/main) --pass correctness=REPORT-correctness --pass security=REPORT-security --pass spec=REPORT-spec" "$3"
+}
+
 # S1 (security B1, correctness I2): diff.relative + a cwd below the root, and a
 # gitlink hidden by diff.ignoreSubmodules / an untracked .gitmodules, cannot
 # smuggle unreviewed paths past the patch comparison
@@ -203,6 +211,7 @@ git -C "$W" diff --name-only origin/main "$S3H" | grep -q secret.txt && report "
 out=$(cd "$W" && "$rs" amend --rebased --from "$FOLD" --head "$S3H" 2>&1); rc=$?
 rc_is "S3 plain --rebased refuses when the recorded fork point moved" "$rc" 2
 has "S3 says the fork point moved" "fork point moved" "$out"
+next_line "S3" "$S3H" "$out"
 
 # S4 (correctness B1): a rework that merged main moves the recorded fork, so
 # an --old-base naming the first review's fork no longer carries base commits
@@ -234,6 +243,7 @@ S6H1=$(git -C "$W" rev-parse HEAD)
 out=$(cd "$W" && "$rs" amend --from "$FOLD" --head "$S6H1" --accepted "correctness:I1: fixed in $(printf '%s' "$S6H1" | cut -c1-7)" 2>&1); rc=$?
 rc_is "S6 a rework amend after a rewrite is refused" "$rc" 2
 has "S6 ...naming the rewrite" "rewritten under the stamp" "$out"
+next_line "S6" "$S6H1" "$out"
 git -C "$W" checkout -q -B s6naive "$FOLD"; git -C "$W" rebase -q origin/main >/dev/null 2>&1
 out=$(cd "$W" && "$rs" amend --rebased --from "$FOLD" --head "$(git -C "$W" rev-parse HEAD)" 2>&1); rc=$?
 rc_is "S6 a naive rebase that replays the purged commit is refused" "$rc" 2

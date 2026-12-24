@@ -1,16 +1,16 @@
 #!/bin/bash
-# scripts/merge-gate.sh <head-sha> -- run the full local merge gate on EXACTLY one commit and stamp it. The ONLY
-# writer of the merge-<sha>.json stamp that hooks/guard-risk-tier.sh's merge-gate leg requires; no hook parses a
-# shell command line to decide what was tested. <head-sha> must be a hex sha that resolves to a commit (else exit
-# 64). The gate command is gate.merge, else gate.test, read from the LOCAL default branch's COMMITTED config
-# (lib/committed-config.sh; never the working tree, so a PR cannot swap in an easier gate; the newer of the local
-# branch and <remote>/<default>); none, or an unreadable committed config/defaults.json -> exit 64. A temporary
-# DETACHED worktree is created at <head-sha> and the command runs there with `sh -c`, stdin </dev/null and the
-# _MAXINE_AGENTS_* config cache scrubbed, so the caller's cwd or a dirty main checkout cannot matter. First the
-# On exit 0 it writes <main>/.claude/.pr-checks/merge-<sha>.json {sha,suite,timestamp,via,config} and prunes stamps
-# older than 7 days; a stamp for exactly <sha> whose `config` fingerprint matches is reused without a re-run. The
-# worktree is removed on every exit path. Exit: the gate's own, except 64 is reserved for usage/config errors (a
-# gate that itself exits 64 is reported as 1). Time box: MERGE_GATE_TIMEOUT seconds (default 3600). bash 3.2 safe.
+# scripts/merge-gate.sh <head-sha> -- run the full local merge gate on EXACTLY one commit and stamp it. The ONLY writer
+# of the merge-<sha>.json stamp that hooks/guard-risk-tier.sh's merge-gate leg requires; no hook parses a shell command
+# line to decide what was tested. <head-sha> must be a hex sha that resolves to a commit (else exit 64). The gate
+# command is gate.merge, else gate.test, read from the LOCAL default branch's COMMITTED config (lib/committed-config.sh;
+# never the working tree, so a PR cannot swap in an easier gate; the newer of the local branch and <remote>/<default>);
+# none, or an unreadable committed config/defaults.json -> exit 64. A temporary DETACHED worktree is created at
+# <head-sha> (and removed on every exit path) and the command runs there with `sh -c`, stdin </dev/null and the
+# _MAXINE_AGENTS_* config cache scrubbed, so the caller's cwd or a dirty main checkout cannot matter. On exit 0 it
+# writes <main>/.claude/.pr-checks/merge-<sha>.json {sha,suite,timestamp,via,config} and prunes stamps older than 7
+# days; a stamp for exactly <sha> whose `config` fingerprint matches is reused, any other of <sha> is removed before the
+# run, and one of a commit with the same files may be taken over (merge.reuseSameTree, below). Exit: the gate's own (a
+# 64 of its own is reported as 1); 64 is a usage/config error. Time box: MERGE_GATE_TIMEOUT seconds (default 3600).
 set -uo pipefail
 
 _mg_dir=$(cd "$(dirname "$0")" && pwd)
@@ -73,14 +73,32 @@ main_root=$(cd "$gc" 2>/dev/null && cd .. && pwd) || die "cannot resolve the mai
 # config and defaults they were read from. A stamp for exactly this head written under exactly this fingerprint
 # means this gate already passed on this tree, so it is reused instead of run again (a merge queue re-entering
 # after a CI wait). Anything else -- another sha, another config, a legacy stamp without the field -- runs the gate.
-cfg_fp=$(printf 'suite=%s\nfast=%s\nconfig=%s\ndefaults=%s\n' "$suite" "$fast_list" "${_DL_COMMITTED_JSON:-}" "${_DL_COMMITTED_DEFAULTS:-}" \
-    | git hash-object --stdin 2>/dev/null) || cfg_fp=""
+cfg_fp=$(devloop_gate_fingerprint "$suite" "$fast_raw") || cfg_fp=""
 stamp_file="$main_root/.claude/.pr-checks/merge-$full.json"
 if [ -n "$cfg_fp" ] && [ -f "$stamp_file" ] \
     && grep -q "\"sha\":\"$full\"" "$stamp_file" 2>/dev/null \
     && grep -q "\"config\":\"$cfg_fp\"" "$stamp_file" 2>/dev/null; then
     echo "merge-gate: PASSED -- reused the stamp for ${full:0:7} (same head, same committed config); the gate was not run again"
     exit 0
+fi
+# an older stamp that this run does not reuse must not outlive a red run: the merge guard would accept the head on it
+rm -f "$stamp_file" || die "cannot remove the older stamp of ${full:0:7} ($stamp_file)" # GUARD:st-withdraw
+
+# a head with the files of a commit the full gate passed on may take that commit's stamp over (merge.reuseSameTree, off
+# by default; the conditions are devloop_same_tree_gap's, lib/doc-only.sh). `sha` in a stamp is always the commit the
+# suite ran on, so a stamp taken over is not reused above and is no source here. The default branch is judged as the
+# caller last fetched it: this script needs no network, and the merge guard fetches and proves all of it again.
+gated=""; gap=""
+if [ -n "$cfg_fp" ] && [ "$(devloop_committed_config_strict merge.reuseSameTree false)" = "true" ]; then
+    tree=$(_dl_st_git rev-parse --verify -q "$full^{tree}") || tree=none
+    while IFS= read -r _st; do
+        _p=${_st##*/merge-}; _p=${_p%.json}
+        [ "$_p" != "$full" ] && grep -q "\"sha\":\"$_p\"" "$_st" 2>/dev/null || continue
+        [ "$(_dl_st_git rev-parse --verify -q "$_p^{tree}")" = "$tree" ] || continue
+        if gap=$(devloop_same_tree_gap "$full" "$_p" "${stamp_file%/*}"); then gated="$_p"; break; fi
+        gap="${full:0:7} has the files of ${_p:0:7}, but the stamp is not taken over: $gap"
+    done <<< "$(grep -l "\"config\":\"$cfg_fp\"" "${stamp_file%/*}"/merge-*.json 2>/dev/null)"
+    [ -n "$gated" ] || [ -z "$gap" ] || echo "merge-gate: $gap; the gate runs"
 fi
 
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/devloop-merge-gate.XXXXXX") || die "mktemp failed"
@@ -119,9 +137,12 @@ while IFS= read -r _fc; do
     fi
 done <<< "$fast_list"
 
-echo "merge-gate: running '$suite' at ${full:0:7} in a clean detached worktree"
-devloop_scrubbed_run "$wt" "${MERGE_GATE_TIMEOUT:-3600}" "$suite"
-rc=$?
+rc=0
+if [ -z "$gated" ]; then
+    echo "merge-gate: running '$suite' at ${full:0:7} in a clean detached worktree"
+    devloop_scrubbed_run "$wt" "${MERGE_GATE_TIMEOUT:-3600}" "$suite"
+    rc=$?
+fi
 if [ "$rc" -ne 0 ]; then
     echo "merge-gate: FAILED (exit $rc) -- no stamp written for ${full:0:7}" >&2
     [ "$rc" -eq 64 ] && rc=1
@@ -130,8 +151,12 @@ fi
 
 mkdir -p "$main_root/.claude/.pr-checks" || die "cannot create the stamp directory"
 printf '{"sha":"%s","suite":"%s","timestamp":"%s","via":"merge-gate.sh","config":"%s"}\n' \
-    "$full" "$(printf '%s' "$suite" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g')" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$cfg_fp" \
+    "${gated:-$full}" "$(printf '%s' "$suite" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g')" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$cfg_fp" \
     > "$stamp_file"
+if [ -n "$gated" ]; then
+    echo "merge-gate: PASSED -- ${full:0:7} takes over the stamp of ${gated:0:7}: the same files, on which '$suite' passed; it was not run again"
+    exit 0
+fi
 find "$main_root/.claude/.pr-checks" -name 'merge-*.json' -mtime +7 -exec rm -f {} \; 2>/dev/null || true
 echo "merge-gate: PASSED -- stamped ${full:0:7}"
 exit 0

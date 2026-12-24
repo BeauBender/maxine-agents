@@ -207,6 +207,100 @@ out=$(cd "$work" && "$cadence" check loc-case --merge-cadence 0 --max-age-hours 
 check_rc "60 changed lines < 500: not due" 1 "$rc"
 
 # =============================================================================
+# 4b. cadence.archReview.exclude: the lines of matching paths do not count.
+# =============================================================================
+ex="$tmp/ex"
+git init -q -b main "$ex"
+git -C "$ex" config user.email test@example.com
+git -C "$ex" config user.name "Cadence Test"
+mkdir -p "$ex/.claude" "$ex/src" "$ex/tests/deep"
+ex_lines() { awk -v n="$1" -v t="$2" 'BEGIN { for (i = 1; i <= n; i++) print t, i }'; }
+ex_commit() { git -C "$ex" add -A . && git -C "$ex" commit -q -m "$1"; }
+ex_lines 10 a > "$ex/src/a.sh"; ex_lines 10 t > "$ex/tests/deep/t.sh"
+ex_commit seed
+ex_script="$cadence"
+# ex_check <list as JSON, or - for none> <loc limit> -- the verdict of archReview on its changed lines, stderr included
+ex_check() {
+    ( cd "$ex" || exit 9
+      [ "$1" = "-" ] || { MAXINE_AGENTS_CADENCE_ARCHREVIEW_EXCLUDE="$1"; export MAXINE_AGENTS_CADENCE_ARCHREVIEW_EXCLUDE; }
+      "$ex_script" check archReview --merge-cadence 0 --max-age-hours 0 --loc-cadence "$2" 2>&1 )
+}
+ex_record() { (cd "$ex" && "$cadence" record archReview) >/dev/null 2>&1; }
+ex_eq() { [ "$2" = "$3" ] && report "$1" 0 || report "$1 (expected [$3], got [$2])" 1; }
+ex_due() { printf 'due: archReview -- %s changed lines since last run (>= loc cadence %s)%s [cache]' "$1" "$2" "$3"; }
+ex_left() { printf ', %s lines left out by cadence.archReview.exclude' "$1"; }
+
+ex_record
+ex_lines 14 a > "$ex/src/a.sh"; ex_lines 3 t > "$ex/tests/deep/t.sh"; ex_lines 20 d > "$ex/README.md"
+printf 'x\000y\n' > "$ex/src/pic.bin"
+ex_commit "4 code lines added, 7 test lines removed, 20 lines of text, one binary file"
+ex_eq "no list: every changed line counts and the line reads as before" "$(ex_check - 5)" "$(ex_due 31 5 "")"
+ex_eq "an empty list: the same line" "$(ex_check '[]' 5)" "$(ex_due 31 5 "")"
+ex_eq "a list: only the other paths count, additions and removals alike, a binary file as 0, and the line names both numbers" \
+    "$(ex_check '["tests/*", "*.md"]' 4)" "$(ex_due 4 4 "$(ex_left 27)")"
+out=$(ex_check '["tests/*", "*.md"]' 5); rc=$?
+check_rc "a list: 4 counted lines are under a limit of 5" 1 "$rc"
+ex_eq "a glob names whole paths, as in the plugin's other lists: a bare folder name matches nothing" \
+    "$(ex_check '["tests"]' 5)" "$(ex_due 31 5 "$(ex_left 0)")"
+ex_eq "a space in a glob does not make two of it" "$(ex_check '["x src/*"]' 5)" "$(ex_due 31 5 "$(ex_left 0)")"
+
+# The mutant: a glob that matches nothing at all counts the tests and the text again.
+mkdir -p "$tmp/m-ex"; cp -R "$plugin_root/scripts" "$tmp/m-ex/scripts"; ln -s "$plugin_root/lib" "$tmp/m-ex/lib"
+sed 's/case "\$path" in (\$g) return 0 ;; esac/:/' "$cadence" > "$tmp/m-ex/scripts/cadence-due.sh"
+cmp -s "$cadence" "$tmp/m-ex/scripts/cadence-due.sh" && report "mutant no exclusion: the edit changed nothing" 1
+ex_script="$tmp/m-ex/scripts/cadence-due.sh"
+ex_eq "mutant no exclusion: the 27 lines left out count again" "$(ex_check '["tests/*", "*.md"]' 5)" "$(ex_due 31 5 "$(ex_left 0)")"
+ex_script="$cadence"
+
+# A rename is a removal at the old path and an addition at the new one, each judged by its own path.
+ex_record
+git -C "$ex" mv src/a.sh tests/a.sh; ex_commit "14 lines from a counted path to an excluded one"
+ex_eq "renamed out of the counted paths: the removal counts, the addition is left out" \
+    "$(ex_check '["tests/*"]' 1)" "$(ex_due 14 1 "$(ex_left 14)")"
+ex_record
+git -C "$ex" mv tests/a.sh src/a.sh; ex_commit "and back"
+ex_eq "renamed into the counted paths: the addition counts, the removal is left out" \
+    "$(ex_check '["tests/*"]' 1)" "$(ex_due 14 1 "$(ex_left 14)")"
+
+# Names that git would quote, or that hold the separators, are matched as they are. The index takes names that a
+# file system may refuse.
+ex_record
+ex_blob=$(ex_lines 5 z | git -C "$ex" hash-object -w --stdin)
+for ex_n in "tests/tab	x" "tests/new
+line" "tests/\303\251" "tests/\377x" "src/new
+tests/line"; do
+    case "$ex_n" in *\\*) ex_n=$(printf "$ex_n") ;; esac
+    printf '100644 %s\t%s\000' "$ex_blob" "$ex_n" | git -C "$ex" update-index -z --add --index-info
+done
+git -C "$ex" commit -q -m "five odd names"
+ex_eq "a tab, a line break or a byte outside ASCII in a name does not hide it from the list" \
+    "$(ex_check '["tests/*"]' 1)" "$(ex_due 5 1 "$(ex_left 20)")"
+
+# A list that cannot be read: everything counts, and one line says so. With jq and with the plugin's own reader.
+ex_said="cadence-due.sh: cadence.archReview.exclude cannot be read as a list of globs -- every changed line counts"
+for ex_jq in 1 0; do
+    for ex_cfg in '{"cadence":{"archReview":{"exclude":"tests/*"}}}' '{"cadence":{"archReview":{"exclude":{"a":"tests/*"}}}}' \
+        '{"cadence":{"archReview":{"exclude":["tests/*",1]}}}' '{"cadence":{"archReview":{"exclude":"\"tests/*\""}}}' \
+        '{"cadence":{"archReview":{"exclude":["tests/*"'; do
+        printf '%s' "$ex_cfg" > "$ex/.claude/maxine-agents.json"
+        out=$(_MAXINE_AGENTS_HAS_JQ=$ex_jq ex_check - 1)
+        ex_eq "a list that cannot be read counts everything and says so (jq=$ex_jq): $ex_cfg" "$out" "$ex_said
+$(ex_due 25 1 "")"
+    done
+    for ex_cfg in '["tests/*"]' '"[\"tests/*\"]"'; do
+        printf '{"cadence":{"archReview":{"exclude":%s}}}' "$ex_cfg" > "$ex/.claude/maxine-agents.json"
+        out=$(_MAXINE_AGENTS_HAS_JQ=$ex_jq ex_check - 1)
+        ex_eq "the list in the config file is used, also from a string that holds one (jq=$ex_jq): $ex_cfg" "$out" "$(ex_due 5 1 "$(ex_left 20)")"
+    done
+    for ex_cfg in '""' '"[]"'; do
+        printf '{"cadence":{"archReview":{"exclude":%s}}}' "$ex_cfg" > "$ex/.claude/maxine-agents.json"
+        out=$(_MAXINE_AGENTS_HAS_JQ=$ex_jq ex_check - 1)
+        ex_eq "an empty string and a string that holds an empty list are an empty list (jq=$ex_jq): $ex_cfg" "$out" "$(ex_due 25 1 "")"
+    done
+done
+rm -f "$ex/.claude/maxine-agents.json"
+
+# =============================================================================
 # 5. All legs 0 = cadence OFF, marker or not.
 # =============================================================================
 out=$(cd "$work" && "$cadence" check never-recorded --merge-cadence 0 --max-age-hours 0 --loc-cadence 0); rc=$?

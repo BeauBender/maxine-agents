@@ -30,6 +30,12 @@ cd "$repo_root" || exit 1
 want=0.11.0
 version_of() { "$1" --version 2>/dev/null | sed -n 's/^version: //p'; }
 
+# a time box sends its group a second TERM, which would kill the rm: ignored here, it is ignored in the rm too
+remove_tmp() {
+    trap '' TERM INT HUP
+    rm -rf "${tmp:?}"
+}
+
 # fetch_shellcheck -- prints the path of the cached binary, fetching it first when the cache has none that
 # reports $want. The install lands in a temporary folder beside it and a rename puts it in place, so neither a
 # fetch that is cut off nor two runs at once leave a partial binary there. pip refuses a file whose checksum is
@@ -42,7 +48,7 @@ fetch_shellcheck() {
     if [ "$(version_of "$bin")" != "$want" ]; then
         mkdir -p "$dir" || return 1
         tmp=$(mktemp -d "$dir/tmp.XXXXXX") || return 1
-        trap 'rm -rf "${tmp:?}"' EXIT
+        trap remove_tmp EXIT
         # sha256 of the wheels for macOS arm64, macOS x86_64 and manylinux x86_64
         printf 'shellcheck-py==%s.1 --hash=sha256:%s --hash=sha256:%s --hash=sha256:%s\n' "$want" \
             6b88d0a244c82ed07e06a53e444da841f69330ca59ae15d4a66c391655dae7a0 \

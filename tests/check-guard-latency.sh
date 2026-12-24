@@ -159,13 +159,15 @@ PY
 # the 1 MB payload through pipes and argv, fork/exec) grew with the host load too: user+sys measured 0.9-5 s
 # across loads 9-120 while user stayed well inside each budget. A quadratic detector or parse -- the
 # regression these rows guard; it took minutes on these payloads -- is user time and still blows the
-# budget. The perl watcher kills the hook at 300 s wall (rc 137); the label shows user+sys.
+# budget. The perl watcher kills a hung hook (rc 137) at 1200 s wall: the longest row
+# takes about 85 s of CPU, five times that on 8 cores at a load of 40. A limit of 320 s CPU on each process,
+# above the largest budget, ends a slow hook before that.
 under_cpu() { perl -e 'exit($ARGV[0] < $ARGV[1] ? 0 : 1)' "$ucpu" "$1"; }   # under_cpu <secs>
 timed_guard() { # timed_guard <command-file> <dir> [env...] -- the payload is built first, so only the hook is timed
     local f="$1" d="$2"; shift 2
     python3 -c 'import json,sys; sys.stdout.write(json.dumps({"tool_input": {"command": open(sys.argv[1]).read()}, "cwd": sys.argv[2]}))' "$f" "$d" > "$tmp/payload.json"
     # the hook process's own cwd is GRT_PROC_CWD, if set
-    cpu=$(cd "${GRT_PROC_CWD:-$d}" && perl -e 'my ($in, $of) = splice(@ARGV, 0, 2); my $pid = fork(); defined $pid or exit 125; if (!$pid) { open(STDIN, "<", $in) or exit 125; open(STDOUT, ">", $of) or exit 125; open(STDERR, ">&", \*STDOUT) or exit 125; exec { $ARGV[0] } @ARGV; exit 127 } local $SIG{ALRM} = sub { kill 9, $pid }; alarm 300; waitpid($pid, 0); my $st = $?; alarm 0; my @t = times; printf "%.2f %.2f %d", $t[2], $t[3], ($st & 127) ? 128 + ($st & 127) : $st >> 8' "$tmp/payload.json" "$tmp/guard.out" env "$@" /bin/bash "$grt")
+    cpu=$(cd "${GRT_PROC_CWD:-$d}" && ulimit -t 320 && perl -e 'my ($in, $of) = splice(@ARGV, 0, 2); my $pid = fork(); defined $pid or exit 125; if (!$pid) { open(STDIN, "<", $in) or exit 125; open(STDOUT, ">", $of) or exit 125; open(STDERR, ">&", \*STDOUT) or exit 125; exec { $ARGV[0] } @ARGV; exit 127 } local $SIG{ALRM} = sub { kill 9, $pid }; alarm 1200; waitpid($pid, 0); my $st = $?; alarm 0; my @t = times; printf "%.2f %.2f %d", $t[2], $t[3], ($st & 127) ? 128 + ($st & 127) : $st >> 8' "$tmp/payload.json" "$tmp/guard.out" env "$@" /bin/bash "$grt")
     rc=${cpu##* }; ucpu=${cpu%% *}; cpu="user ${ucpu}s sys $(printf '%s' "$cpu" | cut -d' ' -f2)s"; out=$(cat "$tmp/guard.out")
 }
 for c in bash-heredoc long-arg dense; do
@@ -333,8 +335,8 @@ else
 fi
 # shellcheck disable=SC2086
 timed_guard "$tmp/mid-merge.cmd" "$work" $legs
-{ [ "$rc" -eq 2 ] && ! has_text "$out" "may spell a merge"; }
-r=$?; report "guard: a $(wc -c < "$tmp/mid-merge.cmd" | tr -d ' ')-byte merge, under the limit, is scanned and gated as before (rc $rc; ${out:0:110})" $r
+{ [ "$rc" -eq 2 ] && ! has_text "$out" "may spell a merge" && under_cpu 300; }
+r=$?; report "guard: a $(wc -c < "$tmp/mid-merge.cmd" | tr -d ' ')-byte merge, under the limit, is scanned and gated as before (cpu: $cpu; rc $rc; ${out:0:110})" $r
 for c in m-quoted m-backslash m-bsnl m-ansi; do
     # shellcheck disable=SC2086
     out=$(guard "$tmp/$c.cmd" $legs); rc=$?

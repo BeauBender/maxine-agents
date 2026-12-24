@@ -1,7 +1,7 @@
 #!/bin/bash
 # scripts/kanban.sh -- path-scoped kanban state driver. Every subcommand commits ONLY kanban paths (files mode) or mutates
 # ONLY the mirror Issue (issues mode): staging, moving or promoting a card never touches or waits on in-flight code.
-#   kanban.sh stage <card-file> [backlog|staged] | stage-batch <path>... | move <id> <state> | gate-clear <id> |
+#   kanban.sh stage <card-file> [backlog|staged] | stage-batch <path>... | move <id> <state> [--adopt] | gate-clear <id> |
 #   gate-status <id> | show <id> | init | audit       (each takes [--source=files|issues|refs])
 # States: backlog | staged | in-progress | review | done. `init` (from scripts/init-generate.sh) bootstraps the kanban PLANE
 # idempotently: issues mode creates the label vocabulary (docs/kanban-schema.md); files mode creates the five state dirs under
@@ -286,18 +286,24 @@ stage-batch)
     ;;
 move)
     id="${2:-}"
-    state=""
+    state=""; adopt=""
     source_arg=$(_extract_source "${@:3}")
     for a in "${@:3}"; do
         case "$a" in
             --source=*) ;;
+            --adopt) adopt="$a" ;;
             *) state="$a" ;;
         esac
     done
-    [ -n "$id" ] && [ -n "$state" ] || die "move <id> <state> (states: $VALID_STATES) [--source=files|issues|refs]"
+    [ -n "$id" ] && [ -n "$state" ] || die "move <id> <state> (states: $VALID_STATES) [--source=files|issues|refs] [--adopt]"
     _valid_state "$state" || die "invalid state '$state' (want: $VALID_STATES)"
     source_mode=$(_kanban_effective_source "$source_arg") \
         || die "move: invalid source '${source_arg:-$KANBAN_SOURCE}' (want --source=files|issues|refs, or set KANBAN_SOURCE)"
+    if [ "$state" = in-progress ]; then
+        # work starts here, so never on a card another session holds; the exit is guard's (19 another session's, 14 cannot tell)
+        (cd "$root" && "$_kanban_sh_dir/claim-card.sh" guard "$id" ${adopt:+"$adopt"}) \
+            || { rc=$?; echo "kanban: $id was not moved" >&2; exit "$rc"; }
+    fi
     if [ "$source_mode" = issues ]; then
         # gh mutation ONLY -- state:* label + open/closed, no body rewrite.
         # Deliberately does NOT require a local kanban/ file to exist.
@@ -472,6 +478,6 @@ audit)
     esac
     ;;
 *)
-    die "usage: kanban.sh {stage <card-file> [backlog|staged] | stage-batch <path>... | move <id> <state> | gate-clear <id> | gate-status <id> | show <id> | init | audit} [--source=files|issues|refs]; exit 3 = this repo has not opted in (a write verb without .claude/maxine-agents.json)"
+    die "usage: kanban.sh {stage <card-file> [backlog|staged] | stage-batch <path>... | move <id> <state> [--adopt] | gate-clear <id> | gate-status <id> | show <id> | init | audit} [--source=files|issues|refs]; exit 3 = this repo has not opted in (a write verb without .claude/maxine-agents.json)"
     ;;
 esac

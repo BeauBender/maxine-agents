@@ -101,6 +101,14 @@ near zero defeated the cost goal. Decomposition template, privileged-tool
 cards and cross-repo implementers: `${CLAUDE_PLUGIN_ROOT}/docs/orchestrate/routing.md`.
 
 ### 4. Spawn the implementer(s)
+First ask whose card it is: `"${CLAUDE_PLUGIN_ROOT}/scripts/claim-card.sh" guard <ID>`, with the branch as a second
+argument when you resume one. Exit 0 prints nothing: go on. On `19` (its message names the other session that holds the
+card, or somebody else's commit at the head of the branch) or `14` (it cannot be read) start nothing. `kanban.sh move
+<ID> in-progress` (about the branch only for a lane that is in the journal) and `merge-queue.sh add` ask the same and stop
+with the same codes. To carry on the work of a session that is gone, first keep its commit: fetch it, bring it into the
+local branch (fast-forward or rebase) and ask again. `--adopt` takes any of the three steps on and records it: past that
+session's claim, or WITHOUT its commit, which the queue then replaces by the local branch.
+
 Before spawning, write the expected branch to the batch branch-guard sentinel so `guard-commit-branch.sh` catches an
 implementer that operates in the main checkout (remove it after consolidation in step 6):
 ```bash

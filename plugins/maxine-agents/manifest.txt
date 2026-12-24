@@ -60,6 +60,7 @@ lib/home-dir.sh
 lib/gh-pr-rest.sh
 scripts/pr-read.sh
 scripts/pr-progress.sh:x
+scripts/pr-advice.sh:x
 scripts/kanban-issues-lib.sh
 lib/final-push.sh
 lib/gitignore-ensure.sh
