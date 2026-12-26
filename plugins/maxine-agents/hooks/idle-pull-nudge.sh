@@ -6,7 +6,7 @@
 # "asyncRewake": true runs a command hook in the background and wakes Claude on exit 2 (stderr shown as a
 # system reminder). UNVERIFIED: the docs do not say asyncRewake applies to the Notification event; if the
 # wake does not happen, this hook is a harmless no-op (it never blocks).
-# Behaviour: pull mode on (lib/pull-mode.sh precedence) AND `claim-card.sh ready` lists a card -> one line
+# Behaviour: pull mode on (lib/pull-mode.sh) AND `claim-card.sh ready` lists a card of the run scope, if set -> one line
 # on stderr, exit 2 (the wake signal). Every other path is silent and exits 0 (pull mode off, no ready
 # card, a failing or hung ready list, no maxine-agents.json, another notification type, an unsafe or
 # unwritable state file). The payload (session_id, transcript_path, notification_type) is parse-only.
@@ -41,7 +41,7 @@ repo_root=$(_devloop_repo_root 2>/dev/null) || exit 0
 pm=$(devloop_pull_mode_effective "$repo_root" 2>/dev/null || true)
 [ "${pm%% *}" = "on" ] || exit 0
 why=""
-[ "${pm#* }" != unproven-off ] || why=" An off without proof was ignored (no by: owner or by: drained line over an armed on): the owner types /maxine-agents:pull off, or run pull-mode.sh off once the loop is drained."
+[ "${pm#* }" != unproven-off ] || why=" An off without proof was ignored (no by: owner or by: drained line over an armed on): the owner types /maxine-agents:pull-stop, or run pull-mode.sh off once the loop is drained."
 
 sid=$(_inudge_field session_id | tr -c 'A-Za-z0-9._-' '_')
 [ -n "$sid" ] || sid=$(devloop_session_id 2>/dev/null | tr -c 'A-Za-z0-9._-' '_')
@@ -86,6 +86,16 @@ claim="$_inudge_dir/../scripts/claim-card.sh"
 ready=$(cd "$repo_root" 2>/dev/null && devloop_bounded 20 bash "$claim" ready </dev/null 2>/dev/null) || exit 0
 ready=$(printf '%s\n' "$ready" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$')
 [ -n "$ready" ] || exit 0
+# With a run scope only its cards count. An epic item needs the cards' epics: when they cannot be read, stay silent.
+scope=$(devloop_pull_mode_run_scope "$repo_root" 2>/dev/null) || scope=""
+if [ -n "$scope" ]; then
+    epics=""
+    case " $scope" in (*" epic:"*)
+        epics=$(cd "$repo_root" 2>/dev/null && devloop_bounded 20 bash "$_inudge_dir/../scripts/swarm-scheduler.sh" cards </dev/null 2>/dev/null) || exit 0 ;;
+    esac
+    ready=$(devloop_pull_mode_in_scope "$scope" "$ready" "$epics" | tr ' ' '\n')
+    [ -n "$ready" ] || exit 0
+fi
 n=$(printf '%s\n' "$ready" | wc -l | tr -d ' ')
 first=$(printf '%s\n' "$ready" | head -1)
 head_tok=$(printf '%s' "$first" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-64)

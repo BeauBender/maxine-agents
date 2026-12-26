@@ -295,13 +295,53 @@ ru="${tmp:?}/ru"; mkrepo "$ru" '{"kanban":{"source":"files"},"cardPrefixes":["FI
 (cd "$ru" && "$plugin_root/scripts/pull-mode.sh" on >/dev/null 2>&1)
 printf 'off\n' > "$ru/.claude/.pull-mode"
 run "$ru" "$(payload su1)"
-[ "$rc" -eq 2 ] && case "$out" in *"without proof"*"/maxine-agents:pull off"*) true ;; *) false ;; esac
+[ "$rc" -eq 2 ] && case "$out" in *"without proof"*"/maxine-agents:pull-stop"*) true ;; *) false ;; esac
 report "a hand-written off over an armed on: the nudge fires and says the off was ignored and how to stop (rc=$rc out=$out)" $?
 rm -f "${ru:?}/.git/maxine-agents/pull-mode-armed"
 sleep 1; printf 'z\n' >> "$tr_file"; touch "$tr_file"
 run "$ru" "$(payload su2)"
 [ "$rc" -eq 0 ] && [ -z "$out" ]
 report "the same off with no armed on is off: silent (rc=$rc out=$out)" $?
+
+# A run scope (pull-mode.sh on --session --scope): only the ready cards in it count and are named. FIX1 and FIX2 are
+# ready with epic test, FIX3 with epic other. Rows: <count> <card named>, or silent|<scope>.
+rq="${tmp:?}/rq"; mkrepo "$rq" '{"kanban":{"source":"files"},"cardPrefixes":["FIX"]}' card
+mkcard "$rq" FIX2; mkcard "$rq" FIX3
+sed 's/^epic: test/epic: other/' "$rq/kanban/backlog/FIX3-x.md" > "$tmp/fix3" && cp "$tmp/fix3" "$rq/kanban/backlog/FIX3-x.md"
+git -C "$rq" add -A; git -C "$rq" commit -q -m cards
+owner="$tmp/owner.jsonl" # the owner's message a scope is bound to
+printf '%s\n' '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"uuid":"u1","message":{"role":"user","content":"pull"}}' > "$owner"
+scoped() { # scoped <plugin root> <scope or empty> <session>: arm the run, then one idle notification; sets out, rc
+    rm -f "${rq:?}/.claude/.pull-mode" "${rq:?}/.git/maxine-agents/pull-mode-armed" "${rq:?}/.claude/.idle-nudge.log"
+    (cd "$rq" && MAXINE_AGENTS_TRANSCRIPT="$owner" CLAUDE_CODE_SESSION_ID=sessS \
+        "$plugin_root/scripts/pull-mode.sh" on --session ${2:+--scope "$2"} >/dev/null 2>&1)
+    [ -z "$2" ] || grep -qx "run-scope: $2" "$rq/.claude/.pull-mode" || report "scope '$2' is recorded" 1
+    out=$(printf '%s' "$(payload "$3")" | (cd "$rq" && CLAUDE_CODE_SESSION_ID="$3" CLAUDE_PLUGIN_ROOT="$1" "$1/hooks/idle-pull-nudge.sh") 2>&1)
+    rc=$?
+}
+while IFS='|' read -r want scope; do
+    scoped "$plugin_root" "$scope" sessS
+    if [ "$want" = silent ]; then quiet "scope '$scope': silent"; continue; fi
+    [ "$rc" -eq 2 ] && case "$out" in *" ${want% *} card"*"${want#* }"*) true ;; *) false ;; esac
+    report "scope '$scope': $want (rc=$rc out=$out)" $?
+done <<'ROWS'
+3 FIX1|
+1 FIX2|FIX2
+2 FIX2|FIX2 FIX3
+1 FIX3|epic:other
+2 FIX1|FIX1 epic:other
+silent|FIX9
+silent|epic:none
+ROWS
+scoped "$plugin_root" FIX2 sessT
+quiet "a scope of another session: that session's on does not count here, silent"
+# the epics cannot be read: an epic item cannot be judged, and a scope of ids alone needs no epics
+stub "printf '%s\\n' FIX1 FIX2"
+printf '#!/bin/bash\nexit 3\n' > "$plug/scripts/swarm-scheduler.sh"
+scoped "$plug" "FIX2 epic:test" sessS; quiet "scope with an epic item, epics unreadable: silent"
+scoped "$plug" FIX2 sessS
+[ "$rc" -eq 2 ] && case "$out" in *" 1 card"*FIX2*) true ;; *) false ;; esac
+report "scope of ids alone, epics unreadable: nudged for the card in it (rc=$rc out=$out)" $?
 
 if [ "$fail" -eq 0 ]; then echo "check-idle-pull-nudge: ok"; exit 0; fi
 echo "check-idle-pull-nudge: $fail check(s) FAILED" >&2

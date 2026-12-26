@@ -63,6 +63,9 @@ get() {
     awk -v key="$2" -v mode=getpath -f "$repo_root/plugins/maxine-agents/lib/devloop-json.awk" "$1" 2>/dev/null
 }
 
+# durable <repo> -- vsm.durable as the Stop hook resolves it there: the repo's config over the plugin's defaults
+durable() { ( cd "${1:?}" && . "$repo_root/plugins/maxine-agents/lib/config.sh" && devloop_config vsm.durable true ); }
+
 # make_repo <name> -- a committed, clean fixture repo on main. Prints its
 # PHYSICAL path (macOS $TMPDIR is a symlink and adopt-apply resolves its own
 # root with `pwd -P`).
@@ -122,7 +125,7 @@ cfg2="$r2/.claude/maxine-agents.json"
 [ "$(get "$cfg2" contextGuard.mode)" = "off" ] && ok "T2: observe sets contextGuard.mode=off (LOOP169)" || bad "T2: contextGuard.mode = $(get "$cfg2" contextGuard.mode)"
 [ "$(get "$cfg2" probes.apiThrottle)" = "false" ] && ok "T2: observe sets probes.apiThrottle=false" || bad "T2: probes.apiThrottle = $(get "$cfg2" probes.apiThrottle)"
 [ "$(get "$cfg2" vsm.enabled)" = "true" ] && ok "T2: observe keeps vsm.enabled=true (telemetry is the ONE thing it does)" || bad "T2: vsm.enabled = $(get "$cfg2" vsm.enabled)"
-[ "$(get "$cfg2" vsm.durable)" = "false" ] && ok "T2: observe sets vsm.durable=false (no ref pushes)" || bad "T2: vsm.durable = $(get "$cfg2" vsm.durable)"
+[ "$(durable "$r2")" = "false" ] && ok "T2: observe leaves vsm.durable off (no ref pushes)" || bad "T2: vsm.durable = $(durable "$r2")"
 [ "$(get "$cfg2" adopt.intensity)" = "observe" ] && ok "T2: adopt.intensity records the chosen level" || bad "T2: adopt.intensity = $(get "$cfg2" adopt.intensity)"
 grep -q '"prRequires": \[\]' "$cfg2" && ok "T2: observe leaves the pre-PR ritual unarmed (gate.prRequires [])" || bad "T2: gate.prRequires not emptied"
 grep -qxF '.claude/.*.jsonl' "$r2/.gitignore" && ok "T2: the tier-c .gitignore patterns are ensured (the adopt-scan ledger's own pattern)" || bad "T2: .gitignore missing .claude/.*.jsonl"
@@ -185,12 +188,13 @@ cfg5="$r5/.claude/maxine-agents.json"
 [ "$(get "$cfg5" docs.lint)" = "advisory" ] && ok "T5: advisory sets docs.lint=advisory" || bad "T5: docs.lint = $(get "$cfg5" docs.lint)"
 [ "$(get "$cfg5" contextGuard.mode)" = "advisory" ] && ok "T5: advisory sets contextGuard.mode=advisory (LOOP169)" || bad "T5: contextGuard.mode = $(get "$cfg5" contextGuard.mode)"
 [ "$(get "$cfg5" probes.apiThrottle)" = "true" ] && ok "T5: advisory turns ambient probes on" || bad "T5: probes.apiThrottle = $(get "$cfg5" probes.apiThrottle)"
-[ "$(get "$cfg5" vsm.durable)" = "true" ] && ok "T5: advisory makes telemetry durable" || bad "T5: vsm.durable = $(get "$cfg5" vsm.durable)"
+[ "$(durable "$r5")" = "false" ] && ok "T5: advisory leaves vsm.durable off (no level turns it on)" || bad "T5: advisory: vsm.durable = $(durable "$r5")"
 grep -q '"prRequires": \[\]' "$cfg5" && ok "T5: advisory still leaves the pre-PR ritual unarmed" || bad "T5: advisory armed gate.prRequires"
 
 ("$apply" --intensity gate --repo-root "$r5" --no-claude-md 2>&1) >/dev/null
 [ "$(get "$cfg5" docs.lint)" = "gate" ] && ok "T5: gate sets docs.lint=gate" || bad "T5: docs.lint = $(get "$cfg5" docs.lint)"
 [ "$(get "$cfg5" contextGuard.mode)" = "enforce" ] && ok "T5: gate sets contextGuard.mode=enforce (LOOP169)" || bad "T5: contextGuard.mode = $(get "$cfg5" contextGuard.mode)"
+[ "$(durable "$r5")" = "false" ] && ok "T5: gate leaves vsm.durable off (no level turns it on)" || bad "T5: gate: vsm.durable = $(durable "$r5")"
 case "$(get "$cfg5" gate.prRequires)" in *tests-green*) ok "T5: gate arms the pre-PR tests-green ritual" ;; *) bad "T5: gate.prRequires = $(get "$cfg5" gate.prRequires)" ;; esac
 case "$(get "$cfg5" gate.stampCommands)" in *scripts/test.sh*) ok "T5: gate wires stampCommands to gate.test so the ritual is SATISFIABLE (LOOP23)" ;; *) bad "T5: gate.stampCommands = $(get "$cfg5" gate.stampCommands)" ;; esac
 
@@ -198,6 +202,14 @@ case "$(get "$cfg5" gate.stampCommands)" in *scripts/test.sh*) ok "T5: gate wire
 [ "$(get "$cfg5" docs.lint)" = "off" ] && ok "T5: gate -> observe walks docs.lint back down (reversible)" || bad "T5: docs.lint = $(get "$cfg5" docs.lint)"
 grep -q '"prRequires": \[\]' "$cfg5" && ok "T5: gate -> observe disarms the pre-PR ritual" || bad "T5: gate.prRequires stayed armed"
 [ "$(get "$cfg5" adopt.intensity)" = "observe" ] && ok "T5: adopt.intensity follows the walk-down" || bad "T5: adopt.intensity = $(get "$cfg5" adopt.intensity)"
+
+r5d=$(make_repo r5d)
+mkdir -p "$r5d/.claude"
+printf '{"enabled": true, "vsm": {"durable": true}}\n' > "$r5d/.claude/maxine-agents.json"
+for lvl in advisory gate observe; do
+    "$apply" --intensity "$lvl" --repo-root "$r5d" --no-claude-md >/dev/null 2>&1
+    [ "$(durable "$r5d")" = "true" ] && ok "T5: $lvl keeps a vsm.durable the owner turned on" || bad "T5: $lvl: vsm.durable = $(durable "$r5d")"
+done
 
 # =============================================================================
 # T6 — the MERGE guarantee: every key adopt-apply was never asked about

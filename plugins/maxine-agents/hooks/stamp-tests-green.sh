@@ -9,7 +9,7 @@
 # self-stamp in-process are a swift-gates-layer concern, out of scope here.
 # Worktree note: markers are anchored at the MAIN repo's `.claude/.pr-checks/` (resolved via
 # `git rev-parse --git-common-dir`) so writer and reader agree on one path from any cwd.
-# No-op on any other command, a non-zero exit, missing jq, or outside a git worktree.
+# No-op on any other command, a non-zero exit, a run that has not finished, missing jq, or outside a git worktree.
 set -uo pipefail
 
 _stg_dir=$(cd "$(dirname "$0")" && pwd)
@@ -33,6 +33,10 @@ payload=$(cat)
 # A backgrounded dispatch fires PostToolUse at launch, when HEAD may predate
 # a commit landing while the test runs. Skip stamping it.
 if [[ "$(_devloop_getpath "$payload" tool_input.run_in_background)" == "true" ]]; then exit 0; fi
+# A run that Claude Code moved to the background is still going, and an interrupted one did not finish: the response
+# carries no exit code, so neither may be read as a success.
+if [[ -n "$(_devloop_getpath "$payload" tool_response.backgroundTaskId)" ]]; then exit 0; fi
+if [[ "$(_devloop_getpath "$payload" tool_response.interrupted)" == "true" ]]; then exit 0; fi
 command=$(_devloop_getpath "$payload" tool_input.command)
 exit_code=$(_devloop_getpath "$payload" tool_response.exit_code)
 [[ -n "$exit_code" ]] || exit_code=$(_devloop_getpath "$payload" tool_response.exitCode)

@@ -275,7 +275,7 @@
       "sk-[A-Za-z0-9_-]{20,}",
       "xox[baprs]-[A-Za-z0-9-]{10,}",
       "AIza[0-9A-Za-z_-]{35}",
-      "(api[_-]?key|secret|token|passwd|password)[[:space:]]*[:=][[:space:]]*[A-Za-z0-9_/+=-]{12,}"
+      "(api[_-]?key|secret|token|passwd|password|secret_access_key)[^][:alnum:][:space:][:cntrl:]!#$%&()*+,./:;<=>?@[^_`{|}~-]?[[:space:]]*[:=][[:space:]]*[^][:alnum:][:space:][:cntrl:]!#$%&()*+,./:;<=>?@[^_`{|}~-]?[A-Za-z0-9_/+=-]{12,}"
     ],
     "secretAllowPaths": [
       "tests/*",

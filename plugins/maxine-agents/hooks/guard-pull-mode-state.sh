@@ -30,7 +30,7 @@ _gpm_refuse() {
     {
         echo "[guard-pull-mode-state] BLOCKED: $1."
         echo "Pull mode's state is written only by \"$_gpm_root/scripts/pull-mode.sh\" (on, on --session, off, status);"
-        echo "its off goes through when the loop is drained or the owner typed /maxine-agents:pull off."
+        echo "its off goes through when the loop is drained or the owner typed /maxine-agents:pull-stop."
         echo "A test fixture that writes this file belongs in a test file under tests/, not in a command."
     } >&2
     exit 2

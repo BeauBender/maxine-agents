@@ -1,15 +1,15 @@
 # shellcheck shell=bash
 # lib/owner-rows.sh -- the one reader that tells the owner's rows in a session transcript from every other row.
 # SOURCED, not executed: no `set -e`/`set -u` here. bash-3.2 safe, no process substitution.
-# Shared by the Stop hook (an owner interrupt or rejection ends the turn) and scripts/pull-mode.sh (the owner's
-# typed `/maxine-agents:pull off` is the proof that lets off through with work remaining), so the two cannot drift.
+# Shared by the Stop hook (an owner interrupt or rejection ends the turn), scripts/pull-mode.sh (the owner's typed
+# `/maxine-agents:pull-stop` lets off through with work remaining) and scripts/agent-cap.sh (a raise is the owner's).
 # Owner row: a main-thread user row of human origin, an origin-less string row (a slash command) whose text, less its
 # <system-reminder> blocks, is non-empty and opens with none of <task-notification>, <local-command-caveat>,
 # <local-command-stdout> or "Stop hook feedback", or an attachment of human origin. Never an assistant row, a tool
 # result, a task notification, a hook message, a meta, compact-summary or sidechain row. Reads the last 16 MB (first row cut).
-# No jq, an unreadable file or a bad row: nothing is detected (both callers fail toward the stricter answer).
+# No jq, an unreadable file or a bad row: nothing is detected (every caller fails toward the stricter answer).
 # Public API: devloop_owner_rows_ready, devloop_owner_stop, devloop_owner_pull_off, devloop_background_job_running,
-# devloop_owner_last_row.
+# devloop_owner_last_row, devloop_owner_asked_cap, devloop_owner_transcript (its caller sources lib/session-id.sh).
 
 if [ -n "${__MAXINE_AGENTS_OWNER_ROWS_SH_SOURCED:-}" ]; then return 0 2>/dev/null || true; fi
 __MAXINE_AGENTS_OWNER_ROWS_SH_SOURCED=1
@@ -74,18 +74,17 @@ devloop_background_job_running() {
             else reduce ended as $i ($s; del(.[$i])) end) | length > 0'
 }
 
-# devloop_owner_pull_off <transcript> -- rc 0 iff the most recent owner message is the typed
-# `/maxine-agents:pull off`: a string row holding only the command tags, named exactly that, with the argument off.
+# devloop_owner_pull_off <transcript> -- rc 0 iff the most recent owner message is the owner's stop: a string row holding
+# only the command tags, in either order, named `/maxine-agents:pull-stop` with any arguments or none, or
+# `/maxine-agents:pull` with `off` as the first word of its arguments; the word ends at any character that is not a
+# letter, a digit, `_` or `-`. The rest of the arguments is the owner's next request and never undoes the stop.
 # Attachments, interrupt rows and rows a tool produced (a sourceToolUseID key, in any letter case) leave the answer as
 # it was; any other owner message resets it.
 devloop_owner_pull_off() {
     _devloop_owner_rows_jq "${1:-}" '
-        def pull_off: (.message.content | type) == "string"
-            and (.message.content | gsub("<command-(message|name|args)>[^<]*</command-(message|name|args)>"; "")
-                | test("^\\s*$"))
-            and ([.message.content | capture("<command-name>(?<n>[^<]*)</command-name>").n] == ["/maxine-agents:pull"])
-            and ([.message.content | capture("<command-args>(?<a>[^<]*)</command-args>").a
-                | gsub("^\\s+|\\s+$"; "")] == ["off"]);
+        def pull_off: .message.content | type == "string" and (sub("<command-message>[^<]*</command-message>"; "")
+            | test("^\\s*<command-name>/maxine-agents:pull(-stop</command-name>(\\s*<command-args>[\\s\\S]*</command-args>)?"
+                + "|</command-name>\\s*<command-args>\\s*off([^\\w-][\\s\\S]*)?</command-args>)\\s*$"));
         reduce (inputs | fromjson) as $r (false; . as $was | $r |
             if .isSidechain == true or stop_row
                 or ([keys[] | ascii_downcase] | index("sourcetooluseid")) != null then $was
@@ -108,4 +107,49 @@ devloop_owner_last_row() {
 # devloop-jq-fastpath: END
     case "$out" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
     printf '%s\n' "$out"
+}
+
+# devloop_owner_asked_cap <transcript> <n> -- rc 0 iff the most recent owner message (typed, or queued while the session
+# worked) asks for n agents: its own words hold the number n standing alone (for 6 not 16, 6.5, #6, 6-8 or the end of a
+# card id) and, in any letter case, one of agent(s), subagent(s), maxAgents, swarm or cap. System reminders, command output
+# and command names are not its own words. rc 1 when it does not, another rc when the transcript has a bad row.
+devloop_owner_asked_cap() {
+    case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac
+    _devloop_owner_rows_jq "${1:-}" '
+        def text: if type == "array" then [.[] | select(.type == "text") | .text] | join("\n") else . end | strings
+            | gsub("<system-reminder>[\\s\\S]*?</system-reminder>|<bash-std(out|err)>[\\s\\S]*"; " ")
+            | gsub("<command-(name|message)>[^<]*</command-(name|message)>|maxine-agents[\\w:-]*"; " ");
+        def asked: (if .type == "attachment" then .attachment.prompt else .message.content end | text)
+            | test("(?<![\\w#-])(?<!\\d[.,:/])'"$2"'(?!\\w|-\\d|[.,:/]\\d)") and test("\\b((sub)?agents?|maxagents|swarm|cap)\\b"; "i");
+        reduce (inputs | fromjson) as $r (false; . as $was | $r |
+            if .isSidechain == true or stop_row
+                or ([keys[] | ascii_downcase] | index("sourcetooluseid")) != null then $was
+            elif owner_row then ([asked] == [true]) else $was end)'
+}
+
+# devloop_owner_transcript -- sets _devloop_owner_tx to this session's transcript: $MAXINE_AGENTS_TRANSCRIPT (a test
+# seam), else the one <session id>.jsonl under the config dir's projects/. rc 1, with _devloop_owner_tx_why set to why,
+# when it cannot be read.
+devloop_owner_transcript() {
+    local sid n
+    _devloop_owner_tx_why=""; _devloop_owner_tx=""
+    if ! devloop_owner_rows_ready; then
+        _devloop_owner_tx_why="jq is not installed, and the transcript is read with jq"; return 1
+    fi
+    if [ -n "${MAXINE_AGENTS_TRANSCRIPT:-}" ]; then
+        _devloop_owner_tx="$MAXINE_AGENTS_TRANSCRIPT"
+    elif ! devloop_session_id_explicit; then
+        _devloop_owner_tx_why="this process has no session id (CLAUDE_CODE_SESSION_ID), so its transcript cannot be found"; return 1
+    else
+        sid=$(devloop_session_id)
+        set -- "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"/projects/*/"$sid".jsonl
+        n="$#"; [ -f "$1" ] || n=0
+        if [ "$n" -ne 1 ]; then
+            _devloop_owner_tx_why="$n transcripts named $sid.jsonl under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/, not exactly one"; return 1
+        fi
+        _devloop_owner_tx="$1"
+    fi
+    if [ ! -f "$_devloop_owner_tx" ] || [ ! -r "$_devloop_owner_tx" ]; then
+        _devloop_owner_tx_why="the transcript $_devloop_owner_tx cannot be read"; return 1
+    fi
 }

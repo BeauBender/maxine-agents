@@ -375,9 +375,9 @@ fi
 
 # ---------------------------------------------------------------------------
 # 6. LOOP459: no shipped file names a command that was cut before listing.
-stale=$(grep -rlE 'start-slice|close-slice|parallel-fix|pull-start|pull-stop' "$repo_root/plugins/maxine-agents" 2>/dev/null); stale_rc=$?
+stale=$(grep -rlE 'start-slice|close-slice|parallel-fix|pull-start' "$repo_root/plugins/maxine-agents" 2>/dev/null); stale_rc=$?
 if [ "$stale_rc" -ge 2 ]; then bad "removed-command grep failed (rc $stale_rc): cannot prove no shipped file names one"
-elif [ -z "$stale" ]; then ok "no shipped file names a removed command (start-slice, close-slice, parallel-fix, pull-start, pull-stop)"
+elif [ -z "$stale" ]; then ok "no shipped file names a removed command (start-slice, close-slice, parallel-fix, pull-start)"
 else bad "shipped file(s) name a removed command: $(printf '%s ' $stale)"; fi
 
 # ---------------------------------------------------------------------------

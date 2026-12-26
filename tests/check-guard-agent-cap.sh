@@ -7,6 +7,7 @@
 #   - a record with no heartbeat past swarm.agentStaleMinutes does not count.
 #   - a missing, malformed or unreadable ledger allows the spawn (fail open).
 #   - a temporary override below the config cap is enforced; one past --until is not.
+#   - a raise the owner asked for lets a fourth agent start over a config of 3.
 #   - another tool at the cap, and a repo without .claude/maxine-agents.json, pass silently.
 #   - with worktree.required on, a prompt that starts with the implementer's standing text is refused without
 #     isolation, unless its type is read-only, it is resumed, says not to commit or names a linked worktree.
@@ -138,6 +139,17 @@ printf '1\t2999-01-01T00:00:00Z\n' > "$ovf"
 run_hook "$work" Agent
 check_contains "the denial names the override and its until" "override until 2999-01-01T00:00:00Z" "$HOOK_ERR"
 rm -f "$ovf"
+
+rec c4 running "$now"
+run_hook "$work" Agent
+[ "$HOOK_RC" -eq 2 ] && report "config 3, 3 live: the fourth agent is denied" 0 || report "config 3, 3 live: rc $HOOK_RC" 1
+check_contains "the denial says that the owner can raise the cap" "Only the owner can raise the cap, by asking for it with the number in a message, for example \"set the agent cap to 4\"" "$HOOK_ERR"
+check_contains "the denial gives the command to run then" "$cap_sh set <n>" "$HOOK_ERR"
+printf '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"Set the max agent cap at 6"}}\n' > "$tmp/owner.jsonl"
+(cd "$work" && unset _MAXINE_AGENTS_ROOT_CACHE && MAXINE_AGENTS_TRANSCRIPT="$tmp/owner.jsonl" "$cap_sh" set 6) >/dev/null 2>&1
+run_hook "$work" Agent
+[ "$HOOK_RC" -eq 0 ] && report "the owner asked for 6: the fourth agent starts" 0 || report "raised to 6, 3 live: rc $HOOK_RC err [$HOOK_ERR]" 1
+rm -f "$ovf" "$ledger/c4.json"
 
 printf '{"enabled":true,"swarm":{"maxAgents":0}}\n' > "$work/.claude/maxine-agents.json"
 rm -f "$ledger/c1.json" "$ledger/c2.json"

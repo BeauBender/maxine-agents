@@ -116,7 +116,7 @@ _ss_backlog_cards() {
 }
 
 case "$cmd" in
-# next: 1. cap = the effective agent cap (agent-cap.sh: swarm.maxAgents, default 3, or a lower unexpired override). 2. API backpressure: check-api-throttle.sh over --transcript / $MAXINE_AGENTS_TRANSCRIPT; its
+# next: 1. cap = the effective agent cap (agent-cap.sh: swarm.maxAgents, default 3, or its unexpired override). 2. API backpressure: check-api-throttle.sh over --transcript / $MAXINE_AGENTS_TRANSCRIPT; its
 # advisory firing drops the cap to swarm.throttledMaxAgents (default 1); the shipped probe IS the sensor. 3. Machine load:
 # swarm.loadThreshold (default 0 = off) is a per-core factor: 1-min loadavg > ncpu*threshold means no new spawns this tick
 # ("# hold: load"). 4. budget = cap - the larger of the active lanes (swarm-lane.sh active) and the live subagents of every kind in
@@ -137,7 +137,7 @@ next)
     acap=$(printf '%s' "$acap_line" | sed -n 's/^agent-cap: cap=\([0-9][0-9]*\) .*/\1/p')
     live=$(printf '%s' "$acap_line" | sed -n 's/^agent-cap: cap=[0-9]* .* live=\([0-9][0-9]*\)$/\1/p')
     case "$live" in ''|*[!0-9]*) live=0 ;; esac
-    case "$acap" in ''|*[!0-9]*) ;; *) [ "$acap" -lt "$cap" ] && cap="$acap" ;; esac
+    case "$acap" in ''|*[!0-9]*|0*) ;; *) cap="$acap" ;; esac
 
     throttle=0
     if [ -n "$transcript" ] && [ -f "$_ss_dir/check-api-throttle.sh" ]; then

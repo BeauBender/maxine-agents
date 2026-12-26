@@ -1,6 +1,6 @@
 #!/bin/bash
 # PreToolUse guard on the Agent tool: refuses a spawn once the live subagents in the spawn ledger fill the
-# effective cap (scripts/agent-cap.sh: the lower of swarm.maxAgents and an unexpired per-machine override).
+# effective cap (scripts/agent-cap.sh: swarm.maxAgents, or an unexpired per-machine override: a lower one, or a higher one the owner asked for).
 # A ledger entry with no heartbeat for swarm.agentStaleMinutes does not count.
 # Fail open: a missing payload field, an unreadable ledger or a failing agent-cap.sh allows the spawn, so a
 # broken ledger never wedges the loop. The hook counts whatever Agent call it sees; the loop's spawns come
@@ -61,5 +61,5 @@ ov=$(printf '%s' "$line" | sed -n 's/^agent-cap: cap=[0-9]* config=[0-9]* overri
 until=$(printf '%s' "$line" | sed -n 's/^agent-cap: cap=[0-9]* config=[0-9]* override=[0-9][0-9]* until=\([^ ]*\) live=.*/\1/p')
 [ -n "$ov" ] && [ "$ov" = "$cap" ] && src="a per-machine override until $until"
 
-echo "[guard-agent-cap] BLOCKED: agent cap $cap reached ($live live subagents; cap from $src, see scripts/agent-cap.sh show); wait for a running agent to finish, then spawn." >&2
+echo "[guard-agent-cap] BLOCKED: agent cap $cap reached ($live live subagents; cap from $src, see scripts/agent-cap.sh show); wait for a running agent to finish, then spawn. Only the owner can raise the cap, by asking for it with the number in a message, for example \"set the agent cap to $((cap + 1))\"; then run $(cd "$_gac_dir/.." && pwd)/scripts/agent-cap.sh set <n>." >&2
 exit 2

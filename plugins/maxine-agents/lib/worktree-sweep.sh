@@ -1,9 +1,9 @@
 # shellcheck shell=bash
 # lib/worktree-sweep.sh -- the one sweep of loop-owned worktrees, with the live-process gate every removal asks first.
 # SOURCED, not executed; bash 3.2 safe. Removal contract: wts_list (this repository's `git worktree list`) prints the
-# path, it is loop-owned (wts_owned_shape), it does not hold the caller's own cwd, the live-process gate proves no
-# process outside the caller's ancestry has its cwd inside (cannot tell = keep), and it is stale (tip commit and
-# directory both REAP_STALE_HOURS old) or its own trigger fired. Any other worktree is never removed, only reported.
+# path and none below it, it is loop-owned (wts_owned_shape) and does not hold the caller's own cwd, the live-process
+# gate proves no process outside the caller's ancestry has its cwd inside (cannot tell = keep), and it is stale (tip
+# commit and directory both REAP_STALE_HOURS old) or its own trigger fired. Any other is never removed, only reported.
 # Loop-owned: the review (detached review-*) and integration (detached mq-* under worktree.root, wt under
 # devloop-merge-gate.* or devloop-postmerge.*, trend-* under agentic-readiness.*) shapes only when wts_mark wrote the
 # marker into the worktree's admin directory; the agent shape (agent-* directly under worktree.root) by name, only when
@@ -585,10 +585,30 @@ wts_holds_cwd() {
     return 1
 }
 
+# wts_holds_worktree <path>: rc 0, with the reason logged, when git lists a worktree below it or that cannot be told:
+# git would delete that one too, with its unsaved files, and not say so. The list is read anew, because the process list
+# and the save that come before a removal take seconds; one that does not name <path> itself was not read.
+wts_holds_worktree() {
+    local p _rest own="" whole=1
+    wts_rows
+    while IFS="$(printf '\t')" read -r p _rest; do
+        case "$p" in
+            ("$1"/*) wts_log 'kept: %s — git lists a worktree below it: %s' "$1" "$p"; return 0 ;;
+            ("$1") own=1 ;;
+            ("$WTS_UNREAD") whole="" ;;
+        esac
+    done <<EOF
+$WTS_ROWS
+EOF
+    [ -z "$own" ] || [ -z "$whole" ] || return 1
+    wts_log 'kept: %s — cannot tell whether a worktree lies below it: the list of worktrees cannot be read whole' "$1"
+}
+
 # wts_git_remove <path> <shape> <label>: logs "removed" only when git removed it, else "kept" with git's reason.
 # An agent worktree may carry the harness's lock, so it takes the double force; any other shape respects a lock.
 wts_git_remove() {
     local path="${1:?}" shape="$2" label="$3" err
+    wts_holds_worktree "$path" && return 1
     if [ "$shape" = "agent" ]; then
         err=$(wts_git worktree remove --force --force "$path" 2>&1 </dev/null)
     else

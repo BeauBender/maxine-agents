@@ -64,7 +64,7 @@ Ask ONCE, with `AskUserQuestion`, using this header/question/options:
 - **question:** `How far should this repo adopt the loop right now? Every level is reversible — re-run /maxine-agents:adopt to move up or down.`
 - **options:**
   - `observe` — *Telemetry only. Doc hooks silent, probes off, no PR gate. Zero user-visible mutations. Recommended first step.*
-  - `advisory` — *Doc hooks and ambient probes WARN, nothing blocks. Telemetry becomes durable across machines.*
+  - `advisory` — *Doc hooks and ambient probes WARN, nothing blocks.*
   - `gate` — *Doc lint gates, and the pre-PR tests-green ritual is armed. Needs a working `gate.test`.*
 
 Recommend `observe` unless the user has already been running an equivalent
@@ -82,8 +82,9 @@ One command does three things, all idempotent:
 
 1. **Merges** the preset's knobs into `.claude/maxine-agents.json` (`docs.lint`,
    `probes.apiThrottle`, `gate.prRequires`/`gate.stampCommands`,
-   `vsm.enabled`/`vsm.durable`, plus `adopt.intensity` recording the level).
+   `vsm.enabled`, plus `adopt.intensity` recording the level).
    It is a MERGE — every key it was not asked about survives untouched.
+   `vsm.durable` is one of those: no level turns it on, and a repo that has it on keeps it.
 2. **Ensures** the `.gitignore` patterns that keep loop machine state out of
    the tree.
 3. **CLAUDE.md** — writes the house skeleton if none exists, or appends one
@@ -93,6 +94,13 @@ One command does three things, all idempotent:
 Show the user the printed config diff. If they want to see it before it
 lands, add `--dry-run` (prints the plan and the diff, writes nothing) and
 re-run without it once they agree.
+
+Leave `vsm.durable` alone. It stands in the committed config, so `true` turns it on for everyone who
+runs the loop in that repository, and earlier versions of this command set it at the advisory and gate
+levels: if it is already `true`, tell the user. With it on, every Stop pushes the telemetry records to
+the git remote as they were written, and they hold text: the summaries of the owner's corrections (`interventions`), the author, file path and text of review comments (`review-feedback`),
+what reviews found and why (`review-catches`), and why a card was escalated or blocked (`escalations`,
+`vsm`). If the user asks for telemetry across machines, tell them this first.
 
 If the script REFUSES (a malformed existing `.claude/maxine-agents.json` is the
 one hard refusal), relay the reason — do not hand-repair the JSON and retry

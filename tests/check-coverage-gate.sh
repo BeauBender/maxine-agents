@@ -196,6 +196,11 @@ out=$(run_stamp "$w6" "scripts/coverage.sh; echo rc=0" 0 '73.4\n' 2>/dev/null)
 report "stamp: a run that is not the last command -> no marker" "$([ ! -f "$w6/.claude/.pr-checks/HEAD-coverage.json" ] && echo 0 || echo 1)"
 out=$(run_stamp "$w6" "scripts/other.sh" 0 '73.4\n' 2>/dev/null)
 report "stamp: another command -> no marker" "$([ ! -f "$w6/.claude/.pr-checks/HEAD-coverage.json" ] && echo 0 || echo 1)"
+for more in '"backgroundTaskId":"b1x2"' '"interrupted":true'; do
+    cov_payload "scripts/coverage.sh" 0 "$w6" '73.4\n' | sed "s/\"tool_response\":{/&$more,/" | (cd "$w6" && LOOP_TELEMETRY_LOG="$tmp/unused.jsonl" "$stamp") >/dev/null 2>&1
+    report "stamp: a run that has not finished ($more) -> no marker" "$([ ! -f "$w6/.claude/.pr-checks/HEAD-coverage.json" ] && echo 0 || echo 1)"
+    rm -rf "${w6:?}/.claude/.pr-checks"
+done
 
 # ===========================================================================
 # 7. Stale stamp + the graces: doc-only commits and gate.coverage.scope.

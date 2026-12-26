@@ -417,6 +417,13 @@ row_secret_tail() {
 }
 findings_row row_secret_tail "a credential goes up to the next blank or quote, and the word behind it stays"
 findings_mutant row_secret_tail 's/(?:$rx)\[^[^]]*\]\*/$rx/'
+row_secret_quoted() {
+    local word="passw""ord"
+    findings_to acme/privrepo "$1" "### Notes (max 5)
+- N1 $word = \"abcdefghijklmnop\" stays, \"$word\": \"abcdefghijklmnop\" too, and $word = \"\" is none" \
+        && f_has "- N1 [redacted]\" stays, \"[redacted]\" too, and $word = \"\" is none"
+}
+findings_row row_secret_quoted "a credential in quotes is replaced like a bare one, and an empty one stays"
 # a pattern grep cannot read, and one that grep still finds after the replacement
 row_secret_fails() {
     local to

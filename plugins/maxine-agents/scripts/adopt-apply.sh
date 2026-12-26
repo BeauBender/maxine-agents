@@ -3,10 +3,10 @@
 # INTENSITY and give it a CLAUDE.md. Every preset value is an existing documented knob (docs/config-spec.md).
 # Usage: adopt-apply.sh --intensity observe|advisory|gate [--repo-root PATH] [--dry-run] [--no-claude-md] [--claude-md-only]
 # observe: docs.lint off, contextGuard.mode off, probes.apiThrottle false, probes.stillActionable [],
-#   gate.prRequires [], vsm.enabled true, vsm.durable false (nothing user-visible but telemetry).
-# advisory: docs.lint advisory, probes.apiThrottle true, gate.prRequires [], vsm.enabled and vsm.durable true.
+#   gate.prRequires [], vsm.enabled true (nothing user-visible but telemetry).
+# advisory: docs.lint advisory, probes.apiThrottle true, gate.prRequires [], vsm.enabled true.
 # gate: docs.lint gate, probes.apiThrottle true, gate.prRequires ["tests-green"], gate.stampCommands [<gate.test>]
-#   (only at gate, only when gate.test is set), vsm.enabled and vsm.durable true.
+#   (only at gate, only when gate.test is set), vsm.enabled true. No level writes vsm.durable: it publishes the records of everyone who runs the loop in the repo.
 # Every intensity records `adopt.intensity` and ensures the tier-c .gitignore patterns (the list init-generate.sh
 # ensures), so observe writes nothing user-visible.
 # Selftest: tests/check-adopt-apply.sh
@@ -154,7 +154,7 @@ _aa_set() {
 # =============================================================================
 _aa_config_stage() {
     local existing="" gate_test pr_requires stamp_cmds
-    local docs_lint api_throttle vsm_enabled vsm_durable still_actionable
+    local docs_lint api_throttle vsm_enabled still_actionable
 
     _aa_src="$config_path"
     [ -f "$config_path" ] || { [ -f "$repo_root/.claude/dev-loop.json" ] && _aa_src="$repo_root/.claude/dev-loop.json"; }
@@ -177,15 +177,15 @@ _aa_config_stage() {
 
     case "$intensity" in
         (observe)
-            ctx_guard='"off"'; docs_lint='"off"'; api_throttle='false'; vsm_enabled='true'; vsm_durable='false'
+            ctx_guard='"off"'; docs_lint='"off"'; api_throttle='false'; vsm_enabled='true'
             pr_requires='[]'; still_actionable='[]'; stamp_cmds=""
             ;;
         (advisory)
-            ctx_guard='"advisory"'; docs_lint='"advisory"'; api_throttle='true'; vsm_enabled='true'; vsm_durable='true'
+            ctx_guard='"advisory"'; docs_lint='"advisory"'; api_throttle='true'; vsm_enabled='true'
             pr_requires='[]'; still_actionable=""; stamp_cmds=""
             ;;
         (gate)
-            ctx_guard='"enforce"'; docs_lint='"gate"'; api_throttle='true'; vsm_enabled='true'; vsm_durable='true'
+            ctx_guard='"enforce"'; docs_lint='"gate"'; api_throttle='true'; vsm_enabled='true'
             pr_requires='["tests-green"]'; still_actionable=""
             gate_test=$(devloop_config gate.test 2>/dev/null || true)
             if [ -n "$gate_test" ]; then
@@ -204,7 +204,6 @@ _aa_config_stage() {
     _aa_set gate.prRequires "$pr_requires"
     [ -n "$stamp_cmds" ] && _aa_set gate.stampCommands "$stamp_cmds"
     _aa_set vsm.enabled "$vsm_enabled"
-    _aa_set vsm.durable "$vsm_durable"
     _aa_set adopt.intensity "\"$(_json_str "$intensity")\""
 
     printf '%s\n' "$AA_CONFIG" > "$_aa_tmp/new-config.json"

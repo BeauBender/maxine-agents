@@ -18,7 +18,7 @@ consumes its output for longer-horizon reflection.
 `<repo>/.claude/.vsm.jsonl` — tier-c (machine-local, gitignored),
 append-only, one JSON object per line, retention-rotated on each emit
 (`VSM_RETAIN_DAYS`, default 90). `VSM_LOG` overrides the path (tests).
-The durable cross-VM copy is published per-actor via `vsm-sync.sh` onto
+Only with `vsm.durable` on (off by default), a durable cross-VM copy is published per-actor via `vsm-sync.sh` onto
 `refs/maxine-agents/vsm/<actor>/<stream>` — one ref per actor AND stream; the actor is the
 clone's `<machine token>/agent/<nonce>` (LOOP162: one set per clone, not per conversation), or an
 explicit `MAXINE_AGENTS_SESSION_ID`

@@ -7,10 +7,10 @@
 # cache and the freshest view of SELF; readers fetch, concatenate and de-duplicate exact lines (`sort -u` is safe).
 # Streams (path resolution mirrors each emitter's env override), each .claude/.<stream>.jsonl: vsm (VSM_LOG),
 # model-spend (MODEL_SPEND_LOG), escalations (ESCALATIONS_LOG), interventions (INTERVENTIONS_LOG), review-catches
-# (REVIEW_CATCH_LOG). Usage: vsm-sync.sh publish [--quiet] (push this actor's streams, skipping absent or unchanged
+# (REVIEW_CATCH_LOG), review-feedback (REVIEW_FEEDBACK_LOG). Usage: vsm-sync.sh publish [--quiet] (push this actor's streams, skipping absent or unchanged
 # ones: a per-stream byte-size stamp inside .git keeps Stop-hook publishes cheap) | vsm-sync.sh fetch [--quiet] (pull
 # EVERY actor's refs into <git-common-dir>/maxine-agents/vsm-fetch/; never touches the working tree).
-# Gating: devloop_enabled AND vsm.durable != "false". BEST-EFFORT: rc 0 always for publish (a Stop-hook leg must never block); fetch returns rc 1 only when the remote is unreachable. bash-3.2-safe.
+# Gating: devloop_enabled AND vsm.durable exactly true. BEST-EFFORT: rc 0 always for publish (a Stop-hook leg must never block); fetch returns rc 1 only when the remote is unreachable. bash-3.2-safe.
 set -u
 
 _vs_dir=$(cd "$(dirname "$0")" && pwd)
@@ -34,7 +34,7 @@ _vs_say() { [ "$quiet" -eq 1 ] || echo "$*"; }
 
 _vs_enabled() {
     devloop_enabled || return 1
-    [ "$(devloop_config vsm.durable "true")" != "false" ]
+    [ "$(devloop_config vsm.durable "false")" = "true" ]
 }
 
 # stream registry: "<stream-name> <env-var> <default-relpath>" per line.
@@ -61,7 +61,7 @@ _vs_git_common() {
 }
 
 if ! _vs_enabled; then
-    _vs_say "vsm-sync: disabled (maxine-agents off or vsm.durable=false) -- nothing to do"
+    _vs_say "vsm-sync: disabled (maxine-agents off, or vsm.durable is not true) -- nothing to do"
     exit 0
 fi
 

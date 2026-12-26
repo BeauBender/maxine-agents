@@ -1,6 +1,6 @@
 #!/bin/bash
 # Stop hook: best-effort durable telemetry publish. On-switch: devloop_enabled,
-# then vsm.durable (default true). Runs `scripts/vsm-sync.sh publish --quiet` so
+# then vsm.durable exactly true (default false). Runs `scripts/vsm-sync.sh publish --quiet` so
 # this machine's telemetry window reaches refs/maxine-agents/vsm/<actor>/<stream>
 # at every turn boundary. The sync script's per-stream size stamps make the
 # common no-new-telemetry case a no-push no-op, so this stays cheap on origin.
@@ -25,7 +25,7 @@ if [ "${1:-}" = "--hook" ]; then
     cat >/dev/null 2>&1 || true
 fi
 
-[ "$(devloop_config vsm.durable "true")" = "false" ] && exit 0
+[ "$(devloop_config vsm.durable "false")" = "true" ] || exit 0
 
 helper="$_svt_dir/../scripts/vsm-sync.sh"
 [ -f "$helper" ] || exit 0

@@ -12,7 +12,8 @@
 #     every actor-stream under .git/maxine-agents/vsm-fetch/ with the records
 #     intact, and never touches the working tree.
 #   - the Stop hook is silent, exit 0, publishes when enabled, and is a
-#     no-op under vsm.durable=false or without maxine-agents.json.
+#     no-op under vsm.durable=false, without a default for it, or without
+#     maxine-agents.json.
 #
 # bash-3.2-safe; deliberately no `set -e`.
 set -u
@@ -174,6 +175,35 @@ check_rc "vsm.durable=false: hook still exits 0" 0 "$rc"
 sha5=$(git ls-remote "$origin" "refs/maxine-agents/vsm/$actor/vsm" | cut -f1)
 [ "$sha5" = "$sha4" ] && report "vsm.durable=false: nothing published" 0 \
     || report "vsm.durable=false must not publish" 1
+
+# Only the exact value true publishes, through the script and through the hook.
+printf '{"enabled":true,"vsm":{"durable":"off"}}' > "$work/.claude/maxine-agents.json"
+for leg in "$sync publish" "$hook"; do
+    printf '{}' | (cd "$work" && env $sid_env $leg) >/dev/null 2>&1
+    sha5=$(git ls-remote "$origin" "refs/maxine-agents/vsm/$actor/vsm" | cut -f1)
+    [ "$sha5" = "$sha4" ] && report "vsm.durable=\"off\": nothing published by ${leg##*/}" 0 \
+        || report "vsm.durable=\"off\" must not publish (${leg##*/})" 1
+done
+
+# No default to read (a plugin copy without defaults.json, vsm.durable not set): neither the script nor the hook
+# pushes. The same copy pushes once the owner sets vsm.durable, so the silence above is not a broken copy.
+bare="$tmp/bare-plugin"
+mkdir -p "${bare:?}"
+cp -R "$plugin_root/lib" "$plugin_root/hooks" "$plugin_root/scripts" "${bare:?}/"
+no_default_run() {
+    (cd "$work" && env $sid_env CLAUDE_PLUGIN_ROOT="$bare" "$bare/scripts/vsm-sync.sh" publish) >/dev/null 2>&1
+    printf '{}' | (cd "$work" && env $sid_env CLAUDE_PLUGIN_ROOT="$bare" "$bare/hooks/sync-vsm-telemetry.sh") >/dev/null 2>&1
+    git ls-remote "$origin" "refs/maxine-agents/vsm/$actor/vsm" | cut -f1
+}
+printf '{"enabled":true}' > "$work/.claude/maxine-agents.json"
+sha6=$(no_default_run)
+[ "$sha6" = "$sha5" ] && report "no default for vsm.durable can be read: nothing published" 0 \
+    || report "no default for vsm.durable can be read: nothing may be published" 1
+printf '{"enabled":true,"vsm":{"durable":true}}' > "$work/.claude/maxine-agents.json"
+printf '{"ts":"2026-08-27T05:00:00Z","event":"mark","card":"FIX4","phase":"merged","actor":"h/u/s"}\n' >> "$work/.claude/.vsm.jsonl"
+sha7=$(no_default_run)
+[ "$sha7" != "$sha6" ] && report "the same copy publishes once vsm.durable is true" 0 \
+    || report "the copy without defaults.json should publish with vsm.durable true" 1
 
 nodl="$tmp/nodl"
 make_fixture_repo "$nodl"

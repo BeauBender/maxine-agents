@@ -1,6 +1,6 @@
 ---
 name: loop_an_event_needs_a_writer
-description: "A telemetry event that is documented but that nothing writes reads as 'none happened'. A list of events needs a test that each one has a writer and each writer a row in the list, and a start row needs its end row."
+description: "A telemetry event that is documented but that nothing writes reads as 'none happened'. A list of events needs a test that each one has a writer and each writer a row in the list, and a start row needs its end row. A promise in a README is the same kind of claim: check it against the code before a release."
 metadata:
   tier: plugin
 ---
@@ -10,3 +10,5 @@ metadata:
 **The rule.** A count of zero is evidence only when something would have written a one. An event belongs in the list when a script writes it, and leaves the list when its last writer goes. An event that stands for a stretch of time is two rows with one shared id; a start without its end is "still open", never "zero seconds". Where a stream cannot see something, its documentation says so, and a reader prints "unknown" instead of a zero.
 
 **How to apply.** Keep one table of events that names the writer of each, and a test that compares it with the scripts in both directions: a listed event that its writer does not write fails, and so does a writer whose event is not listed. Do not count the emit helper itself as a writer, since a helper that nobody calls is exactly the fault. Plant one false event and one false writer in the test, so that both directions are shown to bite. In maxine-agents the table is in `docs/vsm-schema.md` ("Loop-telemetry events") and the test is `tests/check-loop-telemetry.sh`.
+
+**The same for a README.** A review before a public release found sentences in this plugin's documents that its code did not keep. The README said that the published records carry no text; two of their streams held the owner's corrections and other people's review comments, and the command that adopts a repository switched the publishing on by itself. Six hooks wrote to a log that the table of files did not name. Before a release, take each sentence that promises something ("never", "only", "no such text", "writes nothing", "is refused"), find the line of code that keeps it, and change the sentence or the code when there is none. Where a script can compare the two, let a test do it (`tests/check-plugin-readme.sh` looks up each hook that loads the telemetry script in the README's table). And a setting that sends something off the machine is switched on by the owner, never by a preset.

@@ -47,7 +47,7 @@ report() {
 [ -x "$helper" ] || report "scripts/pull-mode.sh is executable" 1
 
 # Sections 1-9 run every off as the owner would: their transcript's last owner message is the typed
-# `/maxine-agents:pull off`. Section 10 covers the drain and proof rules an off now has to meet.
+# `/maxine-agents:pull off`, which still works beside `/maxine-agents:pull-stop`. Section 10 covers the drain and proof rules an off now has to meet.
 owner_off_row='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"<command-message>maxine-agents:pull</command-message>\n<command-name>/maxine-agents:pull</command-name>\n<command-args>off</command-args>"}}'
 printf '%s\n' "$owner_off_row" > "${tmp:?}/owner-off.jsonl"
 export MAXINE_AGENTS_TRANSCRIPT="$tmp/owner-off.jsonl"
@@ -286,8 +286,8 @@ want "printed values are sanitized" off "set by session x31m at unknown"
 for c in orchestrate swarm-pull; do
     n=$(grep -c 'pull-mode.sh" on' "$plugin_root/commands/$c.md")
     report "$c.md runs pull-mode.sh on" "$([ "$n" -eq 1 ] && echo 0 || echo 1)"
-    grep -qF '`/maxine-agents:pull off` stands' "$plugin_root/commands/$c.md"
-    report "$c.md: the call is once per invocation and pull off stands" $?
+    grep -qF '`/maxine-agents:pull-stop` stands' "$plugin_root/commands/$c.md"
+    report "$c.md: the call is once per invocation and pull-stop stands" $?
 done
 sed -n '/^## 4. Drain and report/,$p' "$plugin_root/commands/swarm-pull.md" | grep -q 'pull-mode.sh" off'
 report "swarm-pull.md runs pull-mode.sh off in its drain step" $?
@@ -298,7 +298,7 @@ case "$drain8" in (*'bash -c'*|*'unattendedCap autoMergeCap'*) rc=1 ;; (*) rc=0 
 report "swarm-pull.md: the cap comparison lives in pull-mode.sh, not in the command file" "$rc"
 case "$drain8" in (*'pull-mode.sh" off`'*'exit'*) rc=0 ;; (*) rc=1 ;; esac
 report "swarm-pull.md: the drain step acts on pull-mode.sh off's exit" "$rc"
-for c in swarm-pull pull; do
+for c in swarm-pull pull-stop; do
     grep -qF 'only when the' "$plugin_root/commands/$c.md" && grep -qF 'read-back line `pull-mode: off (`' "$plugin_root/commands/$c.md"
     report "$c.md: the mode is off only after the read-back line; any other exit leaves it as it was" $?
     ! grep -qF -- '--transcript <path>' "$plugin_root/commands/$c.md"; report "$c.md: no --transcript option for off" $?
@@ -475,7 +475,7 @@ off10() { # [transcript] -- off from sess-A; the transcript's last owner message
 refused() { # <label> <substring of the refusal>
     if [ "$rc" -ne 0 ] && [ "$(head -1 "$sf10")" = on ] && [ -f "$mk10" ] \
         && case "$out" in *"$2"*) true ;; *) false ;; esac \
-        && case "$out" in *"type /maxine-agents:pull off"*) true ;; *) false ;; esac; then
+        && case "$out" in *"type /maxine-agents:pull-stop"*) true ;; *) false ;; esac; then
         report "$1" 0
     else
         report "$1 (rc=$rc out=$out)" 1
@@ -485,7 +485,7 @@ unchecked() { # <label> <substring of why> -- refused, saying why the proof cann
     if [ "$rc" -ne 0 ] && [ "$(head -1 "$sf10")" = on ] && [ -f "$mk10" ] \
         && case "$out" in *"cannot be checked here: "*"$2"*) true ;; *) false ;; esac \
         && case "$out" in *"owner's step, never the agent's"*"rm -f '$mk10' '$sf10' && "*"pull-mode.sh' off"*) true ;; *) false ;; esac \
-        && case "$out" in *"type /maxine-agents:pull off"*) false ;; *) true ;; esac; then
+        && case "$out" in *"type /maxine-agents:pull-stop"*) false ;; *) true ;; esac; then
         report "$1" 0
     else
         report "$1 (rc=$rc out=$out)" 1
@@ -749,6 +749,45 @@ v=$(lastrow "$(mktx lr6 "$own_a" "$rem_typed")"); rc=$?
 [ "$rc" -eq 0 ] && [ "$v" = u-rem-typed ]; report "devloop_owner_last_row: typed text after a reminder is the owner's (got '$v')" $?
 ownoff "$(mktx po4 "$cmd_old" "$rem_u" "$cav_u")"; report "devloop_owner_pull_off: a reminder or caveat row after the typed off leaves it standing" $?
 ownoff "$(mktx po5 "$cmd_new")"; report "devloop_owner_pull_off: the typed /maxine-agents:pull off command row is still accepted" $?
+# the command row in both tag orders, by command name and arguments (JSON text; "-" leaves the arguments tag out)
+row_new() { local a="\\n<command-args>$2</command-args>"; [ "$2" != - ] || a=""
+    printf '{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"<command-message>maxine-agents:%s</command-message>\\n<command-name>/maxine-agents:%s</command-name>%s"}}' "$1" "$1" "$a"; }
+row_old() { local a="\\n<command-args>$2</command-args>"; [ "$2" != - ] || a=""
+    printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"<command-name>/maxine-agents:%s</command-name>\\n<command-message>maxine-agents:%s</command-message>%s"}}' "$1" "$1" "$a"; }
+for o in new old; do
+    while IFS='|' read -r want c a; do
+        ownoff "$(mktx po6 "$swarm" "$("row_$o" "$c" "$a")" "$tool_use")"; rc=$?
+        if [ "$want" = yes ]; then [ "$rc" -eq 0 ]; else [ "$rc" -ne 0 ]; fi
+        report "devloop_owner_pull_off ($o tag order): $c '$a' is the owner's stop: $want (rc=$rc)" $?
+    done <<'ROWS'
+yes|pull-stop|-
+yes|pull-stop|
+yes|pull-stop|and file a card for the bug
+yes|pull-stop|\nthen file a card\nand report
+yes|pull-stop|when a < b, or <b>now</b>
+yes|pull|off
+yes|pull|off\nthen file a card
+yes|pull|off and explain a < b
+yes|pull|off, then x
+no|pull|offline
+no|pull|off-line
+no|pull|on
+no|pull|on\noff
+no|pull|status
+no|pull|-
+no|pull-stopper|off
+no|swarm-pull|off
+ROWS
+done
+quote_u='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"why did this row not count?\n<command-name>/maxine-agents:pull-stop</command-name>\n<command-args></command-args>"}}'
+ownoff "$(mktx po7 "$quote_u")"; rc=$?; [ "$rc" -ne 0 ]; report "devloop_owner_pull_off: a typed message that quotes the pull-stop tags after some words is not a stop (rc=$rc)" $?
+tail_u='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"role":"user","content":"<command-name>/maxine-agents:pull-stop</command-name>\n<command-args></command-args>\nwhy did this row not count?"}}'
+ownoff "$(mktx po11 "$tail_u")"; rc=$?; [ "$rc" -ne 0 ]; report "devloop_owner_pull_off: a typed message that opens with the complete pull-stop tags and goes on is not a stop (rc=$rc)" $?
+stop_tool=$(row_old pull-stop - | sed 's/"isSidechain":false/"isSidechain":false,"sourceToolUseID":"toolu_1"/')
+ownoff "$(mktx po8 "$swarm" "$stop_tool")"; rc=$?; [ "$rc" -ne 0 ]; report "devloop_owner_pull_off: a pull-stop row a tool produced (sourceToolUseID) is not the owner's (rc=$rc)" $?
+ownoff "$(mktx po9 "$(row_new pull-stop -)" "$later")"; rc=$?; [ "$rc" -ne 0 ]; report "devloop_owner_pull_off: a later owner message clears a pull-stop (rc=$rc)" $?
+arm; spawn1; off10 "$(mktx po10 "$swarm" "$(row_new pull-stop '\nthen file a card')" "$expansion" "$tool_use")"
+allowed "the owner's /maxine-agents:pull-stop with a second line, with work remaining: off records owner" owner
 arms() { fakes; rm -f "${sf10:?}" "${mk10:?}"; (cd "$w10" && MAXINE_AGENTS_TRANSCRIPT="$tx_a" CLAUDE_CODE_SESSION_ID=sess-A "$fh" on --session --scope "$1" >/dev/null 2>&1); }
 on11() { # <transcript> [args...] -- on from sess-A; sets out rc
     local t="$1"; shift
@@ -793,7 +832,7 @@ before11=$(cat "$sf10"); beforem11=$(cat "$mk10")
 on11 "$tx_a" --session --scope ZZZ1
 [ "$rc" -ne 0 ] && [ "$(cat "$sf10")" = "$before11" ] && [ "$(cat "$mk10")" = "$beforem11" ]
 report "a different scope in the same owner turn is refused and nothing is written (rc=$rc)" $?
-case "$out" in (*"run scope is LOOP7 LOOP8"*"re-invoke the loop"*"/maxine-agents:pull off"*) rc=0 ;; (*) rc=1 ;; esac
+case "$out" in (*"run scope is LOOP7 LOOP8"*"re-invoke the loop"*"/maxine-agents:pull-stop"*) rc=0 ;; (*) rc=1 ;; esac
 report "... the refusal names the current scope and the owner's two ways on ($out)" "$rc"
 on11 "$tx_a" --session --scope LOOP8; [ "$rc" -ne 0 ] && grep -qx 'run-scope: LOOP7 LOOP8' "$sf10"
 report "a narrower scope in the same owner turn is refused (rc=$rc)" $?

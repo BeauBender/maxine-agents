@@ -88,6 +88,29 @@ make_fixture_repo "$work3c" '{"enabled": true, "gate": {"stampCommands": ["tests
 out=$(stamp_payload "tests/run-all.sh" 1 "$work3c" | (cd "$work3c" && "$stamp") 2>&1)
 report "stamp: matching command but exit 1 -> no marker" "$([ ! -f "$work3c/.claude/.pr-checks/HEAD-tests-green.json" ] && echo 0 || echo 1)"
 
+# 5b. A run with no result yet (Claude Code moved it to the background) or none at all (interrupted) is neither
+#     green nor red: no marker and no test_run event. A success that carries no exit code is stamped.
+work3d="$tmp/work3d"
+make_fixture_repo "$work3d" '{"enabled": true, "gate": {"stampCommands": ["tests/run-all.sh"]}}'
+while IFS='|' read -r want label resp; do
+    rm -rf "${work3d:?}/.claude/.pr-checks"; rm -f "${tmp:?}/runs.jsonl"
+    out=$(printf '{"tool_input":{"command":"tests/run-all.sh"},"tool_response":%s,"cwd":"%s"}' "$resp" "$work3d" \
+        | (cd "$work3d" && LOOP_TELEMETRY_LOG="$tmp/runs.jsonl" "$stamp") 2>&1)
+    got=none
+    [ ! -s "$tmp/runs.jsonl" ] || got=event
+    [ ! -f "$work3d/.claude/.pr-checks/HEAD-tests-green.json" ] || got="$got+stamp"
+    report "stamp: $label -> $want (got $got)" "$([ "$got" = "$want" ] && echo 0 || echo 1)"
+done <<'ROWS'
+none|moved to the background|{"stdout":"","stderr":"","interrupted":false,"backgroundTaskId":"b1x2"}
+none|moved to the background, with an exit code|{"exit_code":0,"backgroundTaskId":"b1x2"}
+none|interrupted|{"stdout":"","stderr":"","interrupted":true}
+none|interrupted, with an exit code|{"exit_code":137,"interrupted":true}
+event+stamp|a success without an exit code|{"stdout":"ok","stderr":"","interrupted":false}
+event+stamp|an empty task id|{"stdout":"ok","interrupted":false,"backgroundTaskId":""}
+event+stamp|a null task id|{"stdout":"ok","interrupted":false,"backgroundTaskId":null}
+event|a red run|{"exit_code":1,"interrupted":false}
+ROWS
+
 # ===========================================================================
 # 6. check-pre-pr: no marker at all -> gh pr create BLOCKED.
 # ===========================================================================

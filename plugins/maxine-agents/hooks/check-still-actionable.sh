@@ -369,7 +369,7 @@ _csa_min_lines=$(devloop_repo_min_unmet 2>/dev/null) || _csa_min_lines=""
 
 # --- pull-mode precedence: state file -> pullMode.default -> off ----------
 # Resolved via lib/pull-mode.sh -- shared with scripts/pull-mode.sh
-# (the /maxine-agents:pull on / off / status write side) so the two can
+# (the write side of /maxine-agents:pull and /maxine-agents:pull-stop) so the two can
 # never drift apart. See that file for the exact precedence contract.
 _csa_pm=$(devloop_pull_mode_effective "$repo_root")
 pull_mode="${_csa_pm%% *}"
@@ -437,7 +437,7 @@ report_state() {
     local sum script="\"$_csa_root/scripts"
     _csa_doc=""
     [ "$_csa_unproven" -eq 0 ] || _csa_list "$_csa_a" "an off without proof was ignored: the state file says off with no by: owner or by: drained line, over an armed on." "" \
-        "To stop, the owner types /maxine-agents:pull off, or run $script/pull-mode.sh\" off once the loop is drained."
+        "To stop, the owner types /maxine-agents:pull-stop, or run $script/pull-mode.sh\" off once the loop is drained."
     if [ "$has_uncommitted" -eq 1 ]; then _csa_list "$_csa_a" "uncommitted work in $repo_root:" "git -C \"$repo_root\" status --short" "$uncommitted"
     else _csa_list "$_csa_a" "working tree clean" "" ""; fi
     if [ "$has_claims" -eq 1 ]; then _csa_list "$_csa_b" "held claim(s):" "$script/claim-card.sh\" list" "$held_claims"

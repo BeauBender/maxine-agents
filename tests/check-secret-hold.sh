@@ -10,6 +10,7 @@
 #   1b. the scan reads a TEXT diff with a header/content state machine: a forged "+++ b/README.md"
 #      content line, a name git would quote, a NUL byte or a branch's own `-diff` attribute cannot
 #      hide an added line, and a 20000-line file is scanned in linear time.
+#   1c. a quote around the name or the value hides nothing, and `password = ""` is not held.
 #   2b/2c. a default branch other than main is still the base (origin/HEAD), and a failing
 #      `git diff --numstat` is a classify error that blocks -- never files=0.
 #   3. scripts/merge-queue.sh holds on secrets>0 in every mode but off, and parses the verdict from its
@@ -147,6 +148,27 @@ took=$SECONDS
 case "$v" in *"secrets=1"*) r=0 ;; *) r=1 ;; esac
 { [ "$r" -eq 0 ] && [ "$took" -lt 20 ]; }
 report "scan: a 20000-line added file is scanned in ${took}s and its one secret found" $?
+git -C "$work" checkout -q main
+
+# 1c. a quoted value is held like a bare one, and an ordinary line with a quote is not. Each line is
+# built from two parts, so that this file carries no secret-shaped line
+n=0
+quote_row() { # <secrets expected> <first part> <second part>
+    n=$((n + 1))
+    add_branch "quote$n" conf.txt '%s%s\n' "$2" "$3"
+    v=$(cd "$work" && "$rt" classify --base main --head "quote$n" 2>/dev/null)
+    case "$v" in *" secrets=$1 "*) r=0 ;; *) r=1 ;; esac
+    report "quotes: secrets=$1 for ${2}... (got: ${v:0:100})" $r
+}
+quote_row 1 'password = "correct' 'horsebattery"'
+quote_row 1 "password = 'correct" "horsebattery'"
+quote_row 1 'API_KEY="9f8e7d' '6c5b4a39281706"'
+quote_row 1 '"token": "abcdef' 'abcdef1234"'
+quote_row 1 'aws_secret_access_key = abcdef' 'ghijklmnop1234'
+quote_row 0 'password = "' '"'
+quote_row 0 'token: "' 'short"'
+quote_row 0 'token != "previous' 'TokenValue"'
+quote_row 0 'token=$GITHUB' '_TOKEN_VALUE'
 git -C "$work" checkout -q main
 
 # 2. the guard, default risk.gate=advisory, review/merge legs waived from the environment

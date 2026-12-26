@@ -280,6 +280,15 @@ check_not_contains "2 live reviewers, cap 3: budget 1 holds the second card" "sp
 printf '{"agent":"rv3","type":"review","state":"running","spawn_ts":%s,"beat_ts":%s}\n' "$l_now" "$l_now" > "$ledger/rv3.json"
 out=$(run_next)
 check_contains "3 live reviewers, cap 3: at-cap" "# hold: at-cap" "$out"
+printf '6\t-\towner\n' > "$work/.claude/.agent-cap.tsv"
+out=$(run_next)
+check_contains "3 live, the owner raised the cap to 6 over a config of 3: the scheduler goes by 6" "# cap=6 " "$out"
+check_not_contains "3 live, raised to 6: no hold" "# hold: at-cap" "$out"
+printf '6\t\n' > "$work/.claude/.agent-cap.tsv"
+out=$(run_next)
+check_contains "3 live, a 6 without the owner's mark: the cap stays 3" "# cap=3 " "$out"
+check_contains "3 live, a 6 without the owner's mark: at-cap" "# hold: at-cap" "$out"
+rm -f "${work:?}/.claude/.agent-cap.tsv"
 printf '{"agent":"rv3","type":"review","state":"running","spawn_ts":%s,"beat_ts":%s}\n' $((l_now - 3600)) $((l_now - 3600)) > "$ledger/rv3.json"
 out=$(run_next)
 check_contains "a stale ledger entry does not count" "live=2" "$out"

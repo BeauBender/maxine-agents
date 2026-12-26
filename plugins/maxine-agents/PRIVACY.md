@@ -10,6 +10,8 @@ This note covers the `maxine-agents` plugin (the `plugins/maxine-agents/` direct
   and overload errors, commands that Claude Code moved to the background, refusals by hooks, whether a tool
   ran after the Stop hook's last refusal, your answers, interrupts and refusals, your last message,
   background tasks that still run, and whether the conversation was compacted.
+  `agent-cap.sh set` with a number above the configured cap reads your last message there, to see whether you
+  asked for that number of agents.
   When an agent ends, a hook reads that agent's record for the same errors,
   moved commands, refusals by hooks and answers, and the checks for a stuck agent read it too. The
   `agentic-proficiency` skill and `/maxine-agents:reflect` read the records of a period, and
@@ -17,7 +19,9 @@ This note covers the `maxine-agents` plugin (the `plugins/maxine-agents/` direct
   What the scripts keep from a record stays in files on this machine: `.claude/.loop-telemetry.jsonl` holds
   one row per such error, moved command, refusal by a hook and answer, with its time, its id, values from
   fixed lists and, for an answer, the seconds you took, but no text of the record; that file and
-  `.claude/.pull-mode` hold whether you typed the `pull off` yourself; `.claude/.pull-mode` and its copy in
+  `.claude/.pull-mode` hold whether you typed the stop command yourself; `.claude/.agent-cap.tsv` holds the
+  number of agents you asked for, the end time and the word `owner`, and nothing else of that message is kept
+  or sent; `.claude/.pull-mode` and its copy in
   the git directory, which exists only while pull mode is on, can hold the id of your last message; the lane
   journal in the git directory holds a record's path and size, and `.claude/.idle-nudge.log` its time of last
   change; `maxine-agents/stop-state/` in the git directory holds one line per session, in a file named by the
@@ -53,8 +57,17 @@ This note covers the `maxine-agents` plugin (the `plugins/maxine-agents/` direct
   the terms and card prefixes you list) becomes `[redacted]`, your home directory becomes `~`, and of the
   security review's items only the number is posted. If the checks cannot be made, the text and the counts are
   left out and the receipt says so. And with `vsm.durable` on, the Stop
-  hook pushes the metrics refs to the tracker remote by itself. `vsm.durable` is off by default, and
-  `/maxine-agents:adopt` turns it on at the advisory and gate levels.
+  hook pushes the metrics refs to the tracker remote by itself. `vsm.durable` is off by default.
+  It stands in the repository's committed `.claude/maxine-agents.json`: where that file sets it to `true`, it is on
+  for everyone who runs the loop in that repository, whoever committed it. `/maxine-agents:adopt` no longer sets it,
+  but earlier versions did at the advisory and gate levels, so look at the file before you start the loop. These records hold text, and
+  it is pushed as it was written, without the checks that the receipt makes: the summaries of your corrections
+  and other steps by hand (`interventions`); of each review comment on a merged pull request the author, the
+  file path and the first 400 characters (`review-feedback`); what a review of a card found, its cause and what
+  would have prevented it (`review-catches`); why a card went to a stronger model, with the branch
+  (`escalations`); and branch names and why a card is blocked (`vsm`). The rest is card ids, session
+  identities, phases, model names, times and counts. Everyone who can read the remote can read them, and
+  switching `vsm.durable` off again does not delete what was pushed: the README's "Uninstall" section says how.
 - **Retention and removal.** `.claude/.loop-telemetry.jsonl` keeps 14 days
   (`LOOP_TELEMETRY_RETAIN_DAYS`) and the last older pull-mode switch. The merge and review stamps under `.claude/.pr-checks/`, and the review
   reports saved with them, are deleted after 7 days, as are finished agent-ledger records. The test and coverage

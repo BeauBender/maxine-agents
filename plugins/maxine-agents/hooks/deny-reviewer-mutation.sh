@@ -26,7 +26,8 @@ set -uo pipefail
 #         file-card.sh, file-friction.sh, merge-queue.sh, promote-card.sh,
 #         kanban-recovery.sh, swarm-lane.sh set/clear, receipt.sh
 #         build/attach/file-sample, readiness-apply.sh, adopt-apply.sh,
-#         init-generate.sh. Each script a line names needs its own read-only
+#         init-generate.sh, review-stamp.sh (except check/show/heading/
+#         rounds). Each script a line names needs its own read-only
 #         verb; a name is seen through quotes, backslashes and capitals.
 #   files sed -i / perl -i; cp mv rm mkdir touch chmod chown ln install
 #         patch truncate tee rsync with a target outside a scratch location;
@@ -246,8 +247,8 @@ _drm_reader() { # <1 for the line's first command> <one digit per word, 1 if quo
 # (tests/check-merge-queue.sh, check-receipt.sh, check-kanban-recovery.sh ...)
 # ends in a guarded script's name and must not read as an invocation of it.
 # A line that names guarded scripts is refused unless each has one of its own read-only verbs or the line only reads.
-loopre='(^|[^A-Za-z0-9_-])(kanban|claim-card|ship-finish|escalate-card|file-card|file-friction|merge-queue|promote-card|kanban-recovery|kanban-groom|kanban-backfill-issues|readiness-apply|adopt-apply|init-generate|swarm-lane|receipt)\.sh'
-readre='(kanban\.sh[[:space:]]+(show|gate-status|list|audit)|claim-card\.sh[[:space:]]+(check|list|ready)|swarm-lane\.sh[[:space:]]+(get|list|active|stalled|recover)|receipt\.sh[[:space:]]+(digest|sample))([[:space:];&|)]|$)'
+loopre='(^|[^A-Za-z0-9_-])(kanban|claim-card|ship-finish|escalate-card|file-card|file-friction|merge-queue|promote-card|kanban-recovery|kanban-groom|kanban-backfill-issues|readiness-apply|adopt-apply|init-generate|swarm-lane|receipt|review-stamp)\.sh'
+readre='(kanban\.sh[[:space:]]+(show|gate-status|list|audit)|claim-card\.sh[[:space:]]+(check|list|ready)|swarm-lane\.sh[[:space:]]+(get|list|active|stalled|recover)|receipt\.sh[[:space:]]+(digest|sample)|review-stamp\.sh[[:space:]]+(check|show|heading|rounds))([[:space:];&|)]|$)'
 _drm_named=0
 # Two copies of the line are searched, in lower case (a Mac volume finds Merge-Queue.sh): one with a space for each quote
 # and backslash (bash -c'merge-queue.sh drain'), one with them and the joined lines taken out, as the shell reads a split
@@ -256,7 +257,7 @@ _drm_named=0
 rest=$(printf '%s' "$norm" | LC_ALL=C tr "'\"\\\\A-Z" '   a-z') &&
     rest="$rest;"$(printf '%s' "$cmd" | LC_ALL=C tr '\nA-Z' '\001a-z' | LC_ALL=C sed -E -e $'s/\\\\\001//g' -e $'y/\001/;/' \
         -e "/['\"]/s/\\\\[.]sh/,sh/g" -e "s/[$](['\"])/\\1/g; s/['\"\\\\]//g") &&
-    left=$(printf '%s' "$rest" | LC_ALL=C sed -E "s/$readre/ \\6/g") ||
+    left=$(printf '%s' "$rest" | LC_ALL=C sed -E "s/$readre/ \\7/g") ||
     deny "tr or sed failed, so the line could not be searched for loop scripts"
 if [[ "$rest" =~ $loopre ]]; then _drm_named=1; fi
 if [[ "$left" =~ $loopre ]]; then

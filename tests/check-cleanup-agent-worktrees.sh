@@ -863,6 +863,74 @@ report "the name in the trash is taken: the orphan stays where it is with its fi
     "$(has "$work34" o34 f.txt && log_has "$work34" "kept: $work34/.claude/worktrees/agent-o34 — it could not be renamed into" \
         && echo 0 || echo 1)"
 
+# ===========================================================================
+# 17. A worktree git lists below the stopped agent's own keeps that one: the agent's work is saved, nothing is deleted,
+#     and it goes at a later stop, when nothing is nested in it any more.
+# ===========================================================================
+# own_nest <repo> <id> [<name> [<git worktree add option>]]: agent-<id> with work of its own, and in it, where git's
+# status does not look, a worktree with an unsaved file.
+own_nest() {
+    local n="$1/.claude/worktrees/agent-$2/.claude/worktrees/${3:-agent-inner}"
+    make_fixture_repo "$1" '{"enabled": true}'
+    printf '.claude/worktrees/\n' >> "$1/.git/info/exclude"
+    add_wt "$1" "$2"; printf 'work\n' > "$1/.claude/worktrees/agent-$2/work.txt"
+    git -C "$1" worktree add -q ${4:+"$4"} -b "inner-$2" "$n" >/dev/null 2>&1
+    printf 'unsaved\n' > "$n/unsaved.txt"
+}
+# stop_own <repo> <id>: that agent stops.
+stop_own() { printf '{"agent_id":"%s"}' "$2" | (cd "$1" && "$hook") >/dev/null 2>&1; }
+inner=.claude/worktrees/agent-inner
+work35="$tmp/work35"; own_nest "$work35" o35; add_wt "$work35" o3
+wt35="$work35/.claude/worktrees/agent-o35"
+stop_own "$work35" o35
+report "a worktree inside the stopped agent's: its unsaved file is still there" "$(yes_if has "$work35" o35 "$inner/unsaved.txt")"
+report "a worktree inside the stopped agent's: the log names both and says why" \
+    "$(yes_if log_has "$work35" "kept: $wt35 — git lists a worktree below it: $wt35/$inner")"
+report "a worktree inside the stopped agent's: the agent's own work is saved on its branch" \
+    "$(yes_if test "$(git -C "$work35" show worktree-agent-o35:work.txt 2>/dev/null)" = work)"
+stop_own "$work35" o3
+report "an agent whose name only starts the same has nothing nested in it: its worktree goes" \
+    "$([ ! -e "$work35/.claude/worktrees/agent-o3" ] && echo 0 || echo 1)"
+git -C "$work35" worktree remove --force "$wt35/$inner"
+stop_own "$work35" o35
+report "nothing is nested any more: the agent's worktree goes at the next stop" "$([ ! -e "$wt35" ] && echo 0 || echo 1)"
+
+work36="$tmp/work36"; own_nest "$work36" o36 agent-inner --lock
+stop_own "$work36" o36
+report "a locked worktree inside the stopped agent's: its unsaved file is still there" \
+    "$(yes_if has "$work36" o36 "$inner/unsaved.txt")"
+
+# registered under another spelling of the same path, one with a symlink in it
+work37="$tmp/work37"; own_nest "$work37" o37; ln -s "$work37" "$tmp/link37"
+printf '%s\n' "$tmp/link37/.claude/worktrees/agent-o37/$inner/.git" > "$work37/.git/worktrees/agent-inner/gitdir"
+report "(fixture) git lists it under the symlink" \
+    "$(git -C "$work37" worktree list --porcelain | grep -qF "worktree $tmp/link37/" && echo 0 || echo 1)"
+stop_own "$work37" o37
+report "a nested worktree registered through a symlink: its unsaved file is still there" \
+    "$(yes_if has "$work37" o37 "$inner/unsaved.txt")"
+
+# git's list cannot be read: it leaves a path out, or it fails after the agent's work was saved
+work38="$tmp/work38"; own_nest "$work38" o38 "x${nl}y"
+stop_own "$work38" o38
+report "a nested worktree with a newline in its name: its unsaved file is still there" \
+    "$(yes_if has "$work38" o38 ".claude/worktrees/x${nl}y/unsaved.txt")"
+work39="$tmp/work39"; own_nest "$work39" o39
+mkdir "$tmp/bin-late"
+cat > "$tmp/bin-late/git" <<WRAPEOF
+#!/bin/sh
+case "\$*" in
+    (*" commit "*) : > "$tmp/committed39" ;;
+    (*"worktree list"*) [ ! -e "$tmp/committed39" ] || exit 129 ;;
+esac
+exec "$realgit" "\$@"
+WRAPEOF
+chmod +x "$tmp/bin-late/git"
+(PATH="$tmp/bin-late:$PATH"; stop_own "$work39" o39)
+report "git stops listing after the save: the nested worktree's unsaved file is still there" \
+    "$([ -e "$tmp/committed39" ] && has "$work39" o39 "$inner/unsaved.txt" && echo 0 || echo 1)"
+report "git stops listing after the save: the log says why the agent's worktree stays" \
+    "$(yes_if log_has "$work39" "kept: $work39/.claude/worktrees/agent-o39 — cannot tell whether a worktree lies below it")"
+
 if [ "$fail" -eq 0 ]; then
     echo "check-cleanup-agent-worktrees: ok"
     exit 0

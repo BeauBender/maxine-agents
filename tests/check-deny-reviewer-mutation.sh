@@ -124,8 +124,8 @@ for a in "$plugin_root"/agents/*.md; do
 done
 
 # ---------------------------------------------------------------------------
-# 6. Lines that name a loop script (LOOP679). One row each: <verdict> <label> <command>. In a command @Q, @C
-#    and @L stand for the paths of merge-queue.sh, claim-card.sh and swarm-lane.sh, and
+# 6. Lines that name a loop script (LOOP679). One row each: <verdict> <label> <command>. In a command @Q, @C,
+#    @L and @S stand for the paths of merge-queue.sh, claim-card.sh, swarm-lane.sh and review-stamp.sh, and
 #    @M for the command that makes a scratch folder; \n, \t and \\ are escapes.
 #    The commands are only parsed by the hook, never run.
 # ---------------------------------------------------------------------------
@@ -233,6 +233,15 @@ refuse verb-then-line     plugins/maxine-agents/scripts/receipt.sh digest --days
 refuse verb-same-script   @C check FIX1 && @C claim FIX1
 refuse verb-of-another    @C check FIX1 && @L check FIX1
 refuse verb-substitution  @L get "$(@Q drain)"
+refuse stamp-write        @S write --head abc --base def --pass correctness=/tmp/r.md
+refuse stamp-amend        @S amend --head abc --from def --accepted 'correctness:I1: fixed in abc1234'
+refuse stamp-places       @S places FIX1 --search x -- tests
+refuse stamp-check-write  @S check --head abc; @S write --head abc --base def
+allow  stamp-check        @S check --head abc --base def --card FIX1
+allow  stamp-show         @S show --head abc --findings | head -5
+allow  stamp-heading      @S heading --head abc --pass correctness:I1
+allow  stamp-rounds       @S rounds FIX1
+allow  stamp-selftest     timeout 600 /bin/bash tests/check-review-stamp.sh
 allow  split-read         cat plugins/maxine-agents/scripts/'merge-queue'.sh | head -5
 allow  split-verb         "plugins/maxine-agents/scripts/swarm-lane.sh" get FIX1
 allow  pattern-dot        grep -rn 'merge-queue\\.sh' tests/*.sh | sort
@@ -302,6 +311,7 @@ row() {
     c="${c//@Q/plugins/maxine-agents/scripts/merge-queue.sh}"
     c="${c//@C/plugins/maxine-agents/scripts/claim-card.sh}"
     c="${c//@L/plugins/maxine-agents/scripts/swarm-lane.sh}"
+    c="${c//@S/plugins/maxine-agents/scripts/review-stamp.sh}"
     c="${c//@M/mktemp -d}"
     c=$(printf '%s' "$c" | sed 's/"/\\"/g')
     hook_run review-spec "$c"
@@ -381,6 +391,7 @@ mutant "chmod +x anywhere" "s/^chmodre='.*/chmodre=x/" chmod-mode-only chmod-xar
 mutant "chmod +x before a long option" 's/ && "\$args" != \*\[\[:space:\]\]--\*//' chmod-reference
 mutant "no guarded rebuild" "s/guard='(:\[?\])?'/:/" card-guarded-write
 mutant "the first name decides" 's/"s\/\$readre\/ .*\/g"/"s\/$readre.*\/ \/"/' verb-then-queue verb-then-line verb-same-script verb-of-another verb-substitution
+mutant "review-stamp.sh has no read-only verb" 's/(check|show|heading|rounds)/(none)/' stamp-check stamp-show stamp-heading stamp-rounds
 mutant "a name keeps its quotes" 's/ -e "s\/\[\$\](.*/)/' split-quotes split-backslash split-dot split-dollar-quote split-after-verb
 mutant "quotes only taken out" 's/^rest=\$(printf .*/rest=/' split-glued-option
 mutant "a quoted pattern is a name" 's/^ *-e "\/\[.*,sh\/g"/   /' pattern-dot pattern-dot-loop pattern-dot-note pattern-dot-subst pattern-dot-heredoc

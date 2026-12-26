@@ -1,13 +1,13 @@
 #!/bin/bash
 # scripts/agent-cap.sh -- the cap on concurrent subagents of every kind, and how many are live now.
-#   set <n> [--until <YYYY-MM-DDTHH:MM:SSZ>]   a per-machine override (n >= 1, --until in UTC)
+#   set <n> [--until <YYYY-MM-DDTHH:MM:SSZ>]   a per-machine override (n >= 1, --until in UTC); exit 0 only when n is then in force
 #   show    one line: agent-cap: cap=<effective> config=<n> override=<n|-> until=<time|-> live=<n>
 #   clear   remove the override
-# The effective cap is the lower of swarm.maxAgents and the override, never below 1 (so the guard cannot block
-# with nothing to wait for); past --until, or with an until that is not a UTC timestamp, the override reads as unset.
-# The override lives in <main checkout>/.claude/.agent-cap.tsv (one "<n><TAB><until>" row), which the tier-c
-# pattern .claude/.*.tsv gitignores. live counts the spawn ledger's running records whose newest heartbeat
-# (spawn, resume or beat) is under swarm.agentStaleMinutes old; a missing or unreadable ledger counts 0.
+# Anyone may lower the cap below swarm.maxAgents; a number above it needs the owner's last message to ask for it (lib/owner-rows.sh)
+# and is then the cap. The cap is never below 1 (the guard would wait for nothing). Past --until, or with a malformed one, no override.
+# The override is one row in <main checkout>/.claude/.agent-cap.tsv, gitignored by the tier-c pattern .claude/.*.tsv:
+# "<n><TAB><until>", or "<n><TAB><until or -><TAB>owner" for a raise; without that mark a higher number raises nothing.
+# live: the ledger's running records with a heartbeat (spawn, resume, beat) under swarm.agentStaleMinutes old; no ledger is 0.
 # Consumers: hooks/guard-agent-cap.sh, swarm-scheduler.sh next, devloop-doctor.sh. bash-3.2-safe, no eval.
 # Selftest: tests/check-agent-cap.sh
 set -u
@@ -34,15 +34,18 @@ _ac_state_file() {
     printf '%s/.claude/.agent-cap.tsv' "$root"
 }
 
-# _ac_override -> "<n> <until|->" when an unexpired override is set, else nothing.
+# _ac_override -> "<n> <until|-> <owner|->" when an unexpired override is set, else nothing.
 _ac_override() {
-    local f n until now
+    local f n until by now
     f=$(_ac_state_file) || return 0
     [ -r "$f" ] || return 0
-    IFS="$(printf '\t')" read -r n until < "$f" 2>/dev/null || [ -n "${n:-}" ] || return 0
+    IFS="$(printf '\t')" read -r n until by < "$f" 2>/dev/null || [ -n "${n:-}" ] || return 0
     case "$n" in ''|*[!0-9]*|0*) return 0 ;; esac
     [ "${#n}" -le 6 ] || return 0
-    if [ -n "${until:-}" ]; then
+    [ "${by:-}" = owner ] || by=-
+    if [ "$by" = owner ] && [ "$until" = - ]; then
+        :
+    elif [ -n "${until:-}" ]; then
         case "$until" in
             [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z) ;;
             (*) return 0 ;;
@@ -52,11 +55,35 @@ _ac_override() {
     else
         until=-
     fi
-    printf '%s %s' "$n" "$until"
+    printf '%s %s %s' "$n" "$until" "$by"
 }
 
 # devloop-config-key: swarm.maxAgents swarm.agentStaleMinutes
 _ac_cfg() { _ac_num "$(devloop_config "$1" "$2")" "$2"; }
+
+_ac_config_cap() {
+    local c
+    c=$(_ac_cfg swarm.maxAgents 3)
+    [ "$c" -ge 1 ] || c=1
+    printf '%s' "$c"
+}
+
+_ac_in_force() { "$0" show | sed -n 's/^agent-cap: cap=\([0-9][0-9]*\) .*/\1/p'; }
+
+# _ac_owner_asked <n> -- rc 0 when the owner's last message asks for n agents, else rc 1 with _ac_why set to why that
+# could not be checked (empty when it was read and does not ask). The libraries load here, off the guard's path.
+_ac_owner_asked() {
+    local rc=0
+    # shellcheck source=/dev/null
+    . "$_ac_dir/../lib/session-id.sh"
+    # shellcheck source=/dev/null
+    . "$_ac_dir/../lib/owner-rows.sh"
+    _ac_why="" _devloop_owner_tx="" _devloop_owner_tx_why=""
+    devloop_owner_transcript || { _ac_why="$_devloop_owner_tx_why"; return 1; }
+    devloop_owner_asked_cap "$_devloop_owner_tx" "$1" || rc=$?
+    [ "$rc" -le 1 ] || _ac_why="the transcript $_devloop_owner_tx could not be read row by row"
+    [ "$rc" -eq 0 ]
+}
 
 # Reads only the records whose state is running (a grep over the ledger directory): the ledger keeps every
 # finished record for days, and loading each one costs seconds on the hook's path.
@@ -106,9 +133,27 @@ set)
     fi
     [ $# -eq 0 ] || die "unknown arg '$1'"
     f=$(_ac_state_file) || die "could not resolve the repo root"
+    row=$(printf '%s\t%s' "$n" "$until")
+    config=$(_ac_config_cap)
+    if [ "$n" -gt "$config" ]; then
+        if ! _ac_owner_asked "$n"; then
+            [ -z "$_ac_why" ] || _ac_why=" That message cannot be checked here: $_ac_why."
+            echo "agent-cap: refused, nothing was written: the cap in force stays $(_ac_in_force) (swarm.maxAgents is $config), and only the owner raises it above that, by asking for it with the number in a message, for example \"set the agent cap to $n\"; then run this command again.$_ac_why" >&2
+            exit 1
+        fi
+        row=$(printf '%s\t%s\towner' "$n" "${until:--}")
+    fi
     mkdir -p "$(dirname "$f")" 2>/dev/null || die "could not create $(dirname "$f")"
-    printf '%s\t%s\n' "$n" "$until" > "$f" 2>/dev/null || die "could not write $f"
-    "$0" show
+    printf '%s\n' "$row" > "$f" 2>/dev/null || die "could not write $f"
+    line=$("$0" show)
+    case "$line" in
+        "agent-cap: cap=$n "*) printf '%s\n' "$line" ;;
+        *)
+            why="the override in $f does not read back"
+            [ -z "$until" ] || [[ "$(date -u +%Y-%m-%dT%H:%M:%SZ)" < "$until" ]] || why="the end time $until has passed"
+            echo "agent-cap: set $n is not in force: $why (${line#agent-cap: })" >&2
+            exit 1 ;;
+    esac
     ;;
 clear)
     f=$(_ac_state_file) || die "could not resolve the repo root"
@@ -116,13 +161,12 @@ clear)
     "$0" show
     ;;
 show)
-    config=$(_ac_cfg swarm.maxAgents 3)
-    [ "$config" -ge 1 ] || config=1
+    config=$(_ac_config_cap)
     ov=$(_ac_override)
     o_n=-; o_until=-; cap="$config"
     if [ -n "$ov" ]; then
-        o_n="${ov%% *}"; o_until="${ov#* }"
-        [ "$o_n" -lt "$cap" ] && cap="$o_n"
+        o_n="${ov%% *}"; o_until="${ov#* }"; by="${o_until#* }"; o_until="${o_until% *}"
+        if [ "$by" = owner ] || [ "$o_n" -lt "$cap" ]; then cap="$o_n"; fi
     fi
     printf 'agent-cap: cap=%s config=%s override=%s until=%s live=%s\n' "$cap" "$config" "$o_n" "$o_until" "$(_ac_live)"
     ;;

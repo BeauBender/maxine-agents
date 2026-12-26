@@ -885,6 +885,30 @@ out=$(cd "$r25" && "$sweep" run 2>&1)
 report "after git worktree repair the moved one is registered and the one that is gone is not" \
     "$([ -d "$r25/.git/worktrees/agent-m25" ] && [ ! -d "$r25/.git/worktrees/agent-g25" ] && echo 0 || echo 1)"
 
+# ===========================================================================
+# 26. A stale worktree with another one git lists below it is kept, whatever its shape, and goes once nothing is nested.
+# ===========================================================================
+r26="$tmp/r26"
+new_repo "$r26" '{"enabled": true}'
+a26="$r26/.claude/worktrees/agent-n26"; v26="$tmp/review-n26"
+on_branch "$r26" "$a26" worktree-agent-n26
+detached "$r26" "$v26"; mark "$v26"
+for w in "$a26" "$v26"; do
+    on_branch "$r26" "$w/.claude/worktrees/inner" "inner-${w##*/}"
+    printf 'unsaved\n' > "$w/.claude/worktrees/inner/unsaved.txt"; backdate "$w"
+done
+git -C "$r26" worktree lock "$v26/.claude/worktrees/inner"
+out=$(cd "$r26" && "$sweep" run 2>&1)
+for w in "$a26" "$v26"; do
+    report "a worktree inside a stale ${w##*/}: its unsaved file is still there" \
+        "$(yes_if test -f "$w/.claude/worktrees/inner/unsaved.txt")"
+    grep -qF "kept: $w — git lists a worktree below it: $w/.claude/worktrees/inner" "$r26/.claude/.subagentstop.log" 2>/dev/null
+    report "a worktree inside a stale ${w##*/}: the log names both and says why" "$?"
+done
+git -C "$r26" worktree remove --force "$a26/.claude/worktrees/inner"; backdate "$a26"
+out=$(cd "$r26" && "$sweep" run 2>&1)
+report "nothing is nested any more: the next sweep removes the stale agent worktree" "$(yes_if gone "$a26" "$r26")"
+
 out=$(cd "$r" && "$sweep" bogus 2>&1)
 rc=$?
 report "unknown verb: exit 2" "$([ "$rc" -eq 2 ] && echo 0 || echo 1)"

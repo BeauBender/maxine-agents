@@ -73,6 +73,9 @@ esac
 
 payload=$(cat)
 if [[ "$(_devloop_getpath "$payload" tool_input.run_in_background)" == "true" ]]; then exit 0; fi
+# moved to the background or interrupted: the run did not finish, and the response carries no exit code
+if [[ -n "$(_devloop_getpath "$payload" tool_response.backgroundTaskId)" ]]; then exit 0; fi
+if [[ "$(_devloop_getpath "$payload" tool_response.interrupted)" == "true" ]]; then exit 0; fi
 command=$(_devloop_getpath "$payload" tool_input.command)
 [[ -n "$command" ]] || exit 0
 exit_code=$(_devloop_getpath "$payload" tool_response.exit_code)

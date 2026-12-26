@@ -576,7 +576,7 @@ runhook_uo false
 rcis "a bare off written by hand over an armed on: the Stop is still refused (exit 2)" 2
 has "the refusal is the pull-mode-on one" "pull-mode is ON"
 has "the hook says the off without proof was ignored" "without proof"
-has "the hook says how to stop properly" "/maxine-agents:pull off"
+has "the hook says how to stop properly" "/maxine-agents:pull-stop"
 [ "$(grep -c '"event":"pull_mode_unproven_off"' "$tmp/uo-telemetry.jsonl" 2>/dev/null)" = 1 ]
 report "the ignored off is recorded as one telemetry event" $?
 rm -f "${uo:?}/.claude/.pull-mode"

@@ -1,10 +1,10 @@
 #!/bin/bash
-# scripts/pull-mode.sh -- pull-mode toggle helper, the mechanical write side behind /maxine-agents:pull.
+# scripts/pull-mode.sh -- pull-mode toggle helper, the mechanical write side behind /maxine-agents:pull and /maxine-agents:pull-stop.
 #   scripts/pull-mode.sh on       write "on"  as .claude/.pull-mode's first line (every session on the machine)
 #   scripts/pull-mode.sh on --session   the same, plus `scope: session`: on only for this session (the loops' form);
 #                                 `--scope "<ids and epic:<name>>"` adds a `run-scope:` line that limits the ready cards counted
 #   scripts/pull-mode.sh off      write "off"; while an on is in force only on the owner's typed
-#                                 `/maxine-agents:pull off` or a drained loop, else refused (exit 1, nothing written)
+#                                 `/maxine-agents:pull-stop` or a drained loop, else refused (exit 1, nothing written)
 #   scripts/pull-mode.sh status   print the EFFECTIVE mode + which source won + who set it (read-only)
 # State file lines 2-3: `session: <id>` (`unknown` with no id in the environment, or an old one-word file) and `at: <UTC>`;
 # 4 is the scope line. `on` replacing another session's `off` says so. `status` shares lib/pull-mode.sh's resolution with
@@ -21,7 +21,7 @@ _pmw_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$_pmw_dir/../lib/session-id.sh"      # devloop_session_id, devloop_session_id_explicit
 # shellcheck source=/dev/null
-. "$_pmw_dir/../lib/owner-rows.sh"      # devloop_owner_pull_off (shared with the Stop hook)
+. "$_pmw_dir/../lib/owner-rows.sh"      # devloop_owner_transcript, devloop_owner_pull_off (shared with the Stop hook)
 # shellcheck source=/dev/null
 . "$_pmw_dir/../lib/bounded.sh"         # devloop_bounded
 
@@ -41,7 +41,7 @@ _pmw_source_desc() {
     case "$1" in
         state-file)     printf 'state file: %s' "$(devloop_pull_mode_state_file "$2")" ;;
         config-default) printf 'pullMode.default config' ;;
-        unproven-off)   printf 'an off without proof was ignored: the on armed in %s stands; the owner types /maxine-agents:pull off, or run pull-mode.sh off once the loop is drained' \
+        unproven-off)   printf 'an off without proof was ignored: the on armed in %s stands; the owner types /maxine-agents:pull-stop, or run pull-mode.sh off once the loop is drained' \
                             "$(devloop_pull_mode_marker "$2")" ;;
         *)              printf 'built-in default' ;;
     esac
@@ -77,31 +77,16 @@ _pmw_emit_telemetry() {
     return 0
 }
 
-# _pmw_transcript -- sets _pmw_tx to this session's transcript: $MAXINE_AGENTS_TRANSCRIPT (a test seam), else the one
-# <session id>.jsonl under the config dir's projects/. rc 1, with _pmw_unchecked set to why, when it cannot be read.
+# _pmw_transcript -- devloop_owner_transcript's answer in _pmw_tx and _pmw_unchecked (why it cannot be read), same rc
 _pmw_transcript() {
-    local sid n
-    _pmw_unchecked=""; _pmw_tx=""
-    if ! devloop_owner_rows_ready; then
-        _pmw_unchecked="jq is not installed, and the transcript is read with jq"; return 1
-    fi
-    if [ -n "${MAXINE_AGENTS_TRANSCRIPT:-}" ]; then
-        _pmw_tx="$MAXINE_AGENTS_TRANSCRIPT"
-    elif ! devloop_session_id_explicit; then
-        _pmw_unchecked="this process has no session id (CLAUDE_CODE_SESSION_ID), so its transcript cannot be found"; return 1
-    else
-        sid=$(devloop_session_id)
-        set -- "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"/projects/*/"$sid".jsonl
-        n="$#"; [ -f "$1" ] || n=0
-        if [ "$n" -ne 1 ]; then
-            _pmw_unchecked="$n transcripts named $sid.jsonl under ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/, not exactly one"; return 1
-        fi
-        _pmw_tx="$1"
-    fi
-    if [ ! -f "$_pmw_tx" ] || [ ! -r "$_pmw_tx" ]; then _pmw_unchecked="the transcript $_pmw_tx cannot be read"; return 1; fi
+    local rc=0
+    _devloop_owner_tx="" _devloop_owner_tx_why=""
+    devloop_owner_transcript || rc=$?
+    _pmw_tx="$_devloop_owner_tx"; _pmw_unchecked="$_devloop_owner_tx_why"
+    return "$rc"
 }
 
-# _pmw_owner_proof -- rc 0 when this session's transcript shows the owner's typed `/maxine-agents:pull off` as the last
+# _pmw_owner_proof -- rc 0 when this session's transcript shows the owner's typed `/maxine-agents:pull-stop` as the last
 # owner message. Otherwise rc 1, with _pmw_unchecked set to why the proof could not be checked at all (empty when the
 # transcript was read and holds no such command).
 _pmw_owner_proof() {
@@ -144,7 +129,7 @@ _pmw_scope_gate() {
         [ -z "$i" ] || return 0
     fi
     if [ -n "$last" ] && [ "$last" != "$turn" ]; then return 0; fi
-    echo "pull-mode: refused: the run scope is ${cur:-unset (every ready card counts)}, and a narrower or different scope needs a new message from the owner${_pmw_unchecked:+ ($_pmw_unchecked)}; nothing was written. The owner can re-invoke the loop with its limits, or type /maxine-agents:pull off" >&2
+    echo "pull-mode: refused: the run scope is ${cur:-unset (every ready card counts)}, and a narrower or different scope needs a new message from the owner${_pmw_unchecked:+ ($_pmw_unchecked)}; nothing was written. The owner can re-invoke the loop with its limits, or type /maxine-agents:pull-stop" >&2
     return 1
 }
 
@@ -278,9 +263,9 @@ _pmw_off_gate() {
         echo "pull-mode: refused: pull mode stays on, because the loop is not drained:"
         printf '%s\n' "$report"
         if [ -z "$_pmw_unchecked" ]; then
-            echo "pull-mode: the owner can type /maxine-agents:pull off to stop anyway"
+            echo "pull-mode: the owner can type /maxine-agents:pull-stop to stop anyway"
         else
-            echo "pull-mode: the owner's typed /maxine-agents:pull off cannot be checked here: $_pmw_unchecked."
+            echo "pull-mode: the owner's typed /maxine-agents:pull-stop cannot be checked here: $_pmw_unchecked."
             echo "pull-mode: the owner's own way out, from the owner's own terminal (the owner's step, never the agent's):"
             echo "  rm -f ${m:+'$m' }'$sf' && '$_pmw_dir/pull-mode.sh' off"
         fi
