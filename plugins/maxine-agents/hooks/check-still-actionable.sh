@@ -482,14 +482,21 @@ _csa_first() { # <lines> <what prints all of them> -- at most 3 of them, then th
     printf '%s\n' "$1" | CSA_ALL="$2" LC_ALL=C awk 'NF && ++n <= 3 { print } END { if (n > 3) printf "and %d more: %s\n", n - 3, ENVIRON["CSA_ALL"] }'
 }
 
-# --- the owner rejected a tool call or interrupted ----------------------------
+# --- the owner rejected a tool call or interrupted, or their stop waits in the queue ---
 # Runs before the unwatched-spawn refusal (stops are honoured there too), only when pull mode
-# is on or that refusal would fire. Honoured until the owner's next message; the row reader and
-# its supported shapes live in lib/owner-rows.sh.
-_csa_owner_stop() { devloop_owner_stop "$_csa_transcript"; }
+# is on or that refusal would fire. Honoured until the owner's next message; the row readers and
+# their supported shapes live in lib/owner-rows.sh. A queued slash command runs only once the turn
+# has ended, so refusing here would hold back the command that turns pull mode off.
+_csa_owner_stop() { # sets _csa_honoured
+    if devloop_owner_stop "$_csa_transcript"; then
+        _csa_honoured="the owner rejected a tool call or interrupted; wait for the owner's next message"
+    elif devloop_owner_stop_waiting "$_csa_transcript"; then
+        _csa_honoured="the owner's /maxine-agents:pull-stop is waiting and runs when this turn ends; start nothing new"
+    else return 1; fi
+}
 if { [ "$pull_mode" = "on" ] || [ -n "$_csa_wd_lines" ]; } && _csa_owner_stop; then
     report_state
-    echo "[check-still-actionable] stop honoured: the owner rejected a tool call or interrupted; wait for the owner's next message" >&2
+    echo "[check-still-actionable] stop honoured: $_csa_honoured" >&2
     exit 0
 fi
 

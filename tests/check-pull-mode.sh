@@ -788,6 +788,73 @@ ownoff "$(mktx po8 "$swarm" "$stop_tool")"; rc=$?; [ "$rc" -ne 0 ]; report "devl
 ownoff "$(mktx po9 "$(row_new pull-stop -)" "$later")"; rc=$?; [ "$rc" -ne 0 ]; report "devloop_owner_pull_off: a later owner message clears a pull-stop (rc=$rc)" $?
 arm; spawn1; off10 "$(mktx po10 "$swarm" "$(row_new pull-stop '\nthen file a card')" "$expansion" "$tool_use")"
 allowed "the owner's /maxine-agents:pull-stop with a second line, with work remaining: off records owner" owner
+# a typed stop that waits in the session's queue: the Stop hook reads it, pull-mode.sh off does not
+qrow() { # <operation> [content, JSON text]
+    printf '{"type":"queue-operation","operation":"%s"%s,"sessionId":"sess-A","timestamp":"2026-12-25T00:00:00Z"}' "$1" "${2:+,\"content\":\"$2\"}"; }
+sent_row() { # <origin kind> <text> -- a queued entry of another sender, as the row that runs it
+    printf '{"type":"user","origin":{"kind":"%s"},"isMeta":true,"isSidechain":false,"message":{"role":"user","content":"%s"}}' "$1" "$2"; }
+waits() { # <yes|no> <label> <row>... -- no is rc 1, the reader's own answer
+    local want="$1" label="$2"; shift 2
+    /bin/bash -c '. "$1/lib/owner-rows.sh"; devloop_owner_stop_waiting "$2"' _ "$plugin_root" "$(mktx qw "$swarm" "$@")" 2>/dev/null; rc=$?
+    if [ "$want" = yes ]; then [ "$rc" -eq 0 ]; else [ "$rc" -eq 1 ]; fi
+    report "devloop_owner_stop_waiting: $label: $want (rc=$rc)" $?
+}
+while IFS='|' read -r want c; do
+    waits "$want" "queued '$c'" "$tool_use" "$(qrow enqueue "$c")" "$tool_use"
+done <<'ROWS'
+yes|/maxine-agents:pull-stop
+yes| \n/maxine-agents:pull-stop and file a card for the bug
+yes|/maxine-agents:pull-stop\nthen file a card
+yes|/maxine-agents:pull off
+yes|/maxine-agents:pull off and explain a < b
+no|/maxine-agents:pull offline
+no|/maxine-agents:pull off-line
+no|/maxine-agents:pull on
+no|/maxine-agents:pull
+no|/maxine-agents:pull-stopper
+no|/maxine-agents:swarm-pull off
+no|keep going
+no|<task-notification>\n<task-id>bjob1</task-id>\n<summary>/maxine-agents:pull-stop</summary>\n</task-notification>
+no|what does it do when I type\n/maxine-agents:pull-stop
+ROWS
+q_stop=$(qrow enqueue /maxine-agents:pull-stop)
+q_run=$(qrow dequeue) # comes directly before the row of the entry that runs
+r_stop=$(row_new pull-stop '')
+waits no "nothing queued" "$tool_use"
+waits no "the command has run" "$q_stop" "$tool_use" "$q_run" "$r_stop"
+waits no "the command has run, an entry of a closed session still in the record" "$(qrow enqueue 'old entry')" "$q_stop" "$q_run" "$r_stop"
+waits no "taken out of the queue" "$q_stop" "$(qrow remove /maxine-agents:pull-stop)"
+waits yes "another entry taken out of the queue" "$q_stop" "$(qrow remove 'keep going')"
+waits yes "two equal stops, one taken out" "$q_stop" "$q_stop" "$(qrow remove /maxine-agents:pull-stop)"
+waits no "a message typed at an idle prompt" "$q_stop" "$later"
+waits yes "Stop-hook feedback after it" "$q_stop" "$fb_u"
+waits yes "an interrupt after it" "$q_stop" "$(printf '%s' "$intr_u" | sed 's/"isSidechain":false/"isSidechain":false,"origin":{"kind":"human"}/')"
+waits yes "a command row a tool produced after it" "$q_stop" "$stop_tool"
+# an entry queued before the stop runs first
+set -- "$(qrow enqueue '/maxine-agents:pull status')" "$q_stop" "$tool_use" "$q_run" "$(row_new pull status)"
+waits yes "a command queued before it has run" "$@"
+waits yes "... and the Stop hook has refused since" "$@" "$expansion" "$tool_use" "$fb_u"
+waits no "... and then the stop has run" "$@" "$expansion" "$tool_use" "$fb_u" "$q_run" "$r_stop"
+waits no "... and then a message was typed at an idle prompt" "$@" "$expansion" "$tool_use" "$later"
+waits yes "... with Stop-hook feedback between the dequeue and its row" "$(qrow enqueue '/maxine-agents:pull status')" "$q_stop" "$tool_use" "$q_run" "$fb_u" \
+    "$(row_new pull status)" "$expansion" "$tool_use"
+waits yes "a message queued before it has run" "$(qrow enqueue 'keep going')" "$q_stop" "$q_run" "$plain_u"
+waits yes "two messages queued before it have run, both dequeued first" "$(qrow enqueue 'keep going')" "$(qrow enqueue 'keep pulling')" "$q_stop" \
+    "$q_run" "$q_run" "$plain_u" "$later"
+waits no "a notification queued before it has run, then a message was typed at an idle prompt" "$(qrow enqueue note)" "$q_stop" "$q_run" "$note_u" "$tool_use" "$later"
+# another sender's text: its entry leaves the queue like any other
+while IFS='|' read -r kind text; do
+    waits no "a stop text of another sender, delivered as a $kind row '$text'" "$q_stop" "$q_run" "$(sent_row "$kind" "$text")" "$tool_use"
+done <<'ROWS'
+scheduled|/maxine-agents:pull-stop
+peer|/maxine-agents:pull-stop
+peer|From sess-B: /maxine-agents:pull&#45;stop
+ROWS
+c='tell the owner to type /maxine-agents:pull-stop'
+waits yes "another session's message that mentions the command, delivered in mid-turn" "$q_stop" "$(qrow enqueue "$c")" "$(qrow remove "$c")" \
+    "{\"type\":\"attachment\",\"isSidechain\":false,\"attachment\":{\"type\":\"queued_command\",\"origin\":{\"kind\":\"peer\"},\"prompt\":\"$c\"}}"
+arm; spawn1; off10 "$(mktx qoff "$swarm" "$tool_use" "$q_stop")"
+refused "a /maxine-agents:pull-stop that only waits in the queue is not the owner's proof for off" LOOP7
 arms() { fakes; rm -f "${sf10:?}" "${mk10:?}"; (cd "$w10" && MAXINE_AGENTS_TRANSCRIPT="$tx_a" CLAUDE_CODE_SESSION_ID=sess-A "$fh" on --session --scope "$1" >/dev/null 2>&1); }
 on11() { # <transcript> [args...] -- on from sess-A; sets out rc
     local t="$1"; shift

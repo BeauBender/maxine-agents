@@ -766,6 +766,23 @@ if command -v jq >/dev/null 2>&1; then
     rstop false
     rcis "owner: an interrupt ends the turn with a card ready" 0
     has "owner: ... honoured as the owner's stop" "stop honoured: the owner rejected a tool call or interrupted"
+    # so does a /maxine-agents:pull-stop that waits in the queue, until it has run and the owner goes on; an entry
+    # queued before it runs first
+    o_go='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"go"}}'
+    o_queued='{"type":"queue-operation","operation":"enqueue","content":"/maxine-agents:pull-stop and then report","sessionId":"sessR","timestamp":"2026-12-25T00:00:00Z"}'
+    o_first='{"type":"queue-operation","operation":"enqueue","content":"/maxine-agents:pull status","sessionId":"sessR","timestamp":"2026-12-25T00:00:00Z"}'
+    o_next='{"type":"queue-operation","operation":"dequeue","sessionId":"sessR","timestamp":"2026-12-25T00:00:01Z"}'
+    o_status='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"<command-message>maxine-agents:pull</command-message>\n<command-name>/maxine-agents:pull</command-name>\n<command-args>status</command-args>"}}'
+    o_ran='{"type":"user","origin":{"kind":"human"},"isSidechain":false,"message":{"content":"<command-message>maxine-agents:pull-stop</command-message>\n<command-name>/maxine-agents:pull-stop</command-name>\n<command-args>and then report</command-args>"}}'
+    rfakes; rnext "spawn LOOP7"; printf '%s\n' "$o_go" "$r_tool" > "$rtx"; rstop false
+    rcis "waiting stop: a ready card refuses the stop while none waits" 2
+    printf '%s\n' "$o_first" "$o_queued" >> "$rtx"; rstop true
+    rcis "waiting stop: the owner's queued pull-stop ends the turn with a card ready" 0
+    has "waiting stop: ... and the hook says why" "stop honoured: the owner's /maxine-agents:pull-stop is waiting"
+    printf '%s\n' "$o_next" "$o_status" "$r_tool" >> "$rtx"; rstop false
+    rcis "waiting stop: ... and still does once the command queued before it has run" 0
+    printf '%s\n' "$o_next" "$o_ran" "$o_go" "$r_tool" >> "$rtx"; rstop false
+    rcis "waiting stop: once it has run and the owner has sent another message the stop is refused again" 2
 fi
 
 if [ "$fail" -eq 0 ]; then

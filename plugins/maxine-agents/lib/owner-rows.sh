@@ -8,8 +8,9 @@
 # <local-command-stdout> or "Stop hook feedback", or an attachment of human origin. Never an assistant row, a tool
 # result, a task notification, a hook message, a meta, compact-summary or sidechain row. Reads the last 16 MB (first row cut).
 # No jq, an unreadable file or a bad row: nothing is detected (every caller fails toward the stricter answer).
-# Public API: devloop_owner_rows_ready, devloop_owner_stop, devloop_owner_pull_off, devloop_background_job_running,
-# devloop_owner_last_row, devloop_owner_asked_cap, devloop_owner_transcript (its caller sources lib/session-id.sh).
+# Public API: devloop_owner_rows_ready, devloop_owner_stop, devloop_owner_pull_off, devloop_owner_stop_waiting,
+# devloop_background_job_running, devloop_owner_last_row, devloop_owner_asked_cap, devloop_owner_transcript (its caller
+# sources lib/session-id.sh).
 
 if [ -n "${__MAXINE_AGENTS_OWNER_ROWS_SH_SOURCED:-}" ]; then return 0 2>/dev/null || true; fi
 __MAXINE_AGENTS_OWNER_ROWS_SH_SOURCED=1
@@ -23,6 +24,9 @@ def owner_msg: .type == "user" and (.origin.kind == "human" or (.origin == null 
     and .isCompactSummary != true and (.message.content | type) == "string"
     and (.message.content | harness_text | not)));
 def owner_row: owner_msg or (.type == "attachment" and .attachment.origin.kind == "human");
+def pull_off: .message.content | type == "string" and (sub("<command-message>[^<]*</command-message>"; "")
+    | test("^\\s*<command-name>/maxine-agents:pull(-stop</command-name>(\\s*<command-args>[\\s\\S]*</command-args>)?"
+        + "|</command-name>\\s*<command-args>\\s*off([^\\w-][\\s\\S]*)?</command-args>)\\s*$"));
 '
 
 # _devloop_owner_rows_jq <transcript> <jq program> -- rc of `jq -e` over the transcript's rows with the defs above
@@ -82,13 +86,35 @@ devloop_background_job_running() {
 # it was; any other owner message resets it.
 devloop_owner_pull_off() {
     _devloop_owner_rows_jq "${1:-}" '
-        def pull_off: .message.content | type == "string" and (sub("<command-message>[^<]*</command-message>"; "")
-            | test("^\\s*<command-name>/maxine-agents:pull(-stop</command-name>(\\s*<command-args>[\\s\\S]*</command-args>)?"
-                + "|</command-name>\\s*<command-args>\\s*off([^\\w-][\\s\\S]*)?</command-args>)\\s*$"));
         reduce (inputs | fromjson) as $r (false; . as $was | $r |
             if .isSidechain == true or stop_row
                 or ([keys[] | ascii_downcase] | index("sourcetooluseid")) != null then $was
             elif owner_msg then pull_off else $was end)'
+}
+
+# devloop_owner_stop_waiting <transcript> -- rc 0 iff a typed stop waits in the session's queue: an entry whose text opens
+# with `/maxine-agents:pull-stop`, or `/maxine-agents:pull` and `off` as the first word (word ends as above). The reader
+# follows the queue: enqueue adds an entry, dequeue (no text) takes the first one out and comes before the row of the entry
+# that runs (at most harness rows between), any other operation takes out one with its text. The wait ends when the command
+# has run, was taken out, or a new message is typed once the session is idle (an owner message with no dequeue before it:
+# nothing can still wait). Entries of a closed session can stay in the record, so the first is not always the one to run;
+# the stop's own row therefore takes out a stop too. Never proof for an off: only the command's own row is.
+devloop_owner_stop_waiting() {
+    _devloop_owner_rows_jq "${1:-}" '
+        def stop_text: type == "string" and test("^\\s*/maxine-agents:pull(-stop|\\s+off)(?![\\w-])");
+        def less_one(f): (map(f) | index(true)) as $i | if $i then .[:$i] + .[$i + 1:] else . end;
+        reduce (inputs | fromjson) as $r ({q: []};
+            if $r | .isSidechain == true or stop_row
+                or ([keys[] | ascii_downcase] | index("sourcetooluseid")) != null then .
+            elif $r.type == "queue-operation" then
+                if $r.operation == "enqueue" then .q[.q | length] = $r.content
+                elif $r.operation == "dequeue" then {q: .q[1:], runs: true}
+                else .q |= less_one(. == $r.content) end
+            elif $r | owner_msg then
+                if $r | pull_off then {q: (.q | less_one(stop_text))}
+                elif .runs then . else {q: []} end
+            elif $r.type == "assistant" then .runs = false
+            else . end) | any(.q[]; stop_text)'
 }
 
 # devloop_owner_last_row <transcript> -- prints the uuid of the most recent owner message (owner_msg on the main thread,

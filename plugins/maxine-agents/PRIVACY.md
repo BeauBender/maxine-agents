@@ -9,7 +9,8 @@ This note covers the `maxine-agents` plugin (the `plugins/maxine-agents/` direct
   The Stop hook, the lane scheduler and the pull-mode switch read the current session's record, for API limit
   and overload errors, commands that Claude Code moved to the background, refusals by hooks, whether a tool
   ran after the Stop hook's last refusal, your answers, interrupts and refusals, your last message,
-  background tasks that still run, and whether the conversation was compacted.
+  a stop command of yours that waits in the queue, background tasks that still run, and whether the
+  conversation was compacted.
   `agent-cap.sh set` with a number above the configured cap reads your last message there, to see whether you
   asked for that number of agents.
   When an agent ends, a hook reads that agent's record for the same errors,
